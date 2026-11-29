@@ -23,10 +23,15 @@ use std::{
 use veyron_ipc::{Request, Response, StateReport};
 use wayland_client::{
     backend::ObjectId,
+    event_created_child,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
         wl_buffer, wl_callback,
         wl_compositor::WlCompositor,
+        wl_data_device::{self, WlDataDevice},
+        wl_data_device_manager::WlDataDeviceManager,
+        wl_data_offer::{self, WlDataOffer},
+        wl_data_source::{self, WlDataSource},
         wl_keyboard::{self, WlKeyboard},
         wl_output, wl_registry,
         wl_seat::{self, WlSeat},
@@ -35,6 +40,11 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel,
@@ -225,6 +235,17 @@ struct ClientState {
     /// Surface holding this client's keyboard focus, from `wl_keyboard`
     /// enter/leave events.
     keyboard_focus: Option<ObjectId>,
+    /// Serial of the last `wl_keyboard.enter`, needed to set a selection.
+    keyboard_serial: Option<u32>,
+    /// `ext_session_lock_v1.locked` arrived.
+    locked: bool,
+    /// Last `ext_session_lock_surface_v1.configure`: width, height.
+    lock_configure: Option<(u32, u32)>,
+    /// Mime types of each data offer, by offer id.
+    offer_mimes: std::collections::HashMap<ObjectId, Vec<String>>,
+    /// Mime types of the current clipboard selection, as `wl_data_device`
+    /// last announced it (`None`: no selection was announced yet).
+    selection: Option<Vec<String>>,
 }
 
 /// A minimal but genuine Wayland client.
@@ -237,6 +258,9 @@ struct Client {
     shm: WlShm,
     layer_shell: ZwlrLayerShellV1,
     seat: WlSeat,
+    data_device_manager: WlDataDeviceManager,
+    /// Globals announced at connection, for binding optional protocols.
+    globals: wayland_client::globals::GlobalList,
     // Kept alive so the server-side global stays bound for the whole test.
     _output: wl_output::WlOutput,
 }
@@ -270,6 +294,9 @@ impl Client {
         let layer_shell = globals
             .bind::<ZwlrLayerShellV1, ClientState, ()>(&qh, 1..=4, ())
             .expect("zwlr_layer_shell_v1");
+        let data_device_manager = globals
+            .bind::<WlDataDeviceManager, ClientState, ()>(&qh, 1..=3, ())
+            .expect("wl_data_device_manager");
 
         let mut client = Self {
             queue,
@@ -280,6 +307,8 @@ impl Client {
             shm,
             layer_shell,
             seat,
+            data_device_manager,
+            globals,
             _output: output,
         };
         client.roundtrip();
@@ -794,9 +823,127 @@ impl Dispatch<WlKeyboard, ()> for ClientState {
     ) {
         // The keymap fd is dropped (closed) with the event.
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface.id()),
+            wl_keyboard::Event::Enter {
+                surface, serial, ..
+            } => {
+                state.keyboard_focus = Some(surface.id());
+                state.keyboard_serial = Some(serial);
+            }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataDeviceManager, ()> for ClientState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlDataDeviceManager,
+        _event: <WlDataDeviceManager as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlDataDevice,
+        event: wl_data_device::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_data_device::Event::Selection { id } = event {
+            state.selection = Some(
+                id.and_then(|offer| state.offer_mimes.get(&offer.id()).cloned())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+
+    event_created_child!(ClientState, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataOffer, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        proxy: &WlDataOffer,
+        event: wl_data_offer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            state
+                .offer_mimes
+                .entry(proxy.id())
+                .or_default()
+                .push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, ()> for ClientState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlDataSource,
+        _event: wl_data_source::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtSessionLockManagerV1, ()> for ClientState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ExtSessionLockManagerV1,
+        _event: <ExtSessionLockManagerV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_v1::Event::Locked = event {
+            state.locked = true;
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            proxy.ack_configure(serial);
+            state.lock_configure = Some((width, height));
         }
     }
 }
@@ -1432,4 +1579,142 @@ fn an_exclusive_keyboard_layer_holds_the_keyboard_until_it_closes() {
     client.wait_for("keyboard focus back on the window", |state| {
         state.keyboard_focus.as_ref() == Some(&window_id)
     });
+}
+
+/// Copy in one application, paste in another: the clipboard selection a
+/// focused client sets must be offered to the client that gets the keyboard
+/// next. The compositor has to tell the data device about every keyboard
+/// focus change for that to happen.
+#[test]
+fn the_clipboard_reaches_the_next_focused_client() {
+    let mut harness = Harness::start("clipboard", 1280, 800);
+
+    let mut copier = Client::connect(&harness.wayland_socket);
+    let _copier_keyboard = copier.keyboard();
+    let copier_window = copier.create_toplevel("copier");
+    copier.wait_for("keyboard focus on the copying window", |state| {
+        state.keyboard_focus.as_ref() == Some(&copier_window.surface.id())
+    });
+    let manager = copier.data_device_manager.clone();
+    let copier_device = manager.get_data_device(&copier.seat, &copier.qh, ());
+    let source = manager.create_data_source(&copier.qh, ());
+    source.offer("text/plain;charset=utf-8".to_string());
+    let serial = copier.state.keyboard_serial.expect("an enter serial");
+    copier_device.set_selection(Some(&source), serial);
+    copier.roundtrip();
+
+    let mut paster = Client::connect(&harness.wayland_socket);
+    let _paster_keyboard = paster.keyboard();
+    let paster_manager = paster.data_device_manager.clone();
+    let _paster_device = paster_manager.get_data_device(&paster.seat, &paster.qh, ());
+    let paster_window = paster.create_toplevel("paster");
+    paster.wait_for("keyboard focus on the pasting window", |state| {
+        state.keyboard_focus.as_ref() == Some(&paster_window.surface.id())
+    });
+    paster.wait_for("the copied selection to be offered", |state| {
+        state
+            .selection
+            .as_ref()
+            .is_some_and(|mimes| mimes.iter().any(|mime| mime == "text/plain;charset=utf-8"))
+    });
+
+    harness.shutdown();
+}
+
+/// A menu that asks for a grab (`xdg_popup.grab`) gets the keyboard, so
+/// arrow keys and Escape reach it, and the keyboard returns to its window
+/// when the menu closes.
+#[test]
+fn a_grabbing_menu_takes_the_keyboard_and_gives_it_back() {
+    let mut harness = Harness::start("popup-grab", 1280, 800);
+    let mut client = Client::connect(&harness.wayland_socket);
+    let _keyboard = client.keyboard();
+    let parent = client.create_toplevel("menu-owner");
+    client.wait_for("keyboard focus on the window", |state| {
+        state.keyboard_focus.as_ref() == Some(&parent.surface.id())
+    });
+    let serial = client.state.keyboard_serial.expect("an enter serial");
+
+    let positioner = client.wm_base.create_positioner(&client.qh, ());
+    positioner.set_size(120, 80);
+    positioner.set_anchor_rect(10, 10, 1, 1);
+    let surface = client.compositor.create_surface(&client.qh, ());
+    let xdg_surface = client.wm_base.get_xdg_surface(&surface, &client.qh, ());
+    let popup = xdg_surface.get_popup(Some(&parent.xdg_surface), &positioner, &client.qh, ());
+    // The grab is requested before the popup is mapped, as the protocol
+    // requires.
+    popup.grab(&client.seat, serial);
+    surface.commit();
+    client.wait_for("the popup's initial configure", |state| {
+        state.popup_configure.is_some()
+    });
+    let [_, _, width, height] = client.state.popup_configure.expect("popup configure");
+    let buffer = client.shm_buffer(width, height);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.damage(0, 0, width, height);
+    surface.commit();
+    client.wait_for("keyboard focus on the menu", |state| {
+        state.keyboard_focus.as_ref() == Some(&surface.id())
+    });
+
+    popup.destroy();
+    xdg_surface.destroy();
+    surface.destroy();
+    client.wait_for("keyboard focus back on the window", |state| {
+        state.keyboard_focus.as_ref() == Some(&parent.surface.id())
+    });
+    positioner.destroy();
+    harness.shutdown();
+}
+
+/// `swaylock` and friends: while the session is locked only the lock surface
+/// covers the output and holds the keyboard, and the compositor confirms the
+/// lock. Unlocking gives the keyboard back to the focused window.
+#[test]
+fn the_session_lock_takes_the_screen_and_the_keyboard() {
+    let mut harness = Harness::start("session-lock", 1280, 800);
+    let mut app = Client::connect(&harness.wayland_socket);
+    let _app_keyboard = app.keyboard();
+    let window = app.create_toplevel("private");
+    app.wait_for("keyboard focus on the window", |state| {
+        state.keyboard_focus.as_ref() == Some(&window.surface.id())
+    });
+
+    let mut locker = Client::connect(&harness.wayland_socket);
+    let _locker_keyboard = locker.keyboard();
+    let manager = locker
+        .globals
+        .bind::<ExtSessionLockManagerV1, ClientState, ()>(&locker.qh, 1..=1, ())
+        .expect("ext_session_lock_manager_v1");
+    let lock = manager.lock(&locker.qh, ());
+    let surface = locker.compositor.create_surface(&locker.qh, ());
+    let lock_surface = lock.get_lock_surface(&surface, &locker._output, &locker.qh, ());
+    locker.wait_for("the lock surface's configure", |state| {
+        state.lock_configure.is_some()
+    });
+    let (width, height) = locker.state.lock_configure.expect("lock configure");
+    assert_eq!(
+        (width, height),
+        (1280, 800),
+        "the lock surface covers the output"
+    );
+    let buffer = locker.shm_buffer(width as i32, height as i32);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.damage(0, 0, width as i32, height as i32);
+    surface.commit();
+    locker.wait_for("the lock to be confirmed", |state| state.locked);
+    locker.wait_for("keyboard focus on the lock surface", |state| {
+        state.keyboard_focus.as_ref() == Some(&surface.id())
+    });
+    app.wait_for("the window to lose the keyboard", |state| {
+        state.keyboard_focus.is_none()
+    });
+
+    lock_surface.destroy();
+    lock.unlock_and_destroy();
+    locker.roundtrip();
+    app.wait_for("keyboard focus back on the window", |state| {
+        state.keyboard_focus.as_ref() == Some(&window.surface.id())
+    });
+    harness.shutdown();
 }

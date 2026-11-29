@@ -23,13 +23,14 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+xcursor.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 # Debian/Ubuntu package, built with `cargo deb -p veyron` (see README.md).
@@ -43,8 +44,9 @@ license-file = ["../../LICENSE", "0"]
 extended-description = """\
 VEYRON WM is a scrollable tiling Wayland compositor written in Rust with \
 Material You theming, GPU window decorations and a JSON control socket \
-(veyronctl). It currently runs nested inside an existing Wayland or X11 \
-session; a standalone DRM/KMS session is not available yet."""
+(veyronctl). It runs as a standalone session (DRM/KMS, libinput, libseat) \
+from a display manager or a TTY, or nested inside an existing Wayland or X11 \
+session."""
 section = "x11"
 priority = "optional"
 depends = "$auto, libwayland-client0, libwayland-server0, libwayland-egl1, libxkbcommon0, libegl1, libffi8"

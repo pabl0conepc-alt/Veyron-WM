@@ -14,6 +14,8 @@
       # headless tests and development shells.
       runtimeLibs = [
         pkgs.wayland pkgs.libxkbcommon pkgs.libGL pkgs.libffi
+        # Standalone session: input, hotplug, GBM buffers, seat access, KMS.
+        pkgs.libinput pkgs.udev pkgs.mesa pkgs.seatd pkgs.libdrm
         # Nested in an X11 session.
         pkgs.libx11 pkgs.libxcursor pkgs.libxi pkgs.libxcb
       ];

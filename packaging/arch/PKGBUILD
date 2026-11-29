@@ -12,16 +12,17 @@ pkgname=veyron-wm-git
 _repo=veyron-wm
 pkgver=0.1.0.r41.g53f7254
 pkgrel=1
-pkgdesc='Scrollable tiling Wayland compositor written in Rust (nested backend)'
+pkgdesc='Scrollable tiling Wayland compositor written in Rust'
 arch=('x86_64')
 url='https://github.com/pabl0conepc-alt/Veyron-WM'
 license=('MIT')
 # libwayland-client, libxkbcommon and libEGL are loaded with dlopen at runtime,
 # so they are runtime dependencies even though the binary does not link them.
-depends=('glibc' 'libffi' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland')
+# The standalone session links libinput, libudev, libgbm, libseat and libdrm.
+depends=('glibc' 'libffi' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland'
+         'libinput' 'systemd-libs' 'mesa' 'seatd' 'libdrm')
 makedepends=('cargo' 'git' 'pkgconf')
-optdepends=('mesa: EGL/GLES driver for the nested renderer'
-            'libxkbcommon-x11: run nested in an X11 session'
+optdepends=('libxkbcommon-x11: run nested in an X11 session'
             'libx11: run nested in an X11 session'
             'libxcursor: run nested in an X11 session'
             'libxi: run nested in an X11 session')

@@ -7,7 +7,6 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use veyron_core::{best_match, parse_entry, DesktopEntry};
@@ -113,7 +112,7 @@ pub fn launch(query: &str) -> Result<DesktopEntry, String> {
         ));
     }
     let (program, arguments) = entry.argv.split_first().ok_or("empty command line")?;
-    let child = Command::new(program)
+    let child = crate::state::child_command(program)
         .args(arguments)
         .spawn()
         .map_err(|error| format!("could not start '{}': {error}", entry.name))?;
