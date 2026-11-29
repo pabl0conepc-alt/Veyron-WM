@@ -30,7 +30,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential pkg-config curl ca-certificates git \
             libwayland-dev libxkbcommon-dev libegl-dev libffi-dev \
-            libinput-dev libudev-dev libgbm-dev libseat-dev libdrm-dev \
+            libinput-dev libudev-dev libsystemd-dev libgbm-dev libseat-dev libdrm-dev \
             dpkg-dev lintian
 
       - uses: actions/checkout@v4

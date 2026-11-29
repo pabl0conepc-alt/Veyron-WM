@@ -369,8 +369,8 @@ GPU and drives the laptop panel, or the first connected monitor. Children get
 which is also exported to D-Bus activated services. `ctrl+alt+F1…F12` switches
 virtual terminals; `super+shift+e` quits.
 
-Set the keyboard layout before the first start, for example for a Brazilian
-ABNT2 keyboard:
+The keyboard follows the system layout (`localectl set-x11-keymap br abnt2`)
+unless `[input]` sets one:
 
 ```toml
 # ~/.config/veyron/veyron.toml
@@ -516,7 +516,7 @@ focus_follows_mouse = false  # focus the window under the pointer
 
 # Keyboard for every backend; pointer and touchpad in a standalone session.
 [input]
-keyboard_layout = ""          # "br", "us,br"; empty: XKB_DEFAULT_LAYOUT or us
+keyboard_layout = ""          # "br", "us,br"; empty: XKB_DEFAULT_*, else localectl
 keyboard_variant = ""         # "abnt2"
 keyboard_model = ""
 keyboard_options = ""         # "grp:alt_shift_toggle,caps:escape"
