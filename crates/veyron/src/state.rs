@@ -553,14 +553,15 @@ impl Veyron {
         let mut seat = seat_state.new_wl_seat(&dh, "veyron");
         let input = config.input.clone();
         let (delay, rate) = repeat_info(&input);
-        let keyboard = match seat.add_keyboard(xkb_config(&input), delay, rate) {
+        let keymap = effective_keymap(&input);
+        let keyboard = match seat.add_keyboard(xkb_config(&keymap), delay, rate) {
             Ok(keyboard) => keyboard,
             Err(error) => {
                 // A misspelt layout must not keep the session from starting.
                 tracing::error!(
                     ?error,
-                    layout = input.keyboard_layout,
-                    "invalid keyboard layout in [input], using the XKB default"
+                    layout = keymap.keyboard_layout,
+                    "invalid keyboard layout, using the XKB default"
                 );
                 seat.add_keyboard(XkbConfig::default(), delay, rate)?
             }
@@ -1724,7 +1725,8 @@ impl Veyron {
     fn apply_input_config(&mut self, input: InputConfig) {
         if input.keymap_differs(&self.applied_input) {
             let keyboard = self.keyboard.clone();
-            if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&input)) {
+            let keymap = effective_keymap(&input);
+            if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&keymap)) {
                 tracing::error!(
                     ?error,
                     layout = input.keyboard_layout,
@@ -2687,6 +2689,28 @@ fn xkb_config(input: &InputConfig) -> XkbConfig<'_> {
         layout: &input.keyboard_layout,
         variant: &input.keyboard_variant,
         options: input.options(),
+    }
+}
+
+/// The keymap to compile: `[input]` when it sets one; else the
+/// `XKB_DEFAULT_*` environment, which libxkbcommon reads itself; else the
+/// system layout from `localectl`. A TTY login has no `XKB_DEFAULT_*`, so
+/// without the last step a Brazilian keyboard would start as `us`.
+fn effective_keymap(input: &InputConfig) -> InputConfig {
+    let env_sets_keymap = [
+        "XKB_DEFAULT_LAYOUT",
+        "XKB_DEFAULT_MODEL",
+        "XKB_DEFAULT_VARIANT",
+        "XKB_DEFAULT_OPTIONS",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    if !input.keymap_unset() || env_sets_keymap {
+        return input.clone();
+    }
+    match std::fs::read_to_string(veyron_core::input::SYSTEM_KEYMAP_FILE) {
+        Ok(text) => input.with_system_keymap(&text),
+        Err(_) => input.clone(),
     }
 }
 

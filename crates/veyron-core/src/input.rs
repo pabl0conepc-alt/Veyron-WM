@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layouts, comma separated (`"br"`, `"us,br"`). Empty: the
-    /// `XKB_DEFAULT_LAYOUT` environment variable, else `us`.
+    /// XKB layouts, comma separated (`"br"`, `"us,br"`). When all keymap
+    /// fields are empty: the `XKB_DEFAULT_*` environment, else the system
+    /// layout set with `localectl`, else `us`.
     pub keyboard_layout: String,
     /// XKB variants, one per layout (`"abnt2"`, `",intl"`).
     pub keyboard_variant: String,
@@ -105,9 +106,98 @@ impl InputConfig {
     }
 }
 
+/// Where systemd-localed (`localectl set-x11-keymap`) stores the system
+/// keyboard layout. KWin and Mutter read it too.
+pub const SYSTEM_KEYMAP_FILE: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
+
+impl InputConfig {
+    /// Whether `[input]` leaves the whole keymap to defaults.
+    pub fn keymap_unset(&self) -> bool {
+        self.keyboard_layout.is_empty()
+            && self.keyboard_variant.is_empty()
+            && self.keyboard_model.is_empty()
+            && self.keyboard_options.is_empty()
+    }
+
+    /// Fill an unset keymap from the system keyboard configuration (the
+    /// `XkbLayout`, `XkbModel`, `XkbVariant` and `XkbOptions` options of an
+    /// Xorg `InputClass` section, as systemd-localed writes them). A keymap
+    /// set in `[input]` is never touched.
+    pub fn with_system_keymap(&self, xorg_conf: &str) -> InputConfig {
+        let mut config = self.clone();
+        if !self.keymap_unset() {
+            return config;
+        }
+        for line in xorg_conf.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut quoted = line.split('"').skip(1).step_by(2);
+            let (Some("Option"), Some(key), Some(value)) =
+                (line.split_whitespace().next(), quoted.next(), quoted.next())
+            else {
+                continue;
+            };
+            let field = match key {
+                "XkbLayout" => &mut config.keyboard_layout,
+                "XkbModel" => &mut config.keyboard_model,
+                "XkbVariant" => &mut config.keyboard_variant,
+                "XkbOptions" => &mut config.keyboard_options,
+                _ => continue,
+            };
+            *field = value.to_string();
+        }
+        if config.validate().is_err() {
+            // An unreadable system file must not break the keyboard.
+            return self.clone();
+        }
+        config
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LOCALED: &str = r#"# Written by systemd-localed(8), read by systemd-localed and Xorg.
+Section "InputClass"
+        Identifier "system-keyboard"
+        MatchIsKeyboard "on"
+        Option "XkbLayout" "br"
+        Option "XkbModel" "abnt2"
+EndSection
+"#;
+
+    #[test]
+    fn an_unset_keymap_follows_the_system_keyboard() {
+        let config = InputConfig::default().with_system_keymap(LOCALED);
+        assert_eq!(config.keyboard_layout, "br");
+        assert_eq!(config.keyboard_model, "abnt2");
+        assert_eq!(config.keyboard_variant, "");
+        // Everything else is untouched.
+        assert_eq!(config.repeat_rate, InputConfig::default().repeat_rate);
+    }
+
+    #[test]
+    fn a_keymap_set_in_the_config_wins_over_the_system() {
+        let mine = InputConfig {
+            keyboard_layout: "us".to_string(),
+            ..InputConfig::default()
+        };
+        assert_eq!(mine.with_system_keymap(LOCALED), mine);
+        // No file, comments only, or other options: nothing changes.
+        let default = InputConfig::default();
+        assert_eq!(default.with_system_keymap(""), default);
+        assert_eq!(
+            default.with_system_keymap("# Option \"XkbLayout\" \"de\"\n"),
+            default
+        );
+        assert_eq!(
+            default.with_system_keymap("Option \"AutoRepeat\" \"200 30\"\n"),
+            default
+        );
+    }
 
     #[test]
     fn defaults_are_valid_and_leave_the_layout_to_xkb() {
