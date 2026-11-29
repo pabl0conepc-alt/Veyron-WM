@@ -21,16 +21,36 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 smithay = { version = "0.7", default-features = false, features = [
     "backend_winit",
+    # Standalone session: DRM/KMS output, GBM buffers, libinput, udev hotplug
+    # and seat access through libseat (seatd or logind).
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_libinput",
+    "backend_udev",
+    "backend_session_libseat",
+    "renderer_gl",
     "desktop",
     "wayland_frontend",
 ] }
+xcursor = "0.3"
 calloop = "0.14"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`: the DRM backend needs two audited unsafe calls
+# (EGL display and GLES renderer creation). Crates without a need forbid it
+# themselves (`#![forbid(unsafe_code)]` in veyron-core and veyron-ipc).
+unsafe_code = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
+
+[profile.release]
+# Cross-crate inlining (Smithay's renderer and input paths are hot) without
+# the memory cost of fat LTO, which matters on 4 GiB build machines.
+lto = "thin"
+# Smaller binary and less mapped memory; panics still print a message.
+strip = true

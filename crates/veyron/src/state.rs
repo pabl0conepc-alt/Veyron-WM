@@ -5,6 +5,7 @@
 //! turns the resulting [`veyron_core::Snapshot`] into configures, focus and
 //! rendering.
 
+use calloop::LoopHandle;
 use std::{
     collections::HashMap,
     error::Error,
@@ -14,13 +15,16 @@ use std::{
 
 use smithay::{
     backend::{
+        allocator::dmabuf::Dmabuf,
         input::{
-            AbsolutePositionEvent, Axis, ButtonState, InputEvent, KeyState, KeyboardKeyEvent,
-            PointerAxisEvent, PointerButtonEvent,
+            AbsolutePositionEvent, Axis, ButtonState, Event as _, InputBackend, InputEvent,
+            KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
         },
+        libinput::LibinputInputBackend,
         renderer::{
             damage::OutputDamageTracker,
             element::{
+                memory::MemoryRenderBufferRenderElement,
                 render_elements,
                 solid::{SolidColorBuffer, SolidColorRenderElement},
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
@@ -28,16 +32,19 @@ use smithay::{
             },
             gles::{element::PixelShaderElement, GlesRenderer},
             utils::{on_commit_buffer_handler, with_renderer_surface_state},
+            ImportDma,
         },
-        winit::{WinitEvent, WinitGraphicsBackend, WinitInput},
+        session::Event as SessionEvent,
+        winit::{WinitEvent, WinitGraphicsBackend},
     },
     desktop::{
-        layer_map_for_output, LayerSurface as DesktopLayerSurface, PopupKind, PopupManager, Space,
+        find_popup_root_surface, layer_map_for_output, LayerSurface as DesktopLayerSurface,
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space,
         Window, WindowSurfaceType,
     },
     input::{
-        keyboard::{xkb, FilterResult, KeyboardHandle},
-        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
+        keyboard::{xkb, FilterResult, KeyboardHandle, XkbConfig},
+        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, Focus, MotionEvent, PointerHandle},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -46,7 +53,7 @@ use smithay::{
     reexports::wayland_server::{
         backend::{ClientData, ClientId, DisconnectReason},
         protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_surface::WlSurface},
-        Client, DisplayHandle,
+        Client, DisplayHandle, Resource,
     },
     utils::{Logical, Point, Rectangle, Scale, Serial, Transform, SERIAL_COUNTER},
     wayland::{
@@ -55,13 +62,21 @@ use smithay::{
             with_states, with_surface_tree_downward, CompositorClientState, CompositorHandler,
             CompositorState, SurfaceAttributes, TraversalAction,
         },
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         output::OutputManagerState,
         selection::{
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
+            },
+            primary_selection::{
+                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
             },
             SelectionHandler,
         },
+        session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::{
                 KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
@@ -74,13 +89,14 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        viewporter::ViewporterState,
     },
 };
 use veyron_core::{
     hotcorner::{CORNER_SIZE, REARM_DISTANCE},
-    workspace_slide, Action, Config, Corner, Design, Effects, Modifiers, NewWindow, Palette,
-    Point as VPoint, Rect, RectAnimator, ResizeEdges, Session, Size as VSize, Snapshot, WindowId,
-    Wm, WorkspacePosition,
+    workspace_slide, Action, Config, Corner, Design, Effects, InputConfig, Modifiers, NewWindow,
+    Palette, Point as VPoint, Rect, RectAnimator, ResizeEdges, Session, Size as VSize, Snapshot,
+    WindowId, Wm, WorkspacePosition,
 };
 use veyron_ipc::{
     Change, EventReport, OverviewReport, OverviewTileReport, OverviewWindowReport, Response,
@@ -88,9 +104,95 @@ use veyron_ipc::{
 };
 
 use crate::{
+    cursor::{CursorElements, Cursors},
     decoration::{Decoration, DecorationParams, RoundedSurface, Shaders},
+    drm::{DrmBackend, OutputSpec},
     ipc::Job,
 };
+
+/// Where frames go and input comes from.
+pub enum Backend {
+    /// No display: the protocol and window model run, nothing is drawn.
+    Headless,
+    /// A window inside an existing Wayland or X11 session.
+    Winit(Box<WinitGraphicsBackend<GlesRenderer>>),
+    /// A standalone session on the GPU (DRM/KMS + libinput).
+    Drm(Box<DrmBackend>),
+}
+
+impl std::fmt::Debug for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Backend::Headless => f.write_str("Headless"),
+            Backend::Winit(_) => f.write_str("Winit"),
+            Backend::Drm(drm) => drm.fmt(f),
+        }
+    }
+}
+
+impl Backend {
+    fn is_headless(&self) -> bool {
+        matches!(self, Backend::Headless)
+    }
+
+    /// The renderer client buffers are imported into, if there is one.
+    fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        match self {
+            Backend::Headless => None,
+            Backend::Winit(backend) => Some(backend.renderer()),
+            Backend::Drm(drm) => Some(drm.renderer()),
+        }
+    }
+
+    /// The GPU render node clients should allocate buffers on. Without it in
+    /// the dmabuf feedback, Mesa cannot find the GPU and EGL clients fall back
+    /// to software rendering into shared memory.
+    fn render_node(&mut self) -> Option<smithay::backend::drm::DrmNode> {
+        match self {
+            Backend::Headless => None,
+            Backend::Winit(backend) => {
+                let display = backend.renderer().egl_context().display().clone();
+                smithay::backend::egl::EGLDevice::device_for_display(&display)
+                    .ok()?
+                    .try_get_render_node()
+                    .ok()?
+            }
+            Backend::Drm(drm) => Some(drm.render_node()),
+        }
+    }
+
+    /// Whether a frame can be drawn now. The DRM backend waits for the
+    /// previous page flip; the nested window swaps synchronously.
+    fn can_render(&self) -> bool {
+        match self {
+            Backend::Headless | Backend::Winit(_) => true,
+            Backend::Drm(drm) => drm.can_render(),
+        }
+    }
+
+    /// Whether Veyron draws the pointer itself (no host compositor does).
+    fn draws_cursor(&self) -> bool {
+        matches!(self, Backend::Drm(_))
+    }
+
+    /// Maps framebuffer rows to output rows for the clip shaders. The nested
+    /// window is drawn vertically flipped (`Transform::Flipped180`); DRM
+    /// buffers are not.
+    fn frag_map(&self, output_height: i32) -> [f32; 2] {
+        match self {
+            Backend::Drm(_) => [0.0, 1.0],
+            Backend::Headless | Backend::Winit(_) => [output_height as f32, -1.0],
+        }
+    }
+
+    /// Transform the damage tracker renders with (see [`Self::frag_map`]).
+    fn render_transform(&self) -> Transform {
+        match self {
+            Backend::Drm(_) => Transform::Normal,
+            Backend::Headless | Backend::Winit(_) => Transform::Flipped180,
+        }
+    }
+}
 
 /// Linux input event code of the left mouse button.
 const BTN_LEFT: u32 = 0x110;
@@ -109,6 +211,53 @@ const OPEN_RISE: i32 = 24;
 const OVERVIEW_TILE: VSize = VSize::new(320, 200);
 /// Space between overview tiles.
 const OVERVIEW_GAP: i32 = 16;
+
+/// `ext-session-lock`: while locked, only the lock client's surface is shown
+/// and receives input.
+#[derive(Default)]
+enum LockState {
+    #[default]
+    Unlocked,
+    /// Locked; `confirm` is answered once a frame hiding the desktop has
+    /// been drawn, as the protocol requires.
+    Locked {
+        confirm: Option<SessionLocker>,
+        surface: Option<LockSurface>,
+    },
+}
+
+impl LockState {
+    fn is_locked(&self) -> bool {
+        matches!(self, LockState::Locked { .. })
+    }
+
+    fn surface(&self) -> Option<&WlSurface> {
+        match self {
+            LockState::Locked {
+                surface: Some(surface),
+                ..
+            } => Some(surface.wl_surface()),
+            _ => None,
+        }
+    }
+}
+
+/// What a key press does when the compositor keeps it from the client.
+enum KeyAction {
+    Action(Action),
+    /// Switch to virtual terminal n (standalone session only).
+    SwitchVt(i32),
+}
+
+/// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
+fn vt_for(sym: xkb::Keysym) -> Option<i32> {
+    let raw = sym.raw();
+    let first = xkb::Keysym::XF86_Switch_VT_1.raw();
+    let last = xkb::Keysym::XF86_Switch_VT_12.raw();
+    (first..=last)
+        .contains(&raw)
+        .then(|| (raw - first + 1) as i32)
+}
 
 /// A floating window following the pointer until `button` is released.
 #[derive(Debug, Clone, Copy)]
@@ -203,6 +352,20 @@ pub struct Veyron {
     shm_state: ShmState,
     seat_state: SeatState<Self>,
     data_device_state: DataDeviceState,
+    session_lock_state: SessionLockManagerState,
+    lock: LockState,
+    /// `ext-idle-notify`: tells `swayidle` when the user stops and resumes
+    /// using the keyboard and pointer.
+    idle_notifier_state: IdleNotifierState<Self>,
+    _idle_inhibit_state: IdleInhibitManagerState,
+    /// Surfaces (video players, presentations) keeping the session awake.
+    idle_inhibitors: std::collections::HashSet<WlSurface>,
+    /// Middle-click paste (`zwp_primary_selection_device_manager_v1`).
+    primary_selection_state: PrimarySelectionState,
+    /// `wp_viewporter`: clients crop and scale buffers (video players,
+    /// browsers) without copying them.
+    _viewporter_state: ViewporterState,
+    display_handle: DisplayHandle,
     /// Kept alive so the `wl_output`/`zxdg_output` globals stay registered.
     _output_manager_state: OutputManagerState,
     /// Serves `zwlr_layer_shell_v1`: panels, notification daemons, wallpapers
@@ -220,10 +383,22 @@ pub struct Veyron {
 
     output: Output,
     space: Space<Window>,
+    /// Damage tracking for the nested window; the DRM compositor tracks its
+    /// own per swapchain buffer.
     damage_tracker: OutputDamageTracker,
-    /// `None` in headless mode: the compositor then runs the full protocol
-    /// stack and window model without drawing anything.
-    backend: Option<WinitGraphicsBackend<GlesRenderer>>,
+    /// In headless mode the compositor runs the full protocol stack and
+    /// window model without drawing anything.
+    backend: Backend,
+    /// `zwp_linux_dmabuf_v1`: GPU clients share buffers without a copy.
+    dmabuf_state: DmabufState,
+    _dmabuf_global: Option<DmabufGlobal>,
+    /// Pointer image requested by the focused client.
+    cursor_status: CursorImageStatus,
+    /// XCursor theme, loaded when Veyron draws the pointer itself.
+    cursors: Option<Cursors>,
+    /// Keyboard settings last applied, to recompile the keymap only when a
+    /// reload changes it.
+    applied_input: InputConfig,
 
     wm: Wm,
     windows: HashMap<WindowId, Window>,
@@ -276,11 +451,51 @@ impl Veyron {
         config: Config,
         backend: WinitGraphicsBackend<GlesRenderer>,
         display_handle: &DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
     ) -> Result<Self, Box<dyn Error>> {
         let window_size = backend.window_size();
-        let size = VSize::new(window_size.w, window_size.h);
-        let state = Self::build(config_path, config, size, Some(backend), display_handle)?;
+        let spec = OutputSpec {
+            name: "VEYRON-1".to_string(),
+            make: "Veyron".to_string(),
+            model: "Nested".to_string(),
+            physical_mm: (0, 0),
+            mode: Mode {
+                size: window_size,
+                refresh: 60_000,
+            },
+        };
+        let state = Self::build(
+            config_path,
+            config,
+            spec,
+            Backend::Winit(Box::new(backend)),
+            display_handle,
+            loop_handle,
+        )?;
         state.update_workspace_indicator();
+        Ok(state)
+    }
+
+    /// Build the compositor for a standalone session on the GPU.
+    pub fn new_drm(
+        config_path: PathBuf,
+        config: Config,
+        drm: DrmBackend,
+        spec: OutputSpec,
+        display_handle: &DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut state = Self::build(
+            config_path,
+            config,
+            spec,
+            Backend::Drm(Box::new(drm)),
+            display_handle,
+            loop_handle,
+        )?;
+        if let Backend::Drm(drm) = &mut state.backend {
+            drm.attach_output(&state.output)?;
+        }
         Ok(state)
     }
 
@@ -294,17 +509,37 @@ impl Veyron {
         config: Config,
         size: VSize,
         display_handle: &DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
     ) -> Result<Self, Box<dyn Error>> {
-        Self::build(config_path, config, size, None, display_handle)
+        let spec = OutputSpec {
+            name: "VEYRON-1".to_string(),
+            make: "Veyron".to_string(),
+            model: "Headless".to_string(),
+            physical_mm: (0, 0),
+            mode: Mode {
+                size: (size.w, size.h).into(),
+                refresh: 60_000,
+            },
+        };
+        Self::build(
+            config_path,
+            config,
+            spec,
+            Backend::Headless,
+            display_handle,
+            loop_handle,
+        )
     }
 
     fn build(
         config_path: PathBuf,
         config: Config,
-        size: VSize,
-        backend: Option<WinitGraphicsBackend<GlesRenderer>>,
+        spec: OutputSpec,
+        mut backend: Backend,
         display_handle: &DisplayHandle,
+        loop_handle: LoopHandle<'static, Self>,
     ) -> Result<Self, Box<dyn Error>> {
+        let size = VSize::new(spec.mode.size.w, spec.mode.size.h);
         let dh = display_handle.clone();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
@@ -316,28 +551,67 @@ impl Veyron {
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "veyron");
-        let keyboard = seat.add_keyboard(Default::default(), 200, 25)?;
+        let input = config.input.clone();
+        let (delay, rate) = repeat_info(&input);
+        let keyboard = match seat.add_keyboard(xkb_config(&input), delay, rate) {
+            Ok(keyboard) => keyboard,
+            Err(error) => {
+                // A misspelt layout must not keep the session from starting.
+                tracing::error!(
+                    ?error,
+                    layout = input.keyboard_layout,
+                    "invalid keyboard layout in [input], using the XKB default"
+                );
+                seat.add_keyboard(XkbConfig::default(), delay, rate)?
+            }
+        };
         let pointer = seat.add_pointer();
 
+        // Only a real renderer can import GPU buffers. Version 4 with a
+        // default feedback names the GPU; version 3 is the fallback when the
+        // render node cannot be determined.
+        let mut dmabuf_state = DmabufState::new();
+        let render_node = backend.render_node();
+        let dmabuf_global = backend.renderer().map(|renderer| {
+            let formats = renderer.dmabuf_formats();
+            let feedback = render_node.and_then(|node| {
+                DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
+                    .build()
+                    .ok()
+            });
+            match feedback {
+                Some(feedback) => {
+                    dmabuf_state.create_global_with_default_feedback::<Self>(&dh, &feedback)
+                }
+                None => {
+                    tracing::warn!("GPU render node unknown: offering dmabuf v3 only");
+                    dmabuf_state.create_global::<Self>(&dh, formats)
+                }
+            }
+        });
+        let cursors = backend.draws_cursor().then(Cursors::load);
+
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle);
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
+        let viewporter_state = ViewporterState::new::<Self>(&dh);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let popup_manager = PopupManager::default();
 
         let output = Output::new(
-            "VEYRON-1".to_string(),
+            spec.name.clone(),
             PhysicalProperties {
-                size: (0, 0).into(),
+                size: spec.physical_mm.into(),
                 subpixel: Subpixel::Unknown,
-                make: "Veyron".to_string(),
-                model: "Nested".to_string(),
+                make: spec.make.clone(),
+                model: spec.model.clone(),
             },
         );
-        let mode = Mode {
-            size: (size.w, size.h).into(),
-            refresh: 60_000,
-        };
+        let mode = spec.mode;
         output.change_current_state(
             Some(mode),
             Some(Transform::Normal),
@@ -348,10 +622,11 @@ impl Veyron {
 
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
-        let damage_tracker = OutputDamageTracker::new((size.w, size.h), 1.0, Transform::Flipped180);
+        let damage_tracker =
+            OutputDamageTracker::new((size.w, size.h), 1.0, backend.render_transform());
 
         let startup = config.startup.clone();
-        let wm = Wm::new(config, "VEYRON-1", size);
+        let wm = Wm::new(config, &spec.name, size);
 
         let palette = wm.config().theme.palette();
         let mut state = Self {
@@ -363,6 +638,14 @@ impl Veyron {
             shm_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
+            session_lock_state,
+            lock: LockState::default(),
+            idle_notifier_state,
+            _idle_inhibit_state: idle_inhibit_state,
+            idle_inhibitors: Default::default(),
+            _viewporter_state: viewporter_state,
+            display_handle: dh.clone(),
             _output_manager_state: output_manager_state,
             layer_shell_state,
             _decoration_state: decoration_state,
@@ -374,6 +657,11 @@ impl Veyron {
             space,
             damage_tracker,
             backend,
+            dmabuf_state,
+            _dmabuf_global: dmabuf_global,
+            cursor_status: CursorImageStatus::default_named(),
+            cursors,
+            applied_input: input,
             wm,
             windows: HashMap::new(),
             mapped: HashMap::new(),
@@ -401,6 +689,16 @@ impl Veyron {
         state.output.create_global::<Self>(&dh);
         state.refresh_theme();
 
+        // A standalone session is the user's desktop: D-Bus activated
+        // services (portals, notification daemons) must find it too, and
+        // they are started by the bus, not by Veyron.
+        if matches!(state.backend, Backend::Drm(_)) && on_path("dbus-update-activation-environment")
+        {
+            spawn(
+                "dbus-update-activation-environment --systemd \
+                 WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE",
+            );
+        }
         for command in startup {
             spawn(&command);
         }
@@ -432,11 +730,21 @@ impl Veyron {
             self.needs_redraw = true;
         }
 
-        if self.needs_redraw {
+        // A standalone session draws at most one frame per vblank: while a
+        // page flip is pending the redraw waits, and the vblank wakes the loop.
+        if self.needs_redraw && self.backend.can_render() {
             self.needs_redraw = false;
             self.sync_layout();
             self.render()?;
             self.send_frame_callbacks();
+            // The frame just drawn shows the lock screen (or black) instead
+            // of the desktop, so the lock can be confirmed now.
+            if let LockState::Locked { confirm, .. } = &mut self.lock {
+                if let Some(confirm) = confirm.take() {
+                    confirm.lock();
+                    tracing::info!("session locked");
+                }
+            }
         }
         if self.cursor_hide_in() == Some(Duration::ZERO) {
             self.set_cursor_hidden(true);
@@ -464,33 +772,162 @@ impl Veyron {
     pub fn on_winit_event(&mut self, event: WinitEvent) {
         match event {
             WinitEvent::Resized { size, .. } => {
-                self.wm.set_output_size(VSize::new(size.w, size.h));
-                self.update_output();
-                self.needs_redraw = true;
+                self.update_output(Mode {
+                    size,
+                    refresh: 60_000,
+                });
             }
             WinitEvent::CloseRequested => self.exit = true,
             WinitEvent::Redraw => self.needs_redraw = true,
-            WinitEvent::Input(event) => match event {
-                InputEvent::Keyboard { event } => self.on_keyboard(event),
-                InputEvent::PointerMotionAbsolute { event } => self.on_pointer_motion(&event),
-                InputEvent::PointerButton { event } => self.on_pointer_button(&event),
-                InputEvent::PointerAxis { event } => self.on_pointer_axis(&event),
-                _ => {}
-            },
+            WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
+                // The nested window reports physical window pixels.
+                let position = event.position();
+                let scale = self.scale_factor().max(f64::EPSILON);
+                let location = Point::from((position.x / scale, position.y / scale));
+                self.idle_notifier_state.notify_activity(&self._seat);
+                self.on_pointer_moved(location, event.time_msec());
+            }
+            WinitEvent::Input(event) => self.on_input(event),
             _ => {}
         }
     }
 
-    fn on_keyboard<E>(&mut self, event: E)
-    where
-        E: KeyboardKeyEvent<WinitInput>,
-    {
+    /// Handle an event from libinput (standalone session): track devices for
+    /// `[input]`, then treat it like any other input.
+    pub fn on_libinput(&mut self, event: InputEvent<LibinputInputBackend>) {
+        let config = self.wm.config().input.clone();
+        match &event {
+            InputEvent::DeviceAdded { device } => {
+                if let Backend::Drm(drm) = &mut self.backend {
+                    drm.device_added(device.clone(), &config);
+                }
+            }
+            InputEvent::DeviceRemoved { device } => {
+                if let Backend::Drm(drm) = &mut self.backend {
+                    drm.device_removed(device);
+                }
+            }
+            _ => {}
+        }
+        self.on_input(event);
+    }
+
+    /// Keyboard, pointer and scroll input from any backend.
+    fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if !matches!(
+            event,
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+        ) {
+            // Any real input resets the idle timers of `swayidle`.
+            self.idle_notifier_state.notify_activity(&self._seat);
+        }
+        match event {
+            InputEvent::Keyboard { event } => self.on_keyboard::<B>(event),
+            InputEvent::PointerMotion { event } => {
+                // Mice and touchpads report relative motion; the pointer stays
+                // on the output.
+                let location = self.pointer_location + event.delta();
+                self.on_pointer_moved(self.clamp_to_output(location), event.time_msec());
+            }
+            InputEvent::PointerMotionAbsolute { event } => {
+                // Tablets, touchscreens in pointer mode and virtual machines.
+                let size = self.output_logical_size();
+                let location = event.position_transformed(size);
+                self.on_pointer_moved(self.clamp_to_output(location), event.time_msec());
+            }
+            InputEvent::PointerButton { event } => self.on_pointer_button::<B>(&event),
+            InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
+            _ => {}
+        }
+    }
+
+    /// Size of the output in logical pixels (the output is unscaled).
+    fn output_logical_size(&self) -> smithay::utils::Size<i32, Logical> {
+        self.output
+            .current_mode()
+            .map(|mode| (mode.size.w, mode.size.h).into())
+            .unwrap_or_else(|| (1, 1).into())
+    }
+
+    /// Keep `location` inside the output; the last pixel row and column are
+    /// still on it.
+    fn clamp_to_output(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
+        let size = self.output_logical_size();
+        Point::from((
+            location.x.clamp(0.0, f64::from(size.w.max(1) - 1)),
+            location.y.clamp(0.0, f64::from(size.h.max(1) - 1)),
+        ))
+    }
+
+    /// The session was switched away from or back to (VT switch).
+    pub fn on_session_event(&mut self, event: SessionEvent) {
+        if matches!(event, SessionEvent::PauseSession) {
+            self.release_pressed_keys();
+        }
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.session_event(&event);
+        }
+        if matches!(event, SessionEvent::ActivateSession) {
+            // Another session drew on the display meanwhile.
+            self.force_full_redraw();
+        }
+    }
+
+    /// Release every key still held, in the keymap state and for the focused
+    /// client. Keys held while switching VT (Ctrl and Alt at least) are
+    /// released on the other terminal, so their release never reaches us.
+    fn release_pressed_keys(&mut self) {
+        let keyboard = self.keyboard.clone();
+        let time = self.start.elapsed().as_millis() as u32;
+        for key in keyboard.pressed_keys() {
+            let serial = SERIAL_COUNTER.next_serial();
+            keyboard.input::<(), _>(self, key, KeyState::Released, serial, time, |_, _, _| {
+                FilterResult::Forward
+            });
+        }
+    }
+
+    /// A page flip completed: the next frame may be drawn.
+    pub fn on_vblank(&mut self, crtc: smithay::reexports::drm::control::crtc::Handle) {
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.vblank(crtc);
+        }
+    }
+
+    /// The throttle after an undamaged frame ended. A client that committed
+    /// meanwhile already asked for a redraw; asking here would redraw an idle
+    /// desktop at the refresh rate forever.
+    pub fn on_frame_throttle_elapsed(&mut self) {
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.throttle_elapsed();
+        }
+    }
+
+    /// A DRM device changed: a display may have been plugged or unplugged.
+    pub fn on_drm_changed(&mut self, device_id: u64) {
+        let Backend::Drm(drm) = &mut self.backend else {
+            return;
+        };
+        let Some(spec) = drm.device_changed(device_id) else {
+            return;
+        };
+        self.update_output(spec.mode);
+        if let Backend::Drm(drm) = &mut self.backend {
+            if let Err(error) = drm.attach_output(&self.output) {
+                tracing::error!(%error, "could not drive the new display");
+            }
+        }
+        self.sync_layout();
+        self.force_full_redraw();
+    }
+
+    fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
         let serial = SERIAL_COUNTER.next_serial();
         let time = event.time_msec();
         let key_state = event.state();
         let keyboard = self.keyboard.clone();
 
-        let action = keyboard.input::<Action, _>(
+        let action = keyboard.input::<KeyAction, _>(
             self,
             event.key_code(),
             key_state,
@@ -500,6 +937,16 @@ impl Veyron {
                 // Only presses trigger bindings; releases are always forwarded
                 // so clients see matching key-up events.
                 if key_state != KeyState::Pressed {
+                    return FilterResult::Forward;
+                }
+                // Ctrl+Alt+F<n> produces XF86Switch_VT_<n> with the default
+                // keymap. It is always the compositor's, never a client's.
+                if let Some(vt) = vt_for(keysym.modified_sym()) {
+                    return FilterResult::Intercept(KeyAction::SwitchVt(vt));
+                }
+                // A locked session types into the lock screen only: no
+                // binding may close, move or reveal windows behind it.
+                if data.lock.is_locked() {
                     return FilterResult::Forward;
                 }
                 let modifiers = Modifiers {
@@ -514,26 +961,31 @@ impl Veyron {
                     keysym.raw_latin_sym_or_raw_current_sym(),
                     keysym.modified_sym(),
                 ) {
-                    Some(action) => FilterResult::Intercept(action),
+                    Some(action) => FilterResult::Intercept(KeyAction::Action(action)),
                     None => FilterResult::Forward,
                 }
             },
         );
 
-        if let Some(action) = action {
-            self.apply_action(action);
+        match action {
+            Some(KeyAction::Action(action)) => self.apply_action(action),
+            Some(KeyAction::SwitchVt(vt)) => {
+                if let Backend::Drm(drm) = &mut self.backend {
+                    drm.change_vt(vt);
+                }
+            }
+            None => {}
         }
     }
 
-    fn on_pointer_motion<E>(&mut self, event: &E)
-    where
-        E: AbsolutePositionEvent<WinitInput>,
-    {
-        let surface_position = event.position();
-        let scale = self.scale_factor().max(f64::EPSILON);
-        let location: Point<f64, Logical> =
-            Point::from((surface_position.x / scale, surface_position.y / scale));
+    /// The pointer moved to `location` (output coordinates).
+    fn on_pointer_moved(&mut self, location: Point<f64, Logical>, time: u32) {
         self.pointer_location = location;
+        if self.backend.draws_cursor() {
+            // The cursor is part of the frame; on a cursor plane this only
+            // moves the plane.
+            self.needs_redraw = true;
+        }
 
         if let Some(grab) = self.grab {
             if grab.kind.update(&mut self.wm, location) {
@@ -547,9 +999,11 @@ impl Veyron {
         if self.cursor_hidden {
             self.set_cursor_hidden(false);
         }
-        self.check_hot_corner(location);
-        if self.wm.config().behavior.focus_follows_mouse {
-            self.focus_under_pointer();
+        if !self.lock.is_locked() {
+            self.check_hot_corner(location);
+            if self.wm.config().behavior.focus_follows_mouse {
+                self.focus_under_pointer();
+            }
         }
 
         let target = self.surface_under(location);
@@ -563,16 +1017,28 @@ impl Veyron {
             &MotionEvent {
                 location,
                 serial,
-                time: event.time_msec(),
+                time,
             },
         );
         pointer.frame(self);
     }
 
-    fn on_pointer_button<E>(&mut self, event: &E)
-    where
-        E: PointerButtonEvent<WinitInput>,
-    {
+    fn on_pointer_button<B: InputBackend>(&mut self, event: &B::PointerButtonEvent) {
+        if self.lock.is_locked() {
+            let serial = SERIAL_COUNTER.next_serial();
+            let pointer = self.pointer.clone();
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    serial,
+                    time: event.time_msec(),
+                    button: event.button_code(),
+                    state: event.state(),
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
         // Only the button that started a grab ends it. A `super` grab began with
         // a press the client never saw, so its release is swallowed too; other
         // buttons pressed meanwhile were sent, and swallowing their release
@@ -825,11 +1291,14 @@ impl Veyron {
     }
 
     /// Show or hide the pointer (`cursor_hide_after`). The nested backend
-    /// hides the host cursor over its window.
+    /// hides the host cursor over its window; a standalone session simply
+    /// stops drawing it.
     fn set_cursor_hidden(&mut self, hidden: bool) {
         self.cursor_hidden = hidden;
-        if let Some(backend) = &self.backend {
-            backend.window().set_cursor_visible(!hidden);
+        match &self.backend {
+            Backend::Winit(backend) => backend.window().set_cursor_visible(!hidden),
+            Backend::Drm(_) => self.needs_redraw = true,
+            Backend::Headless => {}
         }
     }
 
@@ -864,16 +1333,7 @@ impl Veyron {
         {
             return false;
         }
-        let steps = match (v120, amount) {
-            (Some(v120), _) => (v120 / 120.0).round() as i32,
-            (None, Some(amount)) => {
-                self.wheel_travel[slot] += amount;
-                let steps = (self.wheel_travel[slot] / WHEEL_STEP_PIXELS).trunc();
-                self.wheel_travel[slot] -= steps * WHEEL_STEP_PIXELS;
-                steps as i32
-            }
-            (None, None) => 0,
-        };
+        let steps = wheel_steps(&mut self.wheel_travel[slot], v120, amount);
         let key = if steps < 0 { negative } else { positive };
         if let Some(action) = config.lookup(modifiers, key).cloned() {
             for _ in 0..steps.unsigned_abs().min(8) {
@@ -890,13 +1350,12 @@ impl Veyron {
             .map(|(id, _)| *id)
     }
 
-    fn on_pointer_axis<E>(&mut self, event: &E)
-    where
-        E: PointerAxisEvent<WinitInput>,
-    {
+    fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
         let mut taken = false;
-        for axis in [Axis::Horizontal, Axis::Vertical] {
-            taken |= self.wheel_binding(axis, event.amount_v120(axis), event.amount(axis));
+        if !self.lock.is_locked() {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                taken |= self.wheel_binding(axis, event.amount_v120(axis), event.amount(axis));
+            }
         }
         if taken {
             return;
@@ -1191,14 +1650,12 @@ impl Veyron {
     fn refresh_theme(&mut self) {
         // Corner radius and colours live in shader uniforms the damage tracker
         // cannot see, so a theme change redraws the whole output once.
-        if let Some(mode) = self.output.current_mode() {
-            self.damage_tracker = OutputDamageTracker::new(mode.size, 1.0, Transform::Flipped180);
-        }
+        self.force_full_redraw();
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
         self.needs_redraw = true;
         self.theme_unpublished = true;
-        if !theme.export || self.backend.is_none() {
+        if !theme.export || self.backend.is_headless() {
             return;
         }
         let Some(dir) = veyron_core::theme::export_dir() else {
@@ -1250,7 +1707,9 @@ impl Veyron {
         match Config::load_or_default(&self.config_path) {
             Ok(config) => {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
+                let input = config.input.clone();
                 self.wm.set_config(config);
+                self.apply_input_config(input);
                 self.refresh_theme();
             }
             Err(error) => {
@@ -1260,17 +1719,39 @@ impl Veyron {
         self.needs_redraw = true;
     }
 
-    /// Scale factor of the nested window; headless outputs are unscaled.
+    /// Apply a reloaded `[input]`: the keymap only when its settings changed
+    /// (recompiling it resets the layout group), repeat and devices always.
+    fn apply_input_config(&mut self, input: InputConfig) {
+        if input.keymap_differs(&self.applied_input) {
+            let keyboard = self.keyboard.clone();
+            if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&input)) {
+                tracing::error!(
+                    ?error,
+                    layout = input.keyboard_layout,
+                    "invalid keyboard layout in [input], keeping the previous one"
+                );
+            }
+        }
+        let (delay, rate) = repeat_info(&input);
+        self.keyboard.change_repeat_info(rate, delay);
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.configure_devices(&input);
+        }
+        self.applied_input = input;
+    }
+
+    /// Scale factor of the nested window; other outputs are unscaled.
     fn scale_factor(&self) -> f64 {
-        self.backend
-            .as_ref()
-            .map_or(1.0, |backend| backend.scale_factor())
+        match &self.backend {
+            Backend::Winit(backend) => backend.scale_factor(),
+            Backend::Headless | Backend::Drm(_) => 1.0,
+        }
     }
 
     /// Show the active spatial coordinate in the nested window title and host
     /// desktop decorations.
     fn update_workspace_indicator(&self) {
-        let Some(backend) = self.backend.as_ref() else {
+        let Backend::Winit(backend) = &self.backend else {
             return;
         };
         let position = self.wm.snapshot().workspace_position;
@@ -1280,20 +1761,17 @@ impl Veyron {
         ));
     }
 
-    fn update_output(&mut self) {
-        let Some(window_size) = self.backend.as_ref().map(|backend| backend.window_size()) else {
-            // Headless outputs keep the mode they were created with.
-            return;
-        };
-        let mode = Mode {
-            size: window_size,
-            refresh: 60_000,
-        };
+    /// Switch the output to `mode` and relayout everything for its size.
+    fn update_output(&mut self, mode: Mode) {
+        self.wm
+            .set_output_size(VSize::new(mode.size.w, mode.size.h));
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
         self.space.map_output(&self.output, (0, 0));
-        self.damage_tracker = OutputDamageTracker::new(window_size, 1.0, Transform::Flipped180);
+        self.damage_tracker =
+            OutputDamageTracker::new(mode.size, 1.0, self.backend.render_transform());
+        self.needs_redraw = true;
 
         // Panels and notification surfaces get exclusive zones and sizes
         // recomputed for the new output size.
@@ -1356,6 +1834,9 @@ impl Veyron {
     /// 2. a layer surface the user clicked into, if it still accepts focus;
     /// 3. the focused window of the core.
     fn keyboard_target(&self) -> Option<WlSurface> {
+        if self.lock.is_locked() {
+            return self.lock.surface().cloned();
+        }
         if let Some(surface) = self.exclusive_layer() {
             return Some(surface);
         }
@@ -1553,6 +2034,17 @@ impl Veyron {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.lock.is_locked() {
+            // The lock surface covers the output at its origin.
+            let surface = self.lock.surface()?;
+            return smithay::desktop::utils::under_from_surface_tree(
+                surface,
+                location,
+                (0, 0),
+                WindowSurfaceType::ALL,
+            )
+            .map(|(surface, origin)| (surface, origin.to_f64()));
+        }
         // Panels, OSDs and notifications above windows take the pointer first;
         // wallpapers and desktop layers below only receive it where no window is.
         if let Some(hit) = self.layer_surface_under(location, self.layers_above_windows()) {
@@ -1611,12 +2103,9 @@ impl Veyron {
 
     fn render(&mut self) -> Result<(), Box<dyn Error>> {
         // Headless mode has no renderer; protocol state and layout still run.
-        let Some(backend) = self.backend.as_mut() else {
+        if self.backend.is_headless() {
             return Ok(());
-        };
-        // After the first bind, the EGL surface remains current between swaps.
-        // A missing or unavailable age forces a correct full redraw in Smithay.
-        let age = backend.buffer_age().unwrap_or(0);
+        }
         let config = self.wm.config();
         let background = if config.theme.use_surface_background {
             self.palette
@@ -1625,14 +2114,18 @@ impl Veyron {
         } else {
             config.appearance.background_rgba()
         };
+        // Nothing of the desktop may show around or before the lock surface.
+        let background = if self.lock.is_locked() {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            background
+        };
+        let dims = config.theme.design().dim_inactive > 0.0;
         let snapshot = self.wm.snapshot();
         if snapshot.focused != self.chrome.last_focus {
             self.chrome.last_focus = snapshot.focused;
-            if config.theme.design().dim_inactive > 0.0 {
-                if let Some(mode) = self.output.current_mode() {
-                    self.damage_tracker =
-                        OutputDamageTracker::new(mode.size, 1.0, Transform::Flipped180);
-                }
+            if dims {
+                self.force_full_redraw();
             }
         }
         self.chrome.fades = self
@@ -1640,35 +2133,111 @@ impl Veyron {
             .iter()
             .filter_map(|id| Some((*id, self.animations.get(id)?.progress() as f32)))
             .collect();
-        let damage = {
-            let (renderer, mut framebuffer) = backend.bind()?;
-            let elements = scene_elements(
-                renderer,
-                &self.space,
-                &self.output,
-                &self.windows,
-                &snapshot,
-                &mut self.chrome,
-                Style::new(self.wm.config(), &self.palette, snapshot.output.h),
-            );
-            let rendered = self.damage_tracker.render_output(
-                renderer,
-                &mut framebuffer,
-                age,
-                &elements,
-                background,
-            )?;
-            rendered.damage.cloned()
-        };
+        let style = Style::new(
+            self.wm.config(),
+            &self.palette,
+            self.backend.frag_map(snapshot.output.h),
+        );
 
-        if let Some(damage) = damage.filter(|damage| !damage.is_empty()) {
-            backend.submit(Some(&damage))?;
+        match &mut self.backend {
+            Backend::Headless => {}
+            Backend::Winit(backend) => {
+                // After the first bind, the EGL surface remains current
+                // between swaps. A missing or unavailable age forces a
+                // correct full redraw in Smithay.
+                let age = backend.buffer_age().unwrap_or(0);
+                let damage = {
+                    let (renderer, mut framebuffer) = backend.bind()?;
+                    let elements = if self.lock.is_locked() {
+                        lock_elements(renderer, self.lock.surface())
+                    } else {
+                        scene_elements(
+                            renderer,
+                            &self.space,
+                            &self.output,
+                            &self.windows,
+                            &snapshot,
+                            &mut self.chrome,
+                            style,
+                        )
+                    };
+                    let rendered = self.damage_tracker.render_output(
+                        renderer,
+                        &mut framebuffer,
+                        age,
+                        &elements,
+                        background,
+                    )?;
+                    rendered.damage.cloned()
+                };
+                if let Some(damage) = damage.filter(|damage| !damage.is_empty()) {
+                    backend.submit(Some(&damage))?;
+                }
+            }
+            Backend::Drm(drm) => {
+                let mut elements = Vec::new();
+                if !self.cursor_hidden {
+                    if let Some(cursors) = &mut self.cursors {
+                        match cursors.elements(
+                            drm.renderer(),
+                            &self.cursor_status,
+                            self.pointer_location,
+                        ) {
+                            Some(CursorElements::Surface(surface)) => {
+                                elements.extend(surface.into_iter().map(SceneElement::from));
+                            }
+                            Some(CursorElements::Memory(image)) => {
+                                elements.push(SceneElement::from(image));
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if self.lock.is_locked() {
+                    elements.extend(lock_elements(drm.renderer(), self.lock.surface()));
+                } else {
+                    elements.extend(scene_elements(
+                        drm.renderer(),
+                        &self.space,
+                        &self.output,
+                        &self.windows,
+                        &snapshot,
+                        &mut self.chrome,
+                        style,
+                    ));
+                }
+                // A failed frame (for example while the session is being
+                // switched away) is not fatal: the next change redraws.
+                if let Err(error) = drm.render(&elements, background) {
+                    tracing::warn!(%error, "frame dropped");
+                }
+            }
         }
         Ok(())
     }
 
+    /// Redraw the whole output on the next frame: shader uniforms (corner
+    /// radius, colours, dimming) change pixels the damage tracking cannot
+    /// see.
+    fn force_full_redraw(&mut self) {
+        match &mut self.backend {
+            Backend::Headless => {}
+            Backend::Winit(_) => {
+                if let Some(mode) = self.output.current_mode() {
+                    self.damage_tracker =
+                        OutputDamageTracker::new(mode.size, 1.0, Transform::Flipped180);
+                }
+            }
+            Backend::Drm(drm) => drm.reset_buffers(),
+        }
+        self.needs_redraw = true;
+    }
+
     fn send_frame_callbacks(&self) {
         let time = self.start.elapsed().as_millis() as u32;
+        if let Some(surface) = self.lock.surface() {
+            send_frames_surface_tree(surface, time);
+        }
         for window in self.windows.values() {
             if let Some(toplevel) = window.toplevel() {
                 send_frames_surface_and_popups(toplevel.wl_surface(), time);
@@ -1693,6 +2262,7 @@ render_elements! {
     Rounded=RoundedSurface,
     Decoration=PixelShaderElement,
     Solid=SolidColorRenderElement,
+    Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 /// Window decoration appearance for one frame: the active design with the
@@ -1703,19 +2273,19 @@ struct Style {
     active: [f32; 4],
     inactive: [f32; 4],
     shadow: [f32; 4],
-    /// Maps framebuffer rows to output rows for the clip shader; the nested
-    /// winit output is drawn vertically flipped.
+    /// Maps framebuffer rows to output rows for the clip shader (see
+    /// [`Backend::frag_map`]).
     frag_map: [f32; 2],
 }
 
 impl Style {
-    fn new(config: &Config, palette: &Palette, output_height: i32) -> Self {
+    fn new(config: &Config, palette: &Palette, frag_map: [f32; 2]) -> Self {
         Self {
             design: config.theme.design(),
             active: palette.border_active_rgba(),
             inactive: palette.border_inactive_rgba(),
             shadow: palette.rgba("shadow").unwrap_or([0.0, 0.0, 0.0, 1.0]),
-            frag_map: [output_height as f32, -1.0],
+            frag_map,
         }
     }
 }
@@ -1759,6 +2329,25 @@ impl Chrome {
         self.dims
             .retain(|id, _| snapshot.placement_of(*id).is_some());
     }
+}
+
+/// The lock screen: only the lock client's surface, at the output origin.
+/// Without one yet, the frame is just the black background.
+fn lock_elements(renderer: &mut GlesRenderer, surface: Option<&WlSurface>) -> Vec<SceneElement> {
+    let Some(surface) = surface else {
+        return Vec::new();
+    };
+    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+        renderer,
+        surface,
+        (0, 0),
+        Scale::from(1.0),
+        1.0,
+        Kind::Unspecified,
+    )
+    .into_iter()
+    .map(SceneElement::from)
+    .collect()
 }
 
 /// Build the frame's render elements front to back: overlay and top layer
@@ -2039,6 +2628,27 @@ fn keysym_name(sym: xkb::Keysym) -> String {
     xkb::keysym_get_name(sym).to_ascii_lowercase()
 }
 
+/// Whole wheel-binding steps in one axis event, carrying the remainder in
+/// `travel` (measured in steps). A wheel step is a notch (120 in `v120`
+/// units), a touchpad step is [`WHEEL_STEP_PIXELS`] of scrolling. High
+/// resolution wheels report fractions of a notch per event, so rounding each
+/// event on its own would either never fire or fire at half a notch.
+fn wheel_steps(travel: &mut f64, v120: Option<f64>, amount: Option<f64>) -> i32 {
+    let delta = match (v120, amount) {
+        (Some(v120), _) => v120 / 120.0,
+        (None, Some(amount)) => amount / WHEEL_STEP_PIXELS,
+        (None, None) => return 0,
+    };
+    *travel += delta;
+    // Tolerate float noise: 8 × 0.125 must be exactly one step.
+    let steps = (*travel + travel.signum() * 1e-9).trunc();
+    *travel -= steps;
+    if travel.abs() < 1e-9 {
+        *travel = 0.0;
+    }
+    steps as i32
+}
+
 /// Discrete and continuous scroll amounts for one axis of a pointer-axis
 /// event: the `v120` value (120 per wheel notch) and the scroll distance.
 fn axis_values(v120: Option<f64>, amount: Option<f64>) -> (Option<i32>, Option<f64>) {
@@ -2068,7 +2678,27 @@ pub(crate) fn reap(mut child: std::process::Child) {
     }
 }
 
-/// Run a shell command, returning the child's process id.
+/// The XKB keymap `[input]` asks for. Empty fields defer to libxkbcommon's
+/// defaults and its `XKB_DEFAULT_*` environment variables.
+fn xkb_config(input: &InputConfig) -> XkbConfig<'_> {
+    XkbConfig {
+        rules: "",
+        model: &input.keyboard_model,
+        layout: &input.keyboard_layout,
+        variant: &input.keyboard_variant,
+        options: input.options(),
+    }
+}
+
+/// Key repeat as `(delay ms, rate per second)` for the seat. Both fit in
+/// `i32` after validation.
+fn repeat_info(input: &InputConfig) -> (i32, i32) {
+    (
+        i32::try_from(input.repeat_delay).unwrap_or(200),
+        i32::try_from(input.repeat_rate).unwrap_or(25),
+    )
+}
+
 /// Whether `program` is an executable file in a `PATH` directory.
 fn on_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -2082,12 +2712,34 @@ fn on_path(program: &str) -> bool {
     })
 }
 
+/// Environment every child process gets on top of the compositor's own:
+/// `WAYLAND_DISPLAY` naming Veyron's socket and, in a standalone session,
+/// the session type and desktop name. Set once at startup.
+///
+/// Children get it per `Command` instead of through `std::env::set_var`:
+/// by the time the socket name is known, the nested backend and the GPU
+/// driver may already run threads that read the environment, and writing
+/// it then is undefined behaviour in libc.
+static CHILD_ENV: std::sync::OnceLock<Vec<(std::ffi::OsString, std::ffi::OsString)>> =
+    std::sync::OnceLock::new();
+
+/// Record the environment for child processes. Only the first call counts.
+pub(crate) fn set_child_env(vars: Vec<(std::ffi::OsString, std::ffi::OsString)>) {
+    let _ = CHILD_ENV.set(vars);
+}
+
+/// A command for a child process, with [`CHILD_ENV`] applied.
+pub(crate) fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    if let Some(vars) = CHILD_ENV.get() {
+        command.envs(vars.iter().map(|(key, value)| (key, value)));
+    }
+    command
+}
+
+/// Run a shell command, returning the child's process id.
 fn spawn(command: &str) -> Option<u32> {
-    match std::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .spawn()
-    {
+    match child_command("sh").arg("-c").arg(command).spawn() {
         Ok(child) => {
             tracing::info!(command, "spawned command");
             let pid = child.id();
@@ -2243,6 +2895,12 @@ impl DataDeviceHandler for Veyron {
     }
 }
 
+impl PrimarySelectionHandler for Veyron {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
 impl ClientDndGrabHandler for Veyron {}
 
 impl ServerDndGrabHandler for Veyron {
@@ -2258,9 +2916,22 @@ impl SeatHandler for Veyron {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    /// The clipboard and the primary selection follow the keyboard: the
+    /// newly focused client is offered the current selections, so it can
+    /// paste what another application copied.
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
+        set_data_device_focus(&self.display_handle, seat, client.clone());
+        set_primary_focus(&self.display_handle, seat, client);
+    }
 
-    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // Nested, the host draws the pointer and this is not shown.
+        self.cursor_status = image;
+        if self.backend.draws_cursor() {
+            self.needs_redraw = true;
+        }
+    }
 }
 
 impl XdgShellHandler for Veyron {
@@ -2291,9 +2962,36 @@ impl XdgShellHandler for Veyron {
         }
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // Interactive popup grabs are not implemented in this phase. Popups are
-        // still mapped and rendered; the client closes them itself.
+    /// A menu asks for the keyboard and pointer (`xdg_popup.grab`): keys go
+    /// to it, and a click outside its chain of popups dismisses it.
+    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            return;
+        };
+        let seat = self._seat.clone();
+        let Ok(mut grab) = self.popup_manager.grab_popup(root, kind, &seat, serial) else {
+            return;
+        };
+        // Only a grab tied to the input that opened the menu (or to the
+        // menu's parent grab) is honoured; anything else would let a client
+        // grab input whenever it likes.
+        let tied = |has_grab: &dyn Fn(Serial) -> bool| {
+            has_grab(serial) || has_grab(grab.previous_serial().unwrap_or(serial))
+        };
+        let keyboard = self.keyboard.clone();
+        if keyboard.is_grabbed() && !tied(&|serial| keyboard.has_grab(serial)) {
+            grab.ungrab(PopupUngrabStrategy::All);
+            return;
+        }
+        let pointer = self.pointer.clone();
+        if pointer.is_grabbed() && !tied(&|serial| pointer.has_grab(serial)) {
+            grab.ungrab(PopupUngrabStrategy::All);
+            return;
+        }
+        keyboard.set_focus(self, grab.current_grab(), serial);
+        keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
     }
 
     fn reposition_request(
@@ -2331,6 +3029,9 @@ impl XdgShellHandler for Veyron {
 
     fn popup_destroyed(&mut self, _surface: PopupSurface) {
         self.popup_manager.cleanup();
+        // A menu holding a grab ends it when it goes away; moving the focus
+        // is what lets the grab notice and hand the keyboard back.
+        self.sync_keyboard_focus();
         self.needs_redraw = true;
     }
 
@@ -2433,6 +3134,105 @@ impl WlrLayerShellHandler for Veyron {
 
 smithay::delegate_layer_shell!(Veyron);
 
+impl SessionLockHandler for Veyron {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock_state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        self.lock = LockState::Locked {
+            confirm: Some(confirmation),
+            surface: None,
+        };
+        // Grabs and on-demand layer focus belong to the unlocked desktop.
+        self.grab = None;
+        self.layer_focus = None;
+        self.sync_keyboard_focus();
+        self.force_full_redraw();
+    }
+
+    fn unlock(&mut self) {
+        self.lock = LockState::Unlocked;
+        tracing::info!("session unlocked");
+        self.sync_focus();
+        self.force_full_redraw();
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, _output: wl_output::WlOutput) {
+        let size = self.output_logical_size();
+        let LockState::Locked {
+            surface: lock_surface,
+            ..
+        } = &mut self.lock
+        else {
+            return;
+        };
+        surface.with_pending_state(|state| {
+            state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+        });
+        surface.send_configure();
+        *lock_surface = Some(surface);
+        self.sync_keyboard_focus();
+        self.needs_redraw = true;
+    }
+}
+
+smithay::delegate_session_lock!(Veyron);
+
+impl IdleNotifierHandler for Veyron {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+
+smithay::delegate_idle_notify!(Veyron);
+
+/// A surface asking to keep the session awake (a playing video) stops the
+/// idle timers of `swayidle` until it lets go or goes away.
+impl IdleInhibitHandler for Veyron {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.insert(surface);
+        self.idle_notifier_state.set_is_inhibited(true);
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.remove(&surface);
+        self.idle_inhibitors.retain(Resource::is_alive);
+        self.idle_notifier_state
+            .set_is_inhibited(!self.idle_inhibitors.is_empty());
+    }
+}
+
+smithay::delegate_idle_inhibit!(Veyron);
+
+impl DmabufHandler for Veyron {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    /// A client offers a GPU buffer: accept it only if the renderer can
+    /// actually import it, so a bad buffer fails at creation instead of
+    /// leaving a window that never draws.
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let imported = self
+            .backend
+            .renderer()
+            .is_some_and(|renderer| renderer.import_dmabuf(&dmabuf, None).is_ok());
+        if imported {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+smithay::delegate_dmabuf!(Veyron);
+
 /// Every toplevel gets server-side decorations: Veyron draws its own borders,
 /// shadows and rounded corners, and client title bars would sit inside them.
 impl XdgDecorationHandler for Veyron {
@@ -2465,6 +3265,8 @@ smithay::delegate_xdg_shell!(Veyron);
 smithay::delegate_shm!(Veyron);
 smithay::delegate_seat!(Veyron);
 smithay::delegate_data_device!(Veyron);
+smithay::delegate_primary_selection!(Veyron);
+smithay::delegate_viewporter!(Veyron);
 smithay::delegate_output!(Veyron);
 
 #[cfg(test)]
@@ -2485,6 +3287,51 @@ mod tests {
         );
         assert_eq!(axis_values(None, Some(3.5)), (None, Some(3.5)));
         assert_eq!(axis_values(None, None), (None, None));
+    }
+
+    #[test]
+    fn child_processes_get_the_compositor_socket_without_touching_our_env() {
+        set_child_env(vec![(
+            "WAYLAND_DISPLAY".into(),
+            "wayland-veyron-test".into(),
+        )]);
+        let output = child_command("sh")
+            .args(["-c", "printf %s \"$WAYLAND_DISPLAY\""])
+            .output()
+            .expect("sh is available");
+        assert_eq!(output.stdout, b"wayland-veyron-test");
+        assert_ne!(
+            std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            Some(std::ffi::OsStr::new("wayland-veyron-test"))
+        );
+    }
+
+    #[test]
+    fn high_resolution_wheels_add_up_to_whole_binding_steps() {
+        // Hi-res wheels report fractions of a notch (15 = 1/8): eight of them
+        // are one step, and no single fraction may round to a step of its own.
+        let mut travel = 0.0;
+        let steps: Vec<i32> = (0..8)
+            .map(|_| wheel_steps(&mut travel, Some(15.0), Some(1.875)))
+            .collect();
+        assert_eq!(steps, [0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(travel, 0.0);
+
+        // Half a notch must not fire on its own (rounding did).
+        let mut travel = 0.0;
+        assert_eq!(wheel_steps(&mut travel, Some(60.0), None), 0);
+        assert_eq!(wheel_steps(&mut travel, Some(60.0), None), 1);
+
+        // Classic wheels: one event per notch, several notches at once.
+        let mut travel = 0.0;
+        assert_eq!(wheel_steps(&mut travel, Some(120.0), None), 1);
+        assert_eq!(wheel_steps(&mut travel, Some(-360.0), None), -3);
+
+        // Touchpads: one step per WHEEL_STEP_PIXELS of travel.
+        let mut travel = 0.0;
+        assert_eq!(wheel_steps(&mut travel, None, Some(40.0)), 0);
+        assert_eq!(wheel_steps(&mut travel, None, Some(40.0)), 1);
+        assert_eq!(wheel_steps(&mut travel, None, None), 0);
     }
 
     #[test]

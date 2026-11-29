@@ -1,5 +1,16 @@
 # Known issues
 
+- The standalone session (`--drm`: DRM/KMS, GBM, libinput, libseat) builds,
+  passes clippy and fails cleanly when the seat is taken, but has not yet been
+  started from a TTY or display manager on the target laptop. Check first:
+  the panel lights up at its preferred mode, the pointer moves (hardware
+  cursor plane), `ctrl+alt+F2` and back resumes the picture, the `[input]`
+  layout applies, and a GL client (kitty, foot) maps.
+- The standalone session drives one display: the internal panel when it is
+  connected, else the first connected connector. Other monitors stay dark;
+  when the driven one disconnects the next connected one takes over, keeping
+  the first output name. There is no output scaling or rotation.
+
 - The nested GLES compositor has not yet been visually exercised in the target
   Plasma Wayland session. Headless integration tests do not validate GPU
   presentation.
@@ -9,9 +20,10 @@
 - Floating windows can be moved (`super` + left drag) and resized (`super` +
   right drag) with the pointer, and clients can start the same grabs from
   their own title bars (`xdg_toplevel.move/resize`). Tiled windows ignore
-  pointer grabs (use the `width`/`height`/`resize` actions). Popup grabs and
-  drag-and-drop are not wired, and the grabs have not been runtime-tested in a
-  nested session (the harness cannot inject pointer input).
+  pointer grabs (use the `width`/`height`/`resize` actions). Menus take the
+  keyboard and pointer through `xdg_popup.grab` (keyboard handover is tested
+  headlessly); drag-and-drop is not wired, and the pointer side of the grabs
+  has not been runtime-tested (the harness cannot inject pointer input).
 - Rendering now uses Smithay's output damage tracker and buffer age when
   available. The nested implementation has not yet been runtime-checked on the
   target EGL driver, and must fall back to full redraw if age is unavailable.
@@ -77,10 +89,10 @@
   identifies windows by application.
 - Multi-output policy exists in the core (runtime add/remove, per-output
   workspaces and viewports, monitor-directed focus and window/workspace moves)
-  but the nested backend still creates a single output, so real hotplug and
-  per-monitor rendering are untested.
-- XWayland, portal services, a stable external shell API, plugin isolation,
-  direct DRM/KMS, session management and backend multi-output hotplug are not
+  but both backends still create a single output, so per-monitor rendering is
+  untested.
+- XWayland, portal services (screen sharing), screencopy, input methods, a
+  stable external shell API, plugin isolation and multi-monitor output are not
   supported.
 - No target-machine runtime baseline for RAM, CPU, frame pacing, startup or
   input latency has been measured. Do not make performance claims.

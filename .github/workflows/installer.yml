@@ -42,7 +42,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential pkg-config curl ca-certificates git \
-            libwayland-dev libxkbcommon-dev libegl-dev libffi-dev
+            libwayland-dev libxkbcommon-dev libegl-dev libffi-dev \
+            libinput-dev libudev-dev libgbm-dev libseat-dev libdrm-dev
 
       - uses: actions/checkout@v4
 

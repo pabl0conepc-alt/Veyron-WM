@@ -1,4 +1,4 @@
-//! VEYRON WM — nested Wayland compositor entry point.
+//! VEYRON WM — Wayland compositor entry point.
 
 use std::{
     error::Error,
@@ -24,7 +24,9 @@ use veyron_core::{Config, Size as VSize};
 use state::{ClientState, Veyron};
 
 mod apps;
+mod cursor;
 mod decoration;
+mod drm;
 mod ipc;
 mod state;
 
@@ -38,6 +40,9 @@ Options:
   -s, --socket <PATH>   Control socket (default: $XDG_RUNTIME_DIR/veyron.sock)
       --print-config    Print the default configuration and exit
       --check-config    Validate the configuration file and exit
+      --drm             Run as a standalone session on the GPU (from a TTY or a
+                        display manager)
+      --nested          Run in a window inside a Wayland or X11 session
       --headless        Run without a display, GPU or DRM device (for tests/CI)
       --wayland-display <NAME>
                         Wayland socket name (default: wayland-veyron headless,
@@ -48,11 +53,12 @@ Options:
   -h, --help            Print this help
   -V, --version         Print the version
 
-By default the compositor runs nested inside an existing Wayland or X11 session,
-which is the interactive development backend. With --headless it serves the real
-Wayland protocol over a socket without rendering, needing only XDG_RUNTIME_DIR.
-Child applications connect through the wayland socket advertised in
-WAYLAND_DISPLAY.
+Without a backend option, Veyron runs nested when WAYLAND_DISPLAY or DISPLAY
+names a running session, and as a standalone session (DRM/KMS, libinput,
+libseat) otherwise, which is what a display manager or a TTY login starts.
+With --headless it serves the real Wayland protocol over a socket without
+rendering, needing only XDG_RUNTIME_DIR. Child applications connect through
+the wayland socket advertised in WAYLAND_DISPLAY.
 
 Control:  veyronctl state | veyronctl focus left | veyronctl quit
 ";
@@ -66,12 +72,41 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 /// two seconds costs nothing measurable and needs no inotify dependency.
 const CONFIG_POLL: Duration = Duration::from_secs(2);
 
+/// Which backend `--drm`, `--nested` or `--headless` asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendChoice {
+    /// Nested inside a running session if there is one, standalone otherwise.
+    Auto,
+    Drm,
+    Nested,
+    Headless,
+}
+
+impl BackendChoice {
+    /// Resolve `Auto` from the environment the compositor was started in.
+    fn resolve(self, has_session: bool) -> Self {
+        match self {
+            BackendChoice::Auto if has_session => BackendChoice::Nested,
+            BackendChoice::Auto => BackendChoice::Drm,
+            other => other,
+        }
+    }
+}
+
+/// Whether a Wayland or X11 session is running that a nested window could
+/// open in.
+fn host_session_present() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 struct Args {
     config: PathBuf,
     socket: PathBuf,
     print_config: bool,
     check_config: bool,
-    headless: bool,
+    backend: BackendChoice,
     wayland_display: Option<String>,
     /// `None` keeps the mode default (1920x1080 headless, 1280x800 nested).
     output_size: Option<VSize>,
@@ -104,10 +139,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    if args.headless {
-        run_headless(args, config)
-    } else {
-        run_nested(args, config)
+    match args.backend.resolve(host_session_present()) {
+        BackendChoice::Headless => run_headless(args, config),
+        BackendChoice::Nested => run_nested(args, config),
+        BackendChoice::Drm | BackendChoice::Auto => run_drm(args, config),
     }
 }
 
@@ -127,39 +162,17 @@ fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         )
     })?;
     let wayland_display = socket_source.socket_name().to_os_string();
-    std::env::set_var("WAYLAND_DISPLAY", &wayland_display);
+    state::set_child_env(vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())]);
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
-    let mut state =
-        Veyron::new_headless(args.config.clone(), config, output_size, &display.handle())?;
-
-    let mut client_display = display.handle();
-    event_loop
-        .handle()
-        .insert_source(socket_source, move |stream, _, _| {
-            match client_display.insert_client(stream, Arc::new(ClientState::default())) {
-                Ok(_) => tracing::debug!("accepted a wayland client"),
-                Err(error) => tracing::warn!(%error, "could not accept a wayland client"),
-            }
-        })?;
-
-    // Nothing else wakes this loop (there is no winit source), so wait on the
-    // display's poll fd: it is readable while any client has pending requests.
-    let wakeup = display.backend().poll_fd().try_clone_to_owned()?;
-    event_loop.handle().insert_source(
-        Generic::new(wakeup, Interest::READ, Mode::Level),
-        |_, _, _| Ok::<_, std::io::Error>(PostAction::Continue),
+    let mut state = Veyron::new_headless(
+        args.config.clone(),
+        config,
+        output_size,
+        &display.handle(),
+        event_loop.handle(),
     )?;
-
-    let (ipc_tx, ipc_rx) = channel::<ipc::Job>();
-    event_loop
-        .handle()
-        .insert_source(ipc_rx, |event, _, state| {
-            if let Event::Msg(job) = event {
-                state.handle_ipc(job);
-            }
-        })?;
-    watch_config(&event_loop.handle())?;
+    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
     let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
 
     tracing::info!(
@@ -228,6 +241,93 @@ fn spawn_ipc_server(
     Ok(activity)
 }
 
+/// Run the compositor as a standalone session: it owns the GPU, the displays
+/// and the input devices of the seat.
+fn run_drm(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
+    let mut display: Display<Veyron> = Display::new()?;
+    let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
+    let (backend, output) = drm::DrmBackend::new(&event_loop.handle())?;
+
+    let socket_source = match args.wayland_display.as_deref() {
+        Some(name) => ListeningSocketSource::with_name(name)
+            .map_err(|error| format!("could not bind the wayland socket '{name}' ({error})"))?,
+        None => ListeningSocketSource::new_auto()?,
+    };
+    let wayland_display = socket_source.socket_name().to_os_string();
+    let mut child_env = vec![
+        ("WAYLAND_DISPLAY".into(), wayland_display.clone()),
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+    ];
+    // Portals, toolkits and theming tools pick their backend from it; a
+    // value set by the display manager wins.
+    if std::env::var_os("XDG_CURRENT_DESKTOP").is_none() {
+        child_env.push(("XDG_CURRENT_DESKTOP".into(), "Veyron".into()));
+    }
+    state::set_child_env(child_env);
+
+    let mut state = Veyron::new_drm(
+        args.config,
+        config,
+        backend,
+        output,
+        &display.handle(),
+        event_loop.handle(),
+    )?;
+    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
+    let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
+
+    tracing::info!(
+        wayland = ?wayland_display,
+        control = %args.socket.display(),
+        "VEYRON WM is running"
+    );
+
+    serve(&mut event_loop, &mut display, &mut state, None)?;
+
+    ipc_activity.wait_idle(SHUTDOWN_GRACE);
+    let _ = std::fs::remove_file(&args.socket);
+    tracing::info!("VEYRON WM stopped");
+    Ok(())
+}
+
+/// Event sources every session with a socket needs: Wayland clients, their
+/// requests, the control socket and the configuration watcher. Returns the
+/// sender the control server forwards requests through.
+fn add_common_sources(
+    event_loop: &EventLoop<'static, Veyron>,
+    display: &mut Display<Veyron>,
+    socket_source: ListeningSocketSource,
+) -> Result<Sender<ipc::Job>, Box<dyn Error>> {
+    let mut client_display = display.handle();
+    event_loop
+        .handle()
+        .insert_source(socket_source, move |stream, _, _| {
+            match client_display.insert_client(stream, Arc::new(ClientState::default())) {
+                Ok(_) => tracing::debug!("accepted a wayland client"),
+                Err(error) => tracing::warn!(%error, "could not accept a wayland client"),
+            }
+        })?;
+
+    // Client protocol requests wake calloop directly, so the loop waits for a
+    // real source instead of waking at 60 Hz while idle.
+    let wakeup = display.backend().poll_fd().try_clone_to_owned()?;
+    event_loop.handle().insert_source(
+        Generic::new(wakeup, Interest::READ, Mode::Level),
+        |_, _, _| Ok::<_, std::io::Error>(PostAction::Continue),
+    )?;
+
+    let (ipc_tx, ipc_rx) = channel::<ipc::Job>();
+    event_loop
+        .handle()
+        .insert_source(ipc_rx, |event, _, state| {
+            if let Event::Msg(job) = event {
+                state.handle_ipc(job);
+            }
+        })?;
+    watch_config(&event_loop.handle())?;
+    Ok(ipc_tx)
+}
+
 /// Run the compositor nested inside an existing Wayland or X11 session.
 fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
     let mut display: Display<Veyron> = Display::new()?;
@@ -249,45 +349,22 @@ fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         None => ListeningSocketSource::new_auto()?,
     };
     let wayland_display = socket_source.socket_name().to_os_string();
-    std::env::set_var("WAYLAND_DISPLAY", &wayland_display);
+    state::set_child_env(vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())]);
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
-    let mut state = Veyron::new(args.config, config, backend, &display.handle())?;
-
-    let mut client_display = display.handle();
-    event_loop
-        .handle()
-        .insert_source(socket_source, move |stream, _, _| {
-            match client_display.insert_client(stream, Arc::new(ClientState::default())) {
-                Ok(_) => tracing::debug!("accepted a wayland client"),
-                Err(error) => tracing::warn!(%error, "could not accept a wayland client"),
-            }
-        })?;
-
-    // Client protocol requests wake calloop directly. This lets the nested
-    // compositor wait for a real source instead of waking at 60 Hz while idle.
-    let wakeup = display.backend().poll_fd().try_clone_to_owned()?;
-    event_loop.handle().insert_source(
-        Generic::new(wakeup, Interest::READ, Mode::Level),
-        |_, _, _| Ok::<_, std::io::Error>(PostAction::Continue),
+    let mut state = Veyron::new(
+        args.config,
+        config,
+        backend,
+        &display.handle(),
+        event_loop.handle(),
     )?;
-
     event_loop
         .handle()
         .insert_source(winit_loop, |event, _, state: &mut Veyron| {
             state.on_winit_event(event);
         })?;
-
-    let (ipc_tx, ipc_rx) = channel::<ipc::Job>();
-    event_loop
-        .handle()
-        .insert_source(ipc_rx, |event, _, state| {
-            if let Event::Msg(job) = event {
-                state.handle_ipc(job);
-            }
-        })?;
-    watch_config(&event_loop.handle())?;
-
+    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
     let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
 
     tracing::info!(
@@ -317,7 +394,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
     let mut socket = veyron_ipc::default_socket_path();
     let mut print_config = false;
     let mut check_config = false;
-    let mut headless = false;
+    let mut backend = BackendChoice::Auto;
     let mut wayland_display = None;
     let mut output_size = None;
 
@@ -334,7 +411,9 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
             }
             "--print-config" => print_config = true,
             "--check-config" => check_config = true,
-            "--headless" => headless = true,
+            "--headless" => backend = BackendChoice::Headless,
+            "--drm" => backend = BackendChoice::Drm,
+            "--nested" => backend = BackendChoice::Nested,
             "--wayland-display" => {
                 wayland_display = Some(args.next().ok_or("--wayland-display needs a name")?);
             }
@@ -359,7 +438,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
         socket,
         print_config,
         check_config,
-        headless,
+        backend,
         wayland_display,
         output_size,
     })
@@ -421,4 +500,23 @@ fn check_config(path: &std::path::Path) -> Result<(), Box<dyn Error>> {
         design
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_host_session_veyron_starts_its_own() {
+        // A display manager or a TTY login has no WAYLAND_DISPLAY/DISPLAY.
+        assert_eq!(BackendChoice::Auto.resolve(false), BackendChoice::Drm);
+        assert_eq!(BackendChoice::Auto.resolve(true), BackendChoice::Nested);
+        // An explicit choice always wins.
+        assert_eq!(BackendChoice::Drm.resolve(true), BackendChoice::Drm);
+        assert_eq!(BackendChoice::Nested.resolve(false), BackendChoice::Nested);
+        assert_eq!(
+            BackendChoice::Headless.resolve(true),
+            BackendChoice::Headless
+        );
+    }
 }

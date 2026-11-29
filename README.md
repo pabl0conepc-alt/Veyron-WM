@@ -146,8 +146,9 @@ For a matching bar, copy [`contrib/waybar`](contrib/waybar) to
 The window-management core and the headless protocol path are tested in CI,
 and the nested GLES renderer, rounded corners, shadows and server-side
 decorations have been checked on screen in a KDE Plasma session on Intel HD
-Graphics 3000. Veyron is **not** a finished desktop yet: it runs nested inside
-an existing session, and there is no DRM/KMS backend.
+Graphics 3000. Veyron runs as a standalone session (DRM/KMS, libinput,
+libseat) from a display manager or a TTY, or nested inside an existing
+session. The standalone backend drives one display; see the known gaps below.
 
 See [the phase roadmap](ROADMAP.md) for verified behavior and remaining work.
 
@@ -226,9 +227,19 @@ What works:
 - Pointer: `super` + left drag moves and `super` + right drag resizes floating
   windows; client title bars can move/resize them (`xdg_toplevel.move/resize`),
   and F11 / video-player fullscreen requests are honoured.
+- Standalone session (`--drm`, the default without a host session): GBM
+  swapchain on DRM/KMS with frames paced by vblank, hardware cursor plane,
+  libinput keyboards, mice and touchpads (`[input]`), seat access through
+  logind or seatd, `ctrl+alt+F1…F12` VT switching with session pause/resume,
+  and display hotplug onto the next connected connector.
 - Nested (winit) Wayland compositor: `xdg-shell` toplevels, SHM buffers,
   keyboard, pointer, wheel, `wl_output`, popups tracked, tiled layout rendered
   through Smithay's scene graph.
+- Protocols for a daily desktop: `linux-dmabuf` v4 with feedback (GPU clients
+  render on the GPU instead of falling back to software), clipboard and
+  primary selection, `xdg_popup` grabs for menus, `ext-session-lock`
+  (swaylock), `ext-idle-notify` and `idle-inhibit` (swayidle, video players),
+  `wp_viewporter`.
 - Headless runtime (`--headless`) that needs no display, GPU or DRM device, and
   end-to-end tests that drive it with a real `wayland-client` connection and
   assert on Veyron's own state: toplevel mapping, configure size against the
@@ -237,22 +248,26 @@ What works:
 
 Known gaps, deliberately out of this milestone (see `docs/ARCHITECTURE.md`):
 
-- No DRM/KMS backend or session management; Veyron currently runs nested
-  inside an existing session and still binds a single output. The core already
-  models several outputs, so the backend only has to report them.
-- No cursor image is drawn yet. Only window positions animate: there are no
-  opening/closing transitions, and client sizes still jump to their target.
-- Popup grabs, screencopy, idle, input-method and session-lock protocols are not
-  implemented. Layer-shell keyboard focus and exclusive zones are tested
-  headlessly but not yet checked with real bars and launchers.
+- The standalone session drives one display on one GPU: the internal panel
+  when connected, else the first connected monitor. A second monitor is not
+  used yet (the core already models several outputs), there is no output
+  scaling, and after a hotplug the output keeps its first name. It has not yet
+  been run on the target hardware from a TTY.
+- Only window positions animate: there are no closing transitions, and client
+  sizes still jump to their target. Animated cursors show their first frame.
+- Screencopy, input-method, XWayland and portal backends are not implemented.
+  Layer-shell keyboard focus and exclusive zones are tested headlessly but not
+  yet checked with real bars and launchers.
 - Blur is not drawn. On Intel HD Graphics the faint edge of shadows shows a
   slight dotted dithering pattern in the nested window; the `flat` design
   avoids it.
 
 ## Building
 
-Requirements: Rust 1.97+ (required by `material-colors`), a C toolchain, `pkg-config`, and the usual EGL/Mesa
-development packages. The nested backend needs a running Wayland or X11 session.
+Requirements: Rust 1.97+ (required by `material-colors`), a C toolchain,
+`pkg-config`, the EGL/Mesa development packages and, for the standalone
+session, libinput, libudev, libgbm, libseat and libdrm. The nested backend
+needs a running Wayland or X11 session.
 
 ```sh
 cargo build --release          # builds veyron and veyronctl
@@ -297,7 +312,8 @@ compositor loads at runtime (`libwayland-client`, `libxkbcommon` and `libEGL`
 are opened with `dlopen`), plus a Mesa driver for the nested renderer:
 
 ```sh
-sudo pacman -S --needed base-devel rust pkgconf wayland libxkbcommon libglvnd libffi mesa
+sudo pacman -S --needed base-devel rust pkgconf wayland libxkbcommon libglvnd libffi mesa \
+    libinput systemd-libs seatd libdrm
 cargo build --release --workspace --locked
 XDG_RUNTIME_DIR="$(mktemp -d)" cargo test --workspace --locked
 ```
@@ -305,10 +321,9 @@ XDG_RUNTIME_DIR="$(mktemp -d)" cargo test --workspace --locked
 Arch's `rust` package is recent enough for the 1.97 minimum. CI builds the
 PKGBUILD with `makepkg` in an `archlinux:latest` container on every push.
 
-The package installs `/usr/share/wayland-sessions/veyron.desktop`, but Veyron
-cannot be started from a display manager or a TTY yet: the only backend is the
-nested winit one, which needs a running Wayland or X11 session. Start it from
-inside your existing desktop as described under [Running](#running).
+The package installs `/usr/share/wayland-sessions/veyron.desktop`, so display
+managers (SDDM, GDM, greetd) list a Veyron session. See
+[Standalone session](#standalone-session).
 
 ### Debian and Ubuntu
 
@@ -339,8 +354,38 @@ through `veyronctl`.
 
 ## Running
 
-Veyron runs **nested**: it opens a window in your current session and serves a
-new Wayland socket to its children.
+### Standalone session
+
+Pick **Veyron** in your display manager, or log in on a text console
+(`ctrl+alt+F3`) and run:
+
+```sh
+veyron            # no WAYLAND_DISPLAY/DISPLAY here, so this is --drm
+```
+
+Veyron takes the seat through logind (or seatd, if it runs), opens the primary
+GPU and drives the laptop panel, or the first connected monitor. Children get
+`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland` and `XDG_CURRENT_DESKTOP=Veyron`,
+which is also exported to D-Bus activated services. `ctrl+alt+F1…F12` switches
+virtual terminals; `super+shift+e` quits.
+
+Set the keyboard layout before the first start, for example for a Brazilian
+ABNT2 keyboard:
+
+```toml
+# ~/.config/veyron/veyron.toml
+[input]
+keyboard_layout = "br"
+keyboard_variant = "abnt2"
+```
+
+Lock and idle work with the usual tools, for example
+`startup = ["waybar", "swayidle -w timeout 300 swaylock before-sleep swaylock"]`.
+
+### Nested
+
+`veyron --nested` (the default inside a running desktop) opens a window in
+your current session and serves a new Wayland socket to its children.
 
 ```sh
 # 1. start the compositor
@@ -420,6 +465,7 @@ target/release/veyron --print-config > ~/.config/veyron/veyron.toml
 ```toml
 # Commands started once at launch (root key, before any table):
 startup = ["waybar"]
+
 # Profile applied at startup; must exist in [[profiles]] below.
 default_profile = "coding"
 
@@ -467,6 +513,20 @@ reduce_motion = false        # snap instantly for reduced-motion preferences
 remember_geometry = true     # restore floating geometry per app id
 smart_workspace = false      # new windows open where their app already lives
 focus_follows_mouse = false  # focus the window under the pointer
+
+# Keyboard for every backend; pointer and touchpad in a standalone session.
+[input]
+keyboard_layout = ""          # "br", "us,br"; empty: XKB_DEFAULT_LAYOUT or us
+keyboard_variant = ""         # "abnt2"
+keyboard_model = ""
+keyboard_options = ""         # "grp:alt_shift_toggle,caps:escape"
+repeat_delay = 200            # ms before a held key repeats
+repeat_rate = 25              # repeats per second
+tap_to_click = true
+natural_scroll = false
+disable_while_typing = true
+pointer_speed = 0.0           # -1.0 … 1.0
+flat_acceleration = false
 
 # Per-application rules, evaluated in order; later fields win.
 [[rules]]

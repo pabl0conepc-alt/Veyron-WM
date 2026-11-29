@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     action::{Action, ActionParseError},
+    input::InputConfig,
     layout::LayoutConfig,
     motion::MotionConfig,
     profiles::{Profile, Profiles},
@@ -211,6 +212,8 @@ pub struct Config {
     pub theme: ThemeConfig,
     pub motion: MotionConfig,
     pub behavior: Behavior,
+    /// Keyboard layout and repeat, pointer and touchpad settings.
+    pub input: InputConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -318,6 +321,7 @@ impl Default for Config {
             theme: ThemeConfig::default(),
             motion: MotionConfig::default(),
             behavior: Behavior::default(),
+            input: InputConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -432,6 +436,8 @@ impl Config {
             )));
         }
         let hot_corners = raw.hot_corners.unwrap_or_default().validate()?;
+        let input = raw.input.unwrap_or_default();
+        input.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -439,6 +445,7 @@ impl Config {
             theme,
             motion,
             behavior,
+            input,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -509,6 +516,7 @@ impl Config {
             theme: &'a ThemeConfig,
             motion: &'a MotionConfig,
             behavior: &'a Behavior,
+            input: &'a InputConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -523,6 +531,7 @@ impl Config {
             theme: &self.theme,
             motion: &self.motion,
             behavior: &self.behavior,
+            input: &self.input,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -557,6 +566,7 @@ struct RawConfig {
     theme: Option<ThemeConfig>,
     motion: Option<MotionConfig>,
     behavior: Option<Behavior>,
+    input: Option<InputConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -751,6 +761,39 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn parses_and_round_trips_the_input_section() {
+        let config = Config::from_toml_str(
+            r#"
+            [input]
+            keyboard_layout = "br"
+            keyboard_variant = "abnt2"
+            keyboard_options = "caps:escape"
+            repeat_rate = 40
+            natural_scroll = true
+            pointer_speed = -0.25
+            "#,
+        )
+        .expect("valid input section");
+        assert_eq!(config.input.keyboard_layout, "br");
+        assert_eq!(config.input.keyboard_variant, "abnt2");
+        assert_eq!(config.input.repeat_rate, 40);
+        assert_eq!(config.input.repeat_delay, 200, "unset keys keep defaults");
+        assert!(config.input.natural_scroll);
+        assert!(config.input.tap_to_click);
+
+        let text = config.to_toml_string().expect("serializable");
+        let reparsed = Config::from_toml_str(&text).expect("printed config parses");
+        assert_eq!(reparsed.input, config.input);
+
+        assert!(Config::from_toml_str("[input]\npointer_speed = 2.0\n").is_err());
+        assert!(Config::from_toml_str("[input]\nlayout = \"br\"\n").is_err());
+        assert_eq!(
+            Config::from_toml_str("").expect("empty").input,
+            InputConfig::default()
+        );
     }
 
     #[test]

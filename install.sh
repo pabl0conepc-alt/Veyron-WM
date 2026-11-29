@@ -430,17 +430,17 @@ plan_packages() {
     run='' dev='' MISSING=''
     case $FAMILY in
         debian)
-            run='libwayland-client0 libwayland-server0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 xkb-data libegl1 libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcursor1 libxi6'
-            dev='build-essential pkg-config ca-certificates libwayland-dev libxkbcommon-dev libegl-dev libffi-dev' ;;
+            run='libwayland-client0 libwayland-server0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 xkb-data libegl1 libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcursor1 libxi6 libinput10 libudev1 libgbm1 libseat1 libdrm2'
+            dev='build-essential pkg-config ca-certificates libwayland-dev libxkbcommon-dev libegl-dev libffi-dev libinput-dev libudev-dev libgbm-dev libseat-dev libdrm-dev' ;;
         arch)
-            run='wayland libxkbcommon libxkbcommon-x11 xkeyboard-config libglvnd mesa libx11 libxcursor libxi'
+            run='wayland libxkbcommon libxkbcommon-x11 xkeyboard-config libglvnd mesa libx11 libxcursor libxi libinput systemd-libs libdrm seatd'
             dev='gcc make pkgconf libffi' ;;
         fedora)
-            run='libwayland-client libwayland-server libwayland-egl libxkbcommon libxkbcommon-x11 xkeyboard-config libglvnd-egl mesa-libEGL mesa-dri-drivers libX11 libX11-xcb libXcursor libXi'
-            dev='gcc make pkgconf-pkg-config wayland-devel libxkbcommon-devel libffi-devel' ;;
+            run='libwayland-client libwayland-server libwayland-egl libxkbcommon libxkbcommon-x11 xkeyboard-config libglvnd-egl mesa-libEGL mesa-dri-drivers libX11 libX11-xcb libXcursor libXi libinput systemd-libs mesa-libgbm libseat libdrm'
+            dev='gcc make pkgconf-pkg-config wayland-devel libxkbcommon-devel libffi-devel libinput-devel systemd-devel mesa-libgbm-devel libseat-devel libdrm-devel' ;;
         suse)
-            run='libwayland-client0 libwayland-server0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 xkeyboard-config libglvnd Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libXcursor1 libXi6'
-            dev='gcc make pkg-config wayland-devel libxkbcommon-devel libffi-devel' ;;
+            run='libwayland-client0 libwayland-server0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 xkeyboard-config libglvnd Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libXcursor1 libXi6 libinput10 libudev1 libgbm1 libseat1 libdrm2'
+            dev='gcc make pkg-config wayland-devel libxkbcommon-devel libffi-devel libinput-devel libudev-devel libgbm-devel libseat-devel libdrm-devel' ;;
     esac
     [ "$INSTALL_DEPS" -eq 1 ] || return 0
     [ "$METHOD" = source ] || dev=''
