@@ -409,6 +409,10 @@ pub struct Veyron {
     /// `xdg-activation`: clients hand focus to each other (a link opening
     /// the browser, a notification raising its app).
     activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// `relative-pointer` and `pointer-constraints`: games lock or confine
+    /// the pointer and read raw motion (mouse look in Roblox, shooters).
+    _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
+    _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
     /// `fractional-scale`: every surface is told its preferred scale (1).
     _fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     display_handle: DisplayHandle,
@@ -674,6 +678,10 @@ impl Veyron {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        let relative_pointer_state =
+            smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh);
+        let pointer_constraints_state =
+            smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh);
         let pointer_gestures_state =
             smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let fractional_scale_state =
@@ -733,6 +741,8 @@ impl Veyron {
             idle_inhibitors: Default::default(),
             _viewporter_state: viewporter_state,
             activation_state,
+            _relative_pointer_state: relative_pointer_state,
+            _pointer_constraints_state: pointer_constraints_state,
             _fractional_scale_state: fractional_scale_state,
             swipe: veyron_core::SwipeTracker::default(),
             _pointer_gestures_state: pointer_gestures_state,
@@ -936,9 +946,14 @@ impl Veyron {
             InputEvent::Keyboard { event } => self.on_keyboard::<B>(event),
             InputEvent::PointerMotion { event } => {
                 // Mice and touchpads report relative motion; the pointer stays
-                // on the output.
-                let location = self.pointer_location + event.delta();
-                self.on_pointer_moved(self.clamp_to_output(location), event.time_msec());
+                // on the output. Games also get the raw motion, and may lock
+                // or confine the pointer to their window.
+                self.on_relative_motion(
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
+                    event.time_msec(),
+                );
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 // Tablets, touchscreens in pointer mode and virtual machines.
@@ -1234,6 +1249,89 @@ impl Veyron {
             }
             None => {}
         }
+    }
+
+    /// Relative pointer motion (mice, touchpads): raw motion for clients that
+    /// asked for it, then the pointer moves unless the focused surface
+    /// locked it, or stays inside the surface that confined it.
+    fn on_relative_motion(
+        &mut self,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        utime: u64,
+        time: u32,
+    ) {
+        use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
+
+        let pointer = self.pointer.clone();
+        let (focus, _) = self.pointer_target(self.pointer_location);
+        let mut locked = false;
+        let mut confined = None;
+        if let Some((surface, origin)) = &focus {
+            with_pointer_constraint(surface, &pointer, |constraint| match constraint {
+                Some(constraint) if constraint.is_active() => match &*constraint {
+                    PointerConstraint::Locked(_) => locked = true,
+                    PointerConstraint::Confined(confine) => {
+                        confined = Some((surface.clone(), *origin, confine.region().cloned()));
+                    }
+                },
+                _ => {}
+            });
+        }
+        pointer.relative_motion(
+            self,
+            focus.clone(),
+            &smithay::input::pointer::RelativeMotionEvent {
+                delta,
+                delta_unaccel,
+                utime,
+            },
+        );
+        if locked {
+            // The game reads raw motion; the pointer itself stays put.
+            pointer.frame(self);
+            return;
+        }
+
+        let location = self.clamp_to_output(self.pointer_location + delta);
+        if let Some((surface, origin, region)) = confined {
+            // Stay on the confining surface (and inside its region, if any).
+            let (target, target_location) = self.pointer_target(location);
+            let inside = target.as_ref().is_some_and(|(under, _)| *under == surface)
+                && region.as_ref().is_none_or(|region| {
+                    region.contains((target_location - origin).to_i32_round())
+                });
+            if !inside {
+                pointer.frame(self);
+                return;
+            }
+        }
+        self.on_pointer_moved(location, time);
+        self.activate_pointer_constraint();
+    }
+
+    /// Activate the constraint of the surface under the pointer, if it has
+    /// one and the pointer is inside its region.
+    fn activate_pointer_constraint(&mut self) {
+        use smithay::wayland::pointer_constraints::with_pointer_constraint;
+
+        let (focus, location) = self.pointer_target(self.pointer_location);
+        let Some((surface, origin)) = focus else {
+            return;
+        };
+        let pointer = self.pointer.clone();
+        with_pointer_constraint(&surface, &pointer, |constraint| match constraint {
+            Some(constraint) if !constraint.is_active() => {
+                let point = (location - origin).to_i32_round();
+                if constraint
+                    .region()
+                    .is_none_or(|region| region.contains(point))
+                {
+                    constraint.activate();
+                }
+            }
+            _ => {}
+        });
     }
 
     /// The pointer moved to `location` (output coordinates).
@@ -3785,6 +3883,46 @@ impl smithay::wayland::fractional_scale::FractionalScaleHandler for Veyron {
 }
 smithay::delegate_fractional_scale!(Veyron);
 smithay::delegate_pointer_gestures!(Veyron);
+smithay::delegate_relative_pointer!(Veyron);
+
+impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Veyron {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        // A game asking while the pointer is already over it gets the lock
+        // right away; otherwise it activates when the pointer enters.
+        if pointer
+            .current_focus()
+            .is_some_and(|focus| &focus == surface)
+        {
+            self.activate_pointer_constraint();
+        }
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        use smithay::wayland::pointer_constraints::with_pointer_constraint;
+
+        // Where a locked pointer should reappear once unlocked.
+        let active = with_pointer_constraint(surface, pointer, |constraint| {
+            constraint.is_some_and(|constraint| constraint.is_active())
+        });
+        if !active {
+            return;
+        }
+        let (focus, _) = self.pointer_target(self.pointer_location);
+        if let Some((_, origin)) = focus.filter(|(under, _)| under == surface) {
+            let canvas = origin + location;
+            // Back from canvas to screen coordinates through the camera.
+            let (x, y) = self.camera.to_screen(canvas.x, canvas.y);
+            self.pointer_location = self.clamp_to_output(Point::from((x, y)));
+            self.needs_redraw = true;
+        }
+    }
+}
+smithay::delegate_pointer_constraints!(Veyron);
 smithay::delegate_output!(Veyron);
 
 #[cfg(test)]
