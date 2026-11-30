@@ -2798,6 +2798,18 @@ impl Wm {
         true
     }
 
+    /// Whether `id` sits in a tiling layout (not floating, and not on a
+    /// workspace whose layout is `floating`).
+    fn is_tiled(&self, id: WindowId) -> bool {
+        self.locate(id)
+            .is_some_and(|(output_index, workspace_index, floating)| {
+                !floating
+                    && !self.outputs[output_index].workspaces[workspace_index]
+                        .layout_mode
+                        .is_floating()
+            })
+    }
+
     /// Whether `id` is maximized with `maximize`.
     pub fn is_maximized(&self, id: WindowId) -> bool {
         self.maximized.contains_key(&id)
@@ -2805,8 +2817,16 @@ impl Wm {
 
     /// Maximize or restore `id`, as a client asks with
     /// `xdg_toplevel.set_maximized` (the title bar button).
+    ///
+    /// A tiled window is never maximized on a client's request: kitty and
+    /// others ask for it when they open, which would lift every new window
+    /// out of the layout into one shared full-size floating rectangle. The
+    /// `maximize` binding still maximizes tiled windows.
     pub fn set_maximized(&mut self, id: WindowId, maximized: bool) -> bool {
         if !self.windows.contains_key(&id) || self.is_maximized(id) == maximized {
+            return false;
+        }
+        if maximized && self.is_tiled(id) {
             return false;
         }
         self.focus_window(id);
@@ -4473,6 +4493,36 @@ mod tests {
             !wm.dispatch(Action::FocusMark { name: "web".into() })
                 .focus_changed
         );
+    }
+
+    #[test]
+    fn a_client_maximize_request_keeps_tiled_windows_in_the_layout() {
+        // kitty and other clients send `xdg_toplevel.set_maximized` when they
+        // open. Granting it lifted every new window out of the tiling into the
+        // same full-size floating rectangle, stacking them on top of each
+        // other instead of placing them side by side.
+        let mut wm = wm();
+        let first = wm.create_window(NewWindow::default());
+        assert!(!wm.set_maximized(first, true));
+        let second = wm.create_window(NewWindow::default());
+        assert!(!wm.set_maximized(second, true));
+
+        let snapshot = wm.snapshot();
+        for id in [first, second] {
+            assert!(!wm.is_maximized(id));
+            assert!(!snapshot.is_floating(id), "window {id:?} left the layout");
+        }
+        let a = snapshot.placement_of(first).expect("placement").rect;
+        let b = snapshot.placement_of(second).expect("placement").rect;
+        assert_ne!(a, b, "tiled windows must not share one rectangle");
+        assert!(
+            b.x >= a.x + a.w,
+            "the new window opens beside the first one"
+        );
+
+        // The `maximize` binding still maximizes a tiled window on purpose.
+        assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
+        assert!(wm.is_maximized(second));
     }
 
     #[test]
