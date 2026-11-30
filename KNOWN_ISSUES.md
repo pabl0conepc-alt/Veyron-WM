@@ -91,9 +91,14 @@
   workspaces and viewports, monitor-directed focus and window/workspace moves)
   but both backends still create a single output, so per-monitor rendering is
   untested.
-- XWayland, portal services (screen sharing), screencopy, input methods, a
-  stable external shell API, plugin isolation and multi-monitor output are not
-  supported.
+- XWayland needs the external `xwayland-satellite` binary; without it X11
+  applications do not open. The satellite warns that Veyron offers neither
+  `xdg-activation` nor `fractional-scale`.
+- Screencopy offers shared-memory buffers only: no dmabuf frames, so screen
+  sharing copies every frame through the CPU. Captures fail while the session
+  is locked and in headless mode.
+- Input methods, a stable external shell API, plugin isolation and
+  multi-monitor output are not supported.
 - No target-machine runtime baseline for RAM, CPU, frame pacing, startup or
   input latency has been measured. Do not make performance claims.
 - IPC is local to the user's runtime directory and has message bounds and

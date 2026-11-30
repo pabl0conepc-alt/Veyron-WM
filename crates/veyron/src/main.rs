@@ -32,6 +32,39 @@ mod drm;
 #[cfg(feature = "ipc")]
 mod ipc;
 mod state;
+#[cfg(feature = "xwayland")]
+mod xwayland;
+
+/// Keeps `xwayland-satellite` running while the compositor runs.
+#[cfg(feature = "xwayland")]
+type XWaylandGuard = Option<xwayland::XWayland>;
+#[cfg(not(feature = "xwayland"))]
+type XWaylandGuard = Option<std::convert::Infallible>;
+
+/// Start X11 support for the Wayland socket `wayland_display` when the
+/// configuration allows it, adding `DISPLAY` to `child_env` on success.
+#[cfg(feature = "xwayland")]
+fn start_xwayland(
+    config: &Config,
+    wayland_display: &std::ffi::OsStr,
+    child_env: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> XWaylandGuard {
+    if !config.behavior.xwayland {
+        return None;
+    }
+    let xwayland = xwayland::XWayland::start(wayland_display)?;
+    child_env.push(xwayland.env());
+    Some(xwayland)
+}
+
+#[cfg(not(feature = "xwayland"))]
+fn start_xwayland(
+    _: &Config,
+    _: &std::ffi::OsStr,
+    _: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> XWaylandGuard {
+    None
+}
 
 /// Whether this binary is the lite edition (`--no-default-features`): a
 /// standalone DRM session with no nested or headless backend and no control
@@ -247,7 +280,9 @@ fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         )
     })?;
     let wayland_display = socket_source.socket_name().to_os_string();
-    state::set_child_env(vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())]);
+    let mut child_env = vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())];
+    let _xwayland = start_xwayland(&config, &wayland_display, &mut child_env);
+    state::set_child_env(child_env);
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
     let mut state = Veyron::new_headless(
@@ -393,6 +428,7 @@ fn run_drm(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
     if std::env::var_os("XDG_CURRENT_DESKTOP").is_none() {
         child_env.push(("XDG_CURRENT_DESKTOP".into(), "Veyron".into()));
     }
+    let _xwayland = start_xwayland(&config, &wayland_display, &mut child_env);
     state::set_child_env(child_env);
 
     let mut state = Veyron::new_drm(
@@ -467,7 +503,9 @@ fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         None => ListeningSocketSource::new_auto()?,
     };
     let wayland_display = socket_source.socket_name().to_os_string();
-    state::set_child_env(vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())]);
+    let mut child_env = vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())];
+    let _xwayland = start_xwayland(&config, &wayland_display, &mut child_env);
+    state::set_child_env(child_env);
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
     let mut state = Veyron::new(

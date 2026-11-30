@@ -194,6 +194,9 @@ pub struct Behavior {
     /// the grid does not leave empty cells behind. The origin cell, the
     /// `[[workspaces]]` presets and the special workspace always stay.
     pub remove_empty_workspaces: bool,
+    /// Run X11 applications through `xwayland-satellite` when it is
+    /// installed. Has no effect in the lite edition.
+    pub xwayland: bool,
 }
 
 impl Default for Behavior {
@@ -204,6 +207,7 @@ impl Default for Behavior {
             focus_follows_mouse: false,
             cursor_hide_after: 0,
             remove_empty_workspaces: true,
+            xwayland: true,
         }
     }
 }

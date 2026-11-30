@@ -120,6 +120,8 @@ use crate::{
 
 #[cfg(feature = "ipc")]
 mod control;
+#[cfg(feature = "screencopy")]
+mod screencopy;
 
 /// Where frames go and input comes from.
 pub enum Backend {
@@ -478,6 +480,9 @@ pub struct Veyron {
     #[cfg(feature = "ipc")]
     theme_unpublished: bool,
     needs_redraw: bool,
+    /// `wlr-screencopy` copies waiting for the next rendered frame.
+    #[cfg(feature = "screencopy")]
+    screencopy: Vec<screencopy::PendingCopy>,
     /// Set when the compositor should exit.
     pub exit: bool,
 }
@@ -641,6 +646,11 @@ impl Veyron {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
+        #[cfg(feature = "screencopy")]
+        dh.create_global::<Self, smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, ()>(
+            screencopy::VERSION,
+            (),
+        );
         let popup_manager = PopupManager::default();
 
         let output = Output::new(
@@ -729,6 +739,8 @@ impl Veyron {
             #[cfg(feature = "ipc")]
             theme_unpublished: false,
             needs_redraw: true,
+            #[cfg(feature = "screencopy")]
+            screencopy: Vec::new(),
             exit: false,
         };
 
@@ -740,10 +752,16 @@ impl Veyron {
         // they are started by the bus, not by Veyron.
         if matches!(state.backend, Backend::Drm(_)) && on_path("dbus-update-activation-environment")
         {
-            spawn(
+            // DISPLAY only exists when XWayland runs; naming an unset
+            // variable would make the tool fail.
+            let display = CHILD_ENV
+                .get()
+                .is_some_and(|vars| vars.iter().any(|(key, _)| key == "DISPLAY"));
+            spawn(&format!(
                 "dbus-update-activation-environment --systemd \
-                 WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE",
-            );
+                 WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE{}",
+                if display { " DISPLAY" } else { "" }
+            ));
         }
         for command in startup {
             spawn(&command);
@@ -1963,6 +1981,8 @@ impl Veyron {
     fn render(&mut self) -> Result<(), Box<dyn Error>> {
         // Headless mode has no renderer; protocol state and layout still run.
         if self.backend.is_headless() {
+            #[cfg(feature = "screencopy")]
+            screencopy::fail_all(std::mem::take(&mut self.screencopy));
             return Ok(());
         }
         let config = self.wm.config();
@@ -1997,6 +2017,22 @@ impl Veyron {
             &self.palette,
             self.backend.frag_map(snapshot.output.h),
         );
+        // Screen captures render unflipped, like the standalone session, and
+        // never hand out pixels of a locked session.
+        #[cfg(feature = "screencopy")]
+        let captures = {
+            let pending = std::mem::take(&mut self.screencopy);
+            if self.lock.is_locked() {
+                screencopy::fail_all(pending);
+                Vec::new()
+            } else {
+                pending
+            }
+        };
+        #[cfg(feature = "screencopy")]
+        let capture_style = Style::new(self.wm.config(), &self.palette, [0.0, 1.0]);
+        #[cfg(feature = "screencopy")]
+        let output_size = self.output_size();
 
         match &mut self.backend {
             #[cfg(feature = "headless")]
@@ -2033,6 +2069,20 @@ impl Veyron {
                 };
                 if let Some(damage) = damage.filter(|damage| !damage.is_empty()) {
                     backend.submit(Some(&damage))?;
+                }
+                #[cfg(feature = "screencopy")]
+                if !captures.is_empty() {
+                    let renderer = backend.renderer();
+                    let elements = scene_elements(
+                        renderer,
+                        &self.space,
+                        &self.output,
+                        &self.windows,
+                        &snapshot,
+                        &mut self.chrome,
+                        capture_style,
+                    );
+                    screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
             }
             Backend::Drm(drm) => {
@@ -2072,9 +2122,52 @@ impl Veyron {
                 if let Err(error) = drm.render(&elements, background) {
                     tracing::warn!(%error, "frame dropped");
                 }
+                #[cfg(feature = "screencopy")]
+                if !captures.is_empty() {
+                    // The pointer is drawn by Veyron here, so a capture that
+                    // asks for it gets the same cursor elements on top.
+                    let cursor = captures.iter().any(screencopy::PendingCopy::overlay_cursor);
+                    let mut capture: Vec<SceneElement> = Vec::new();
+                    if cursor && !self.cursor_hidden {
+                        if let Some(cursors) = &mut self.cursors {
+                            match cursors.elements(
+                                drm.renderer(),
+                                &self.cursor_status,
+                                self.pointer_location,
+                            ) {
+                                Some(CursorElements::Surface(surface)) => {
+                                    capture.extend(surface.into_iter().map(SceneElement::from));
+                                }
+                                Some(CursorElements::Memory(image)) => {
+                                    capture.push(SceneElement::from(image));
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    capture.extend(scene_elements(
+                        drm.renderer(),
+                        &self.space,
+                        &self.output,
+                        &self.windows,
+                        &snapshot,
+                        &mut self.chrome,
+                        capture_style,
+                    ));
+                    screencopy::fulfil(drm.renderer(), output_size, &capture, background, captures);
+                }
             }
         }
         Ok(())
+    }
+
+    /// Size of the output in pixels.
+    #[cfg(feature = "screencopy")]
+    fn output_size(&self) -> smithay::utils::Size<i32, smithay::utils::Physical> {
+        self.output
+            .current_mode()
+            .map(|mode| mode.size)
+            .unwrap_or_default()
     }
 
     /// Redraw the whole output on the next frame: shader uniforms (corner
@@ -2589,7 +2682,7 @@ fn repeat_info(input: &InputConfig) -> (i32, i32) {
 }
 
 /// Whether `program` is an executable file in a `PATH` directory.
-fn on_path(program: &str) -> bool {
+pub(crate) fn on_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     let Some(path) = std::env::var_os("PATH") else {

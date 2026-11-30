@@ -305,7 +305,11 @@ Known gaps, deliberately out of this milestone (see `docs/ARCHITECTURE.md`):
   been run on the target hardware from a TTY.
 - Only window positions animate: there are no closing transitions, and client
   sizes still jump to their target. Animated cursors show their first frame.
-- Screencopy, input-method, XWayland and portal backends are not implemented.
+- X11 applications run through `xwayland-satellite` when it is installed
+  (`behavior.xwayland`, on by default; not in the lite edition).
+- `wlr-screencopy` serves screenshots (`grim`) and, through
+  `xdg-desktop-portal-wlr`, screen sharing; frames are shared-memory only (no
+  dmabuf). Input methods are not implemented.
   Layer-shell keyboard focus and exclusive zones are tested headlessly but not
   yet checked with real bars and launchers.
 - Blur is not drawn. On Intel HD Graphics the faint edge of shadows shows a

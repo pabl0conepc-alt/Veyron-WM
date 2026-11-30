@@ -32,6 +32,8 @@ default = [
     "animations",
     "config-watch",
     "rich-logging",
+    "xwayland",
+    "screencopy",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -41,6 +43,11 @@ headless = []
 ipc = ["dep:veyron-ipc", "dep:serde_json", "overview", "session"]
 # Rounded corners and drop shadows drawn with GLSL shaders.
 fancy-decorations = []
+# X11 applications through xwayland-satellite (started when installed).
+xwayland = []
+# wlr-screencopy: screenshots (grim) and screen sharing through
+# xdg-desktop-portal-wlr.
+screencopy = []
 # Reload the configuration when its file changes (polled every 2 s). Without
 # it, the `reload` binding reloads and an idle compositor never wakes up.
 config-watch = []
