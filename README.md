@@ -685,6 +685,8 @@ More behaviour from other compositors, all off by default:
 [behavior]
 focus_follows_mouse = true   # focus the window under the pointer
 cursor_hide_after = 5        # hide an idle pointer after 5 seconds
+remove_empty_workspaces = false  # on by default: empty workspaces at the end
+                             # of the list (cells you walked through) go away
 
 [theme]
 dim_inactive = 0.25          # darken unfocused windows (Hyprland dim_inactive)

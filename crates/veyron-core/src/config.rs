@@ -190,6 +190,10 @@ pub struct Behavior {
     pub focus_follows_mouse: bool,
     /// Hide the pointer after this many seconds without motion (0: never).
     pub cursor_hide_after: u32,
+    /// Remove a workspace once it is empty and no longer active, so walking
+    /// the grid does not leave empty cells behind. The origin cell, the
+    /// `[[workspaces]]` presets and the special workspace always stay.
+    pub remove_empty_workspaces: bool,
 }
 
 impl Default for Behavior {
@@ -199,6 +203,7 @@ impl Default for Behavior {
             smart_workspace: false,
             focus_follows_mouse: false,
             cursor_hide_after: 0,
+            remove_empty_workspaces: true,
         }
     }
 }

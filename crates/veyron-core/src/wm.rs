@@ -973,6 +973,7 @@ impl Wm {
         }
         self.refresh_tiled_rects();
         self.prune_groups();
+        self.remove_empty_workspaces();
         true
     }
 
@@ -1401,11 +1402,57 @@ impl Wm {
             effects.layout_changed = true;
         }
 
+        if effects.workspace_changed && self.remove_empty_workspaces() {
+            effects.layout_changed = true;
+        }
         if effects.layout_changed {
             self.refresh_tiled_rects();
         }
         self.note_focus();
         effects
+    }
+
+    /// Drop empty workspaces from the end of each output's list (see
+    /// `behavior.remove_empty_workspaces`). Only the tail is trimmed:
+    /// `workspace <n>` addresses workspaces by their place in the list, so
+    /// removing one in the middle would renumber the others. The active
+    /// workspace, the origin cell, `[[workspaces]]` presets and the special
+    /// workspace stop the trimming. Returns whether any went away.
+    fn remove_empty_workspaces(&mut self) -> bool {
+        if !self.config.behavior.remove_empty_workspaces {
+            return false;
+        }
+        let mut removed_any = false;
+        for output_index in 0..self.outputs.len() {
+            loop {
+                let output = &self.outputs[output_index];
+                let last = output.workspaces.len() - 1;
+                let workspace = &output.workspaces[last];
+                let removable = last != output.active
+                    && workspace.layout.window_count() == 0
+                    && workspace.floating.is_empty()
+                    && workspace.position != WorkspacePosition::default()
+                    && workspace.name != SPECIAL_WORKSPACE
+                    && !self
+                        .config
+                        .workspaces
+                        .iter()
+                        .any(|preset| preset.name == workspace.name);
+                if !removable {
+                    break;
+                }
+                let output = &mut self.outputs[output_index];
+                output.workspaces.pop();
+                self.rebuild_workspace_indices(output_index);
+                if output_index == self.active_output
+                    && self.special_return.is_some_and(|index| index >= last)
+                {
+                    self.special_return = None;
+                }
+                removed_any = true;
+            }
+        }
+        removed_any
     }
 
     /// Update the active output's size (window resize in the nested backend, or
@@ -3162,21 +3209,30 @@ mod tests {
         let mut wm = wm();
         let first = wm.create_window(NewWindow::default());
 
-        for direction in [
-            Direction::Up,
-            Direction::Right,
-            Direction::Down,
-            Direction::Left,
+        for (direction, x, y, count) in [
+            (Direction::Up, 0, -1, 2),
+            (Direction::Right, 1, -1, 3),
+            (Direction::Down, 1, 0, 4),
         ] {
             assert!(
                 wm.dispatch(Action::WorkspaceNavigate { direction })
                     .workspace_changed
             );
+            let snapshot = wm.snapshot();
+            assert_eq!(snapshot.workspace_position, WorkspacePosition { x, y });
+            assert_eq!(snapshot.workspace_count, count, "cells are created lazily");
         }
+        assert!(
+            wm.dispatch(Action::WorkspaceNavigate {
+                direction: Direction::Left
+            })
+            .workspace_changed
+        );
 
+        // Back home: the empty cells visited on the way are gone again.
         let snapshot = wm.snapshot();
         assert_eq!(snapshot.workspace_position, WorkspacePosition::default());
-        assert_eq!(snapshot.workspace_count, 4);
+        assert_eq!(snapshot.workspace_count, 1);
         assert_eq!(snapshot.focused, Some(first));
         assert_eq!(snapshot.placements.len(), 1);
     }
@@ -4493,6 +4549,84 @@ mod tests {
             !wm.dispatch(Action::FocusMark { name: "web".into() })
                 .focus_changed
         );
+    }
+
+    #[test]
+    fn empty_grid_cells_are_removed_when_left() {
+        let mut wm = wm();
+        open(&mut wm, 2);
+        for direction in [
+            Direction::Right,
+            Direction::Down,
+            Direction::Left,
+            Direction::Up,
+        ] {
+            wm.dispatch(Action::WorkspaceNavigate { direction });
+        }
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.workspace_position, WorkspacePosition::default());
+        assert_eq!(
+            snapshot.workspace_count, 1,
+            "visiting empty cells must not leave them behind"
+        );
+        assert_eq!(snapshot.placements.len(), 2);
+
+        // A cell with a window survives; it goes away once emptied and left.
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Right,
+        });
+        let far = wm.create_window(NewWindow::default());
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Left,
+        });
+        assert_eq!(wm.snapshot().workspace_count, 2);
+        wm.remove_window(far);
+        assert_eq!(wm.snapshot().workspace_count, 1);
+
+        // Moving the only window out of a cell removes that cell too.
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Down,
+        });
+        wm.create_window(NewWindow::default());
+        wm.dispatch(Action::MoveToWorkspace {
+            direction: Direction::Up,
+        });
+        assert_eq!(
+            wm.snapshot().workspace_position,
+            WorkspacePosition::default()
+        );
+        assert_eq!(wm.snapshot().workspace_count, 1);
+        assert_eq!(wm.snapshot().placements.len(), 3);
+    }
+
+    #[test]
+    fn empty_workspaces_can_be_kept_and_presets_always_are() {
+        let mut config = Config::default();
+        config.behavior.remove_empty_workspaces = false;
+        let mut wm = Wm::new(config, "VEYRON-TEST", Size::new(1280, 800));
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Right,
+        });
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Left,
+        });
+        assert_eq!(wm.snapshot().workspace_count, 2, "opted out of removal");
+
+        let config = Config::from_toml_str("[[workspaces]]\nname = \"chat\"\nx = 3\ny = 0\n")
+            .expect("preset config");
+        let mut wm = Wm::new(config, "VEYRON-TEST", Size::new(1280, 800));
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Down,
+        });
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Up,
+        });
+        let output = wm.active_output();
+        assert!(
+            output.workspace_index_by_name("chat").is_some(),
+            "presets stay"
+        );
+        assert_eq!(wm.snapshot().workspace_count, 2);
     }
 
     #[test]
