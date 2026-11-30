@@ -109,7 +109,7 @@ use veyron_core::{
 use veyron_core::{
     workspace_slide, Action, Config, Design, Effects, InputConfig, Modifiers, NewWindow, Palette,
     Point as VPoint, Rect, RectAnimator, ResizeEdges, Size as VSize, Snapshot, WindowId, Wm,
-    WorkspacePosition,
+    WorkspacePosition, ZoomOp,
 };
 
 use crate::{
@@ -236,6 +236,15 @@ const BTN_RIGHT: u32 = 0x111;
 const AXIS_STEP_PIXELS: f64 = 15.0;
 /// Touchpad scrolling that counts as one wheel-binding step.
 const WHEEL_STEP_PIXELS: f64 = 60.0;
+
+/// A surface that receives pointer events, with its global origin.
+type PointerFocus = Option<(WlSurface, Point<f64, Logical>)>;
+
+/// Factor of one `zoom in` / `zoom out` step.
+const ZOOM_STEP: f64 = 1.25;
+/// Zoom range: far enough out to see a long row of columns, in for detail.
+const ZOOM_MIN: f64 = 0.2;
+const ZOOM_MAX: f64 = 3.0;
 
 /// How far below its place a new window starts its open animation.
 const OPEN_RISE: i32 = 24;
@@ -462,6 +471,13 @@ pub struct Veyron {
     last_workspace_position: WorkspacePosition,
 
     pointer_location: Point<f64, Logical>,
+    /// View zoom of the windows (1.0: none). Panels and the pointer are not
+    /// zoomed. Input is mapped back with [`Self::to_canvas`].
+    zoom: f64,
+    /// Screen point the zoom scales around, fixed while zoomed.
+    zoom_anchor: Point<f64, Logical>,
+    /// Zoom when a three-finger pinch started; the pinch scales it.
+    pinch_zoom: Option<f64>,
     /// Floating window being moved or resized with the pointer.
     grab: Option<PointerGrab>,
     /// Corner the pointer fired last; it fires again only after leaving.
@@ -742,6 +758,9 @@ impl Veyron {
             last_animation_frame: Instant::now(),
             last_workspace_position: WorkspacePosition::default(),
             pointer_location: (0.0, 0.0).into(),
+            zoom: 1.0,
+            zoom_anchor: (0.0, 0.0).into(),
+            pinch_zoom: None,
             grab: None,
             #[cfg(feature = "overview")]
             hot_corner: None,
@@ -976,6 +995,15 @@ impl Veyron {
             // (zoom in a browser or an image viewer).
             InputEvent::GesturePinchBegin { event } => {
                 use smithay::backend::input::GestureBeginEvent;
+                // Three or more fingers zoom the view (as on driftwm); two
+                // fingers zoom inside the app under the pointer.
+                if self.wm.config().behavior.touchpad_gestures
+                    && !self.lock.is_locked()
+                    && event.fingers() >= 3
+                {
+                    self.pinch_zoom = Some(self.zoom);
+                    return;
+                }
                 let pointer = self.pointer.clone();
                 pointer.gesture_pinch_begin(
                     self,
@@ -988,6 +1016,10 @@ impl Veyron {
             }
             InputEvent::GesturePinchUpdate { event } => {
                 use smithay::backend::input::GesturePinchUpdateEvent;
+                if let Some(start) = self.pinch_zoom {
+                    self.set_zoom(start * event.scale(), self.pointer_location);
+                    return;
+                }
                 let pointer = self.pointer.clone();
                 pointer.gesture_pinch_update(
                     self,
@@ -1001,6 +1033,12 @@ impl Veyron {
             }
             InputEvent::GesturePinchEnd { event } => {
                 use smithay::backend::input::GestureEndEvent;
+                if let Some(start) = self.pinch_zoom.take() {
+                    if event.cancelled() {
+                        self.set_zoom(start, self.pointer_location);
+                    }
+                    return;
+                }
                 let pointer = self.pointer.clone();
                 pointer.gesture_pinch_end(
                     self,
@@ -1186,7 +1224,8 @@ impl Veyron {
         }
 
         if let Some(grab) = self.grab {
-            if grab.kind.update(&mut self.wm, location) {
+            let canvas = self.to_canvas(location);
+            if grab.kind.update(&mut self.wm, canvas) {
                 self.sync_layout();
                 self.needs_redraw = true;
             }
@@ -1205,7 +1244,7 @@ impl Veyron {
             }
         }
 
-        let target = self.surface_under(location);
+        let (target, location) = self.pointer_target(location);
         let serial = SERIAL_COUNTER.next_serial();
         // The handle is cloned so the immutable borrow of the field does not
         // collide with the `&mut self` the protocol callbacks require.
@@ -1273,7 +1312,7 @@ impl Veyron {
             }
             let window = self
                 .space
-                .element_under(self.pointer_location)
+                .element_under(self.canvas_pointer())
                 .map(|(window, _)| window.clone());
             if let Some(window) = window {
                 if let Some(id) = self.window_id(&window) {
@@ -1318,7 +1357,8 @@ impl Veyron {
             BTN_RIGHT => true,
             _ => return None,
         };
-        let (window, _) = self.space.element_under(self.pointer_location)?;
+        let pointer = self.canvas_pointer();
+        let (window, _) = self.space.element_under(pointer)?;
         let window = window.clone();
         let id = self.window_id(&window)?;
         let edges = resize.then(|| {
@@ -1327,10 +1367,7 @@ impl Veyron {
                 .snapshot()
                 .placement_of(id)
                 .map(|placement| placement.rect);
-            let pointer = VPoint::new(
-                self.pointer_location.x.round() as i32,
-                self.pointer_location.y.round() as i32,
-            );
+            let pointer = VPoint::new(pointer.x.round() as i32, pointer.y.round() as i32);
             rect.map(|rect| ResizeEdges::nearest(rect, pointer))
                 .unwrap_or_default()
         });
@@ -1354,14 +1391,14 @@ impl Veyron {
         let kind = match edges {
             None => GrabKind::Move {
                 window: id,
-                offset: self.pointer_location - Point::from((start.x as f64, start.y as f64)),
+                offset: self.canvas_pointer() - Point::from((start.x as f64, start.y as f64)),
             },
             Some(edges) if edges.is_empty() => return None,
             Some(edges) => GrabKind::Resize {
                 window: id,
                 edges,
                 start,
-                origin: self.pointer_location,
+                origin: self.canvas_pointer(),
                 min: self.wm.min_floating_size(id),
             },
         };
@@ -1431,7 +1468,7 @@ impl Veyron {
         }
         let Some(id) = self
             .space
-            .element_under(location)
+            .element_under(self.to_canvas(location))
             .and_then(|(window, _)| self.window_id(window))
         else {
             return;
@@ -1584,6 +1621,18 @@ impl Veyron {
     }
 
     fn apply_effects(&mut self, effects: Effects) {
+        if let Some(op) = effects.zoom {
+            let zoom = match op {
+                ZoomOp::In => self.zoom * ZOOM_STEP,
+                ZoomOp::Out => self.zoom / ZOOM_STEP,
+                ZoomOp::Reset => 1.0,
+            };
+            // Keys zoom around the middle of the screen, so zooming out
+            // reveals columns on both sides; a pinch zooms at the pointer.
+            let size = self.output_logical_size();
+            let center = Point::from((f64::from(size.w) / 2.0, f64::from(size.h) / 2.0));
+            self.set_zoom(zoom, center);
+        }
         if let Some(id) = effects.close_requested {
             if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
                 toplevel.send_close();
@@ -2039,6 +2088,26 @@ impl Veyron {
         self.needs_redraw = true;
     }
 
+    /// The surface under the screen point `location` and the location the
+    /// pointer event must carry for it: screen coordinates for panels and
+    /// the lock surface, canvas coordinates for (possibly zoomed) windows.
+    fn pointer_target(&self, location: Point<f64, Logical>) -> (PointerFocus, Point<f64, Logical>) {
+        if self.lock.is_locked() {
+            return (self.surface_under(location), location);
+        }
+        if let Some(hit) = self.layer_surface_under(location, self.layers_above_windows()) {
+            return (Some(hit), location);
+        }
+        let canvas = self.to_canvas(location);
+        if self.space.element_under(canvas).is_some() {
+            return (self.surface_under(canvas), canvas);
+        }
+        (
+            self.layer_surface_under(location, self.layers_below_windows()),
+            location,
+        )
+    }
+
     fn surface_under(
         &self,
         location: Point<f64, Logical>,
@@ -2093,7 +2162,7 @@ impl Veyron {
     fn layer_under(&self, location: Point<f64, Logical>) -> Option<DesktopLayerSurface> {
         let above = self.layers_above_windows();
         let below = self.layers_below_windows();
-        let window_under = self.space.element_under(location).is_some();
+        let window_under = self.space.element_under(self.to_canvas(location)).is_some();
         let map = layer_map_for_output(&self.output);
         let find = |layers: &[Layer]| {
             layers
@@ -2101,6 +2170,45 @@ impl Veyron {
                 .find_map(|layer| map.layer_under(*layer, location).cloned())
         };
         find(above).or_else(|| if window_under { None } else { find(below) })
+    }
+
+    /// Where a screen point lands among the windows, which are drawn scaled
+    /// by [`Self::zoom`] around [`Self::zoom_anchor`].
+    fn to_canvas(&self, screen: Point<f64, Logical>) -> Point<f64, Logical> {
+        if self.zoom == 1.0 {
+            return screen;
+        }
+        let anchor = self.zoom_anchor;
+        Point::from((
+            anchor.x + (screen.x - anchor.x) / self.zoom,
+            anchor.y + (screen.y - anchor.y) / self.zoom,
+        ))
+    }
+
+    /// The pointer in window (canvas) coordinates.
+    fn canvas_pointer(&self) -> Point<f64, Logical> {
+        self.to_canvas(self.pointer_location)
+    }
+
+    /// Change the zoom, keeping it in range. Leaving 1.0 anchors the zoom at
+    /// `anchor` (screen coordinates); values close to 1.0 snap to it.
+    fn set_zoom(&mut self, zoom: f64, anchor: Point<f64, Logical>) {
+        let mut zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if (zoom - 1.0).abs() < 0.02 {
+            zoom = 1.0;
+        }
+        if zoom == self.zoom {
+            return;
+        }
+        if self.zoom == 1.0 {
+            self.zoom_anchor = anchor;
+        }
+        self.zoom = zoom;
+        // Decorations switch between shaders and plain borders.
+        self.force_full_redraw();
+        // The window under the pointer may have changed.
+        let time = self.start.elapsed().as_millis() as u32;
+        self.on_pointer_moved(self.pointer_location, time);
     }
 
     fn window_id(&self, window: &Window) -> Option<WindowId> {
@@ -2165,6 +2273,14 @@ impl Veyron {
         let capture_style = Style::new(self.wm.config(), &self.palette, [0.0, 1.0]);
         #[cfg(feature = "screencopy")]
         let output_size = self.output_size();
+        let zoom = (self.zoom != 1.0)
+            .then(|| (self.zoom_anchor.to_physical_precise_round(1.0), self.zoom));
+        let style = Style { zoom, ..style };
+        #[cfg(feature = "screencopy")]
+        let capture_style = Style {
+            zoom,
+            ..capture_style
+        };
 
         match &mut self.backend {
             #[cfg(feature = "headless")]
@@ -2179,6 +2295,9 @@ impl Veyron {
                     let (renderer, mut framebuffer) = backend.bind()?;
                     let elements = if self.lock.is_locked() {
                         lock_elements(renderer, self.lock.surface())
+                            .into_iter()
+                            .map(ZoomElement::from)
+                            .collect()
                     } else {
                         scene_elements(
                             renderer,
@@ -2218,7 +2337,7 @@ impl Veyron {
                 }
             }
             Backend::Drm(drm) => {
-                let mut elements = Vec::new();
+                let mut elements: Vec<ZoomElement> = Vec::new();
                 if !self.cursor_hidden {
                     if let Some(cursors) = &mut self.cursors {
                         match cursors.elements(
@@ -2227,17 +2346,25 @@ impl Veyron {
                             self.pointer_location,
                         ) {
                             Some(CursorElements::Surface(surface)) => {
-                                elements.extend(surface.into_iter().map(SceneElement::from));
+                                elements.extend(
+                                    surface
+                                        .into_iter()
+                                        .map(|part| ZoomElement::from(SceneElement::from(part))),
+                                );
                             }
                             Some(CursorElements::Memory(image)) => {
-                                elements.push(SceneElement::from(image));
+                                elements.push(ZoomElement::from(SceneElement::from(image)));
                             }
                             None => {}
                         }
                     }
                 }
                 if self.lock.is_locked() {
-                    elements.extend(lock_elements(drm.renderer(), self.lock.surface()));
+                    elements.extend(
+                        lock_elements(drm.renderer(), self.lock.surface())
+                            .into_iter()
+                            .map(ZoomElement::from),
+                    );
                 } else {
                     elements.extend(scene_elements(
                         drm.renderer(),
@@ -2259,7 +2386,7 @@ impl Veyron {
                     // The pointer is drawn by Veyron here, so a capture that
                     // asks for it gets the same cursor elements on top.
                     let cursor = captures.iter().any(screencopy::PendingCopy::overlay_cursor);
-                    let mut capture: Vec<SceneElement> = Vec::new();
+                    let mut capture: Vec<ZoomElement> = Vec::new();
                     if cursor && !self.cursor_hidden {
                         if let Some(cursors) = &mut self.cursors {
                             match cursors.elements(
@@ -2268,10 +2395,14 @@ impl Veyron {
                                 self.pointer_location,
                             ) {
                                 Some(CursorElements::Surface(surface)) => {
-                                    capture.extend(surface.into_iter().map(SceneElement::from));
+                                    capture.extend(
+                                        surface.into_iter().map(|part| {
+                                            ZoomElement::from(SceneElement::from(part))
+                                        }),
+                                    );
                                 }
                                 Some(CursorElements::Memory(image)) => {
-                                    capture.push(SceneElement::from(image));
+                                    capture.push(ZoomElement::from(SceneElement::from(image)));
                                 }
                                 None => {}
                             }
@@ -2353,6 +2484,14 @@ render_elements! {
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
+render_elements! {
+    /// A frame with the window zoom applied: panels, the lock surface and the
+    /// pointer as they are, windows scaled around the zoom anchor.
+    pub ZoomElement<=GlesRenderer>;
+    Scene=SceneElement,
+    Zoomed=smithay::backend::renderer::element::utils::RescaleRenderElement<SceneElement>,
+}
+
 /// Window decoration appearance for one frame: the active design with the
 /// Material palette's colours.
 #[derive(Debug, Clone, Copy)]
@@ -2364,6 +2503,8 @@ struct Style {
     /// Maps framebuffer rows to output rows for the clip shader (see
     /// [`Backend::frag_map`]).
     frag_map: [f32; 2],
+    /// Window zoom anchor (output pixels) and factor, when zoomed.
+    zoom: Option<(Point<i32, smithay::utils::Physical>, f64)>,
 }
 
 impl Style {
@@ -2374,6 +2515,7 @@ impl Style {
             inactive: palette.border_inactive_rgba(),
             shadow: palette.rgba("shadow").unwrap_or([0.0, 0.0, 0.0, 1.0]),
             frag_map,
+            zoom: None,
         }
     }
 }
@@ -2454,7 +2596,8 @@ fn scene_elements(
     snapshot: &Snapshot,
     chrome: &mut Chrome,
     style: Style,
-) -> Vec<SceneElement> {
+) -> Vec<ZoomElement> {
+    let zoom = style.zoom;
     let scale = Scale::from(1.0);
     let mut elements = Vec::new();
     let map = layer_map_for_output(output);
@@ -2486,11 +2629,15 @@ fn scene_elements(
     if !fullscreen {
         push_layers(&mut elements, Layer::Top, renderer);
     }
+    let windows_start = elements.len();
 
     let design = style.design;
     // The lite build never compiles the GLSL decorations and draws square
     // solid borders, the same fallback used when a driver rejects them.
-    let shaders = if cfg!(feature = "fancy-decorations") && design.needs_shader() {
+    // Shader decorations place their edges in absolute pixels, which a zoom
+    // would misalign: zoomed windows get plain borders.
+    let shaders = if cfg!(feature = "fancy-decorations") && design.needs_shader() && zoom.is_none()
+    {
         chrome.shaders(renderer)
     } else {
         None
@@ -2667,6 +2814,7 @@ fn scene_elements(
         }
     }
     chrome.forget_hidden(snapshot);
+    let windows_end = elements.len();
 
     if fullscreen {
         push_layers(&mut elements, Layer::Top, renderer);
@@ -2674,6 +2822,21 @@ fn scene_elements(
     push_layers(&mut elements, Layer::Bottom, renderer);
     push_layers(&mut elements, Layer::Background, renderer);
     elements
+        .into_iter()
+        .enumerate()
+        .map(|(index, element)| match zoom {
+            Some((anchor, factor)) if (windows_start..windows_end).contains(&index) => {
+                ZoomElement::from(
+                    smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
+                        element,
+                        anchor,
+                        Scale::from(factor),
+                    ),
+                )
+            }
+            _ => ZoomElement::from(element),
+        })
+        .collect()
 }
 
 /// The action bound to a key press. The unmodified (level 1) symbol is used,

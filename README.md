@@ -438,11 +438,19 @@ keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
 
+Zoom the view of the windows like an infinite canvas: `super+shift+equal` /
+`super+shift+minus` (or `super+ctrl+wheel`) zoom around the middle of the
+screen, a three-finger pinch zooms at the pointer, `super+0` resets. Zooming
+out shows the whole row of columns; panels and the pointer keep their size,
+clicks and typing still reach the window under the pointer, and zoomed
+windows get plain square borders. `zoom in|out|reset` works from bindings and
+`veyronctl`.
+
 Touchpad gestures (on by default, `behavior.touchpad_gestures`): a
 three-finger swipe moves between columns (sideways) or workspaces (up and
 down), a four-finger swipe walks the workspace grid in any direction, and the
-view follows your fingers. Pinch and two-finger gestures reach the app under
-the pointer, so browsers and image viewers zoom as usual.
+view follows your fingers. Two-finger pinches and scrolling reach the app
+under the pointer, so browsers and image viewers zoom as usual.
 
 Lock and idle work with the usual tools, for example
 `startup = ["waybar", "swayidle -w timeout 300 swaylock before-sleep swaylock"]`.

@@ -42,7 +42,7 @@ pub mod tiling;
 pub mod window;
 pub mod wm;
 
-pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp};
+pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomOp};
 pub use config::{Behavior, Binding, Config, ConfigError, Modifiers, WorkspacePreset};
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

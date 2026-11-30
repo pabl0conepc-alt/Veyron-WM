@@ -45,6 +45,10 @@
 - Snap zones, picture-in-picture, window groups and smart focus are implemented
   and tested in the core, and reach the compositor through the snapshot, but
   they have not been exercised in a nested session.
+- Canvas zoom scales client buffers, so zoomed-in text is blurry, and
+  zoomed windows lose the shader decorations (rounded corners, shadows).
+  Pointer input while zoomed was checked by reasoning and code paths, not
+  yet clicked through on hardware; drag-to-move uses canvas coordinates.
 - Touchpad swipes act once when the fingers lift; the view does not follow
   the fingers continuously as in niri. Gestures were tested through the
   recogniser's unit tests only, not yet on a physical touchpad. There is no

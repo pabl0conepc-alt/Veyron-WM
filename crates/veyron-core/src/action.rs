@@ -15,6 +15,25 @@ use crate::{
     tiling::LayoutKind,
 };
 
+/// Canvas zoom (`zoom in`, `zoom out`, `zoom reset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZoomOp {
+    In,
+    Out,
+    Reset,
+}
+
+impl fmt::Display for ZoomOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ZoomOp::In => "in",
+            ZoomOp::Out => "out",
+            ZoomOp::Reset => "reset",
+        })
+    }
+}
+
 /// Runtime theme changes (`theme <op>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -270,6 +289,9 @@ pub enum Action {
     Opacity { delta: i32 },
     /// Change the Material You theme at runtime.
     Theme { op: ThemeOp },
+    /// Zoom the view of the windows in or out around the pointer; panels
+    /// and the pointer itself keep their size.
+    Zoom { op: ZoomOp },
     /// Open the preferred terminal: `$TERMINAL`, or the first one installed.
     Terminal,
     /// Run a shell command.
@@ -524,6 +546,14 @@ impl Action {
             "theme" => Ok(Action::Theme {
                 op: ThemeOp::parse(rest)?,
             }),
+            "zoom" => Ok(Action::Zoom {
+                op: match rest.to_ascii_lowercase().as_str() {
+                    "in" | "+" => ZoomOp::In,
+                    "out" | "-" => ZoomOp::Out,
+                    "reset" | "0" | "1" => ZoomOp::Reset,
+                    _ => return Err(ActionParseError::new("zoom takes in, out or reset")),
+                },
+            }),
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "spawn" | "exec" => {
                 if rest.is_empty() {
@@ -625,6 +655,7 @@ impl fmt::Display for Action {
             Action::Gaps { delta } => write!(f, "gaps {delta}"),
             Action::Opacity { delta } => write!(f, "opacity {delta}"),
             Action::Theme { op } => write!(f, "theme {op}"),
+            Action::Zoom { op } => write!(f, "zoom {op}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
@@ -649,6 +680,9 @@ mod tests {
     fn every_action_round_trips_through_text() {
         let actions = vec![
             Action::Close,
+            Action::Zoom { op: ZoomOp::In },
+            Action::Zoom { op: ZoomOp::Out },
+            Action::Zoom { op: ZoomOp::Reset },
             Action::CanvasPan { dx: 40, dy: -20 },
             Action::Focus {
                 direction: Direction::Left,

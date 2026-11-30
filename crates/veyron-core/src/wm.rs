@@ -216,12 +216,18 @@ pub struct Effects {
     pub theme_changed: bool,
     /// Open the preferred terminal emulator.
     pub spawn_terminal: bool,
+    /// Zoom the view; the compositor owns the zoom level.
+    pub zoom: Option<crate::action::ZoomOp>,
 }
 
 impl Effects {
     /// Whether the frame needs to be redrawn.
     pub fn needs_redraw(&self) -> bool {
-        self.layout_changed || self.focus_changed || self.workspace_changed || self.theme_changed
+        self.layout_changed
+            || self.focus_changed
+            || self.workspace_changed
+            || self.theme_changed
+            || self.zoom.is_some()
     }
 }
 
@@ -1397,6 +1403,7 @@ impl Wm {
             Action::Gaps { delta } => effects.layout_changed = self.adjust_gap(delta),
             Action::Opacity { delta } => effects.layout_changed = self.adjust_opacity(delta),
             Action::Theme { op } => effects.theme_changed = self.apply_theme_op(op),
+            Action::Zoom { op } => effects.zoom = Some(op),
         }
         if self.carry_sticky() {
             effects.layout_changed = true;
