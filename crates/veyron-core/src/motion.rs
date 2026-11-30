@@ -181,9 +181,11 @@ impl MotionConfig {
         self.spring.validate()
     }
 
-    /// Whether transitions should actually interpolate.
+    /// Whether transitions should actually interpolate. Always `false`
+    /// without the `animations` feature (lite build), whatever the config
+    /// says, so every transition snaps and no extra frames are drawn.
     pub fn active(&self) -> bool {
-        self.enabled && !self.reduce_motion && self.duration_ms > 0
+        cfg!(feature = "animations") && self.enabled && !self.reduce_motion && self.duration_ms > 0
     }
 
     pub fn duration_secs(&self) -> f64 {
@@ -446,6 +448,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "animations")]
     fn rect_animation_interpolates_and_finishes_exactly() {
         let config = MotionConfig {
             enabled: true,

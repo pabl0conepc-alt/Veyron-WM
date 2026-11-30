@@ -11,6 +11,7 @@
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
+#[cfg(feature = "material-you")]
 use material_colors::{
     color::Rgb,
     dynamic_color::{DynamicScheme, Variant},
@@ -186,8 +187,9 @@ impl ThemeConfig {
 
     /// Generate the palette. Invalid fields fall back to defaults, which only
     /// happens for a config that bypassed [`ThemeConfig::validate`].
+    #[cfg(feature = "material-you")]
     pub fn palette(&self) -> Palette {
-        let seed = resolve_seed(&self.seed).unwrap_or(Rgb::from_u32(0x6750a4));
+        let seed = resolve_seed(&self.seed).unwrap_or(Rgb::from_u32(BASELINE_SEED));
         let variant = parse_variant(&self.variant).unwrap_or(Variant::TonalSpot);
         let scheme = DynamicScheme::by_variant(
             seed,
@@ -196,6 +198,15 @@ impl ThemeConfig {
             Some(self.contrast),
         );
         Palette::from_scheme(&scheme, self)
+    }
+
+    /// Generate the palette (lite build): the Material baseline scheme, with
+    /// a non-default seed used as is for `primary`. `variant` and `contrast`
+    /// are validated but have no effect without the `material-you` feature.
+    #[cfg(not(feature = "material-you"))]
+    pub fn palette(&self) -> Palette {
+        let seed = resolve_seed(&self.seed).unwrap_or(Rgb::from_u32(BASELINE_SEED));
+        Palette::fixed(seed, self)
     }
 
     /// Switch to another decoration style at runtime. Per-field overrides are
@@ -328,6 +339,86 @@ impl Design {
     }
 }
 
+/// Seed of the `material` preset and of the default theme.
+const BASELINE_SEED: u32 = 0x6750a4;
+
+/// An sRGB colour. The full build uses the `material-colors` type.
+#[cfg(not(feature = "material-you"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+}
+
+#[cfg(not(feature = "material-you"))]
+impl Rgb {
+    pub fn from_u32(value: u32) -> Self {
+        let [_, red, green, blue] = value.to_be_bytes();
+        Self { red, green, blue }
+    }
+}
+
+/// Material scheme variant. The full build uses the `material-colors` type;
+/// the lite build only validates the name.
+#[cfg(not(feature = "material-you"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    TonalSpot,
+    Vibrant,
+    Expressive,
+    Fidelity,
+    Content,
+    Neutral,
+    Monochrome,
+    Rainbow,
+    FruitSalad,
+}
+
+/// Material baseline scheme (seed `#6750a4`, tonal spot, standard contrast),
+/// dark then light, as `material-colors` generates it. The lite build uses it
+/// instead of generating a scheme.
+#[cfg(not(feature = "material-you"))]
+const BASELINE_ROLES: &[(&str, &str, &str)] = &[
+    ("background", "#141218", "#fdf7ff"),
+    ("error", "#ffb4ab", "#ba1a1a"),
+    ("error_container", "#93000a", "#ffdad6"),
+    ("inverse_on_surface", "#322f35", "#f5eff7"),
+    ("inverse_primary", "#65558f", "#cfbdfe"),
+    ("inverse_surface", "#e6e0e9", "#322f35"),
+    ("on_background", "#e6e0e9", "#1d1b20"),
+    ("on_error", "#690005", "#ffffff"),
+    ("on_error_container", "#ffdad6", "#93000a"),
+    ("on_primary", "#36275d", "#ffffff"),
+    ("on_primary_container", "#e9ddff", "#4d3d75"),
+    ("on_secondary", "#332d41", "#ffffff"),
+    ("on_secondary_container", "#e8def8", "#4a4458"),
+    ("on_surface", "#e6e0e9", "#1d1b20"),
+    ("on_surface_variant", "#cac4cf", "#49454e"),
+    ("on_tertiary", "#4a2532", "#ffffff"),
+    ("on_tertiary_container", "#ffd9e3", "#633b48"),
+    ("outline", "#948f99", "#7a757f"),
+    ("outline_variant", "#49454e", "#cac4cf"),
+    ("primary", "#cfbdfe", "#65558f"),
+    ("primary_container", "#4d3d75", "#e9ddff"),
+    ("scrim", "#000000", "#000000"),
+    ("secondary", "#cbc2db", "#625b71"),
+    ("secondary_container", "#4a4458", "#e8def8"),
+    ("shadow", "#000000", "#000000"),
+    ("surface", "#141218", "#fdf7ff"),
+    ("surface_bright", "#3b383e", "#fdf7ff"),
+    ("surface_container", "#211f24", "#f2ecf4"),
+    ("surface_container_high", "#2b292f", "#ece6ee"),
+    ("surface_container_highest", "#36343a", "#e6e0e9"),
+    ("surface_container_low", "#1d1b20", "#f8f2fa"),
+    ("surface_container_lowest", "#0f0d13", "#ffffff"),
+    ("surface_dim", "#141218", "#ded8e0"),
+    ("surface_tint", "#cfbdfe", "#65558f"),
+    ("surface_variant", "#49454e", "#e7e0eb"),
+    ("tertiary", "#efb8c8", "#7e5260"),
+    ("tertiary_container", "#633b48", "#ffd9e3"),
+];
+
 /// Resolve a preset name or `#rrggbb` into a colour.
 pub fn resolve_seed(seed: &str) -> Result<Rgb, String> {
     let text = PRESETS
@@ -382,6 +473,7 @@ pub struct Palette {
     pub border_inactive: String,
 }
 
+#[cfg(feature = "material-you")]
 macro_rules! roles {
     ($scheme:expr, $($role:ident),* $(,)?) => {{
         let mut roles = BTreeMap::new();
@@ -395,6 +487,23 @@ fn hex(rgb: Rgb) -> String {
 }
 
 impl Palette {
+    #[cfg(not(feature = "material-you"))]
+    fn fixed(seed: Rgb, config: &ThemeConfig) -> Self {
+        let dark = config.mode == ThemeMode::Dark;
+        let mut roles: BTreeMap<&'static str, String> = BASELINE_ROLES
+            .iter()
+            .map(|(role, dark_hex, light_hex)| {
+                (*role, if dark { *dark_hex } else { *light_hex }.to_string())
+            })
+            .collect();
+        if seed != Rgb::from_u32(BASELINE_SEED) {
+            roles.insert("primary", hex(seed));
+            roles.insert("surface_tint", hex(seed));
+        }
+        Self::with_roles(roles, config)
+    }
+
+    #[cfg(feature = "material-you")]
     fn from_scheme(scheme: &DynamicScheme, config: &ThemeConfig) -> Self {
         let roles = roles!(
             scheme,
@@ -436,6 +545,10 @@ impl Palette {
             error_container,
             on_error_container,
         );
+        Self::with_roles(roles, config)
+    }
+
+    fn with_roles(roles: BTreeMap<&'static str, String>, config: &ThemeConfig) -> Self {
         let border_active = config
             .border_active
             .clone()

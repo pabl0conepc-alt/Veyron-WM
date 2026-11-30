@@ -3,10 +3,13 @@
 # VCS package built from the default branch of the upstream repository.
 # Build it from this directory with `makepkg -si`.
 #
-# Veyron currently runs nested only (Smithay winit backend): it opens a window
-# inside an existing Wayland or X11 session. The session file installed below
-# is provided for display managers, but a standalone TTY/DRM session is not
-# supported yet; see README.md.
+# Veyron runs as a standalone session (DRM/KMS, libinput, libseat) from a TTY
+# or a display manager, using the session file installed below, or nested in
+# a window inside an existing Wayland or X11 session.
+#
+# This package is the full edition. The lite edition (standalone session only)
+# is built with `cargo build --profile release-lite -p veyron
+# --no-default-features`, or installed with `install.sh --lite`; see README.md.
 
 pkgname=veyron-wm-git
 _repo=veyron-wm

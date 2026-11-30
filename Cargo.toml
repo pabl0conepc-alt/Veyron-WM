@@ -3,13 +3,13 @@ resolver = "2"
 members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
 
 [workspace.dependencies]
-veyron-core = { path = "crates/veyron-core" }
+veyron-core = { path = "crates/veyron-core", default-features = false }
 veyron-ipc = { path = "crates/veyron-ipc" }
 
 serde = { version = "1.0", features = ["derive"] }
@@ -17,10 +17,17 @@ serde_json = "1.0"
 toml = "0.8"
 thiserror = "2.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# `env-filter`, colours and the `log` bridge come with the `rich-logging`
+# feature of the veyron crate; the lite build filters without regex.
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "fmt",
+    "std",
+    "smallvec",
+] }
 
 smithay = { version = "0.7", default-features = false, features = [
-    "backend_winit",
+    # `backend_winit` (nested session) is enabled by the `nested` feature of
+    # the veyron crate, so the lite build does not link winit and X11.
     # Standalone session: DRM/KMS output, GBM buffers, libinput, udev hotplug
     # and seat access through libseat (seatd or logind).
     "backend_drm",
@@ -54,3 +61,15 @@ unwrap_used = "warn"
 lto = "thin"
 # Smaller binary and less mapped memory; panics still print a message.
 strip = true
+
+# Lite edition: `cargo build --profile release-lite -p veyron --no-default-features`.
+# Smallest binary: size optimization, whole-program (fat) LTO, one codegen
+# unit and abort on panic (no unwinding tables). Measured on a 4 GiB laptop:
+# 2.95 MB binary, ~1.2 GB peak compiler memory with -j2, so it still builds
+# where the full edition's fat LTO would not.
+[profile.release-lite]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+codegen-units = 1

@@ -93,13 +93,63 @@ curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/inst
 | `--yes` | do not ask (for scripts) |
 | `--dry-run` | show the plan and change nothing |
 | `--from-source` | build instead of downloading |
-| `--release v0.1.0` | install that release |
+| `--release v0.2.0` | install that release |
 | `--ref <branch>` | build a branch, tag or commit |
 | `--prefix <dir>` | install to `<dir>/bin` |
 | `--no-deps` | leave system packages alone |
+| `--lite` | install the [lite edition](#lite-edition) |
 | `--uninstall` | remove Veyron, keep the configuration |
 
 From a clone, `./install.sh` builds that checkout.
+
+### Lite edition
+
+A smaller build for old or weak machines: the same window manager, but only
+what it takes to run as a session. It is the same code built with every
+optional feature off, published next to the full archive in each release
+(`veyron-wm-lite-linux-<cpu>.tar.gz`).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/install.sh | sh -s -- --lite
+```
+
+| | Full | Lite |
+|---|---|---|
+| Standalone session (DRM/KMS, libinput, libseat, hotplug) | yes | yes |
+| Layouts, workspaces, floating, rules, bindings, profiles, config reload | yes | yes |
+| Layer shell (bars, launchers), clipboard, session lock, idle, dmabuf | yes | yes |
+| Nested window inside another desktop (`--nested`) | yes | no |
+| Headless mode (`--headless`) | yes | no |
+| Control socket and `veyronctl` (also overview, session recall, launcher) | yes | no |
+| Animations | yes | no, every change is instant |
+| Material You schemes and colour files for bars/GTK | yes | fixed Material palette; `seed` only sets the accent |
+| Rounded corners and shadows (GLSL) | yes | square solid borders |
+| Hot corners, smart workspace placement | yes | no |
+
+| Configuration reload | on save (file polled every 2 s) and `super+r` | `super+r` only, so an idle session never wakes the CPU |
+| `RUST_LOG` | full EnvFilter syntax, colours | plain `target=level` list, no colours |
+
+`veyron --version` prints `(lite)` for this edition. The configuration file is
+the same: settings for a missing feature are accepted and ignored.
+
+Minimum requirements of the lite edition:
+
+| | Minimum |
+|---|---|
+| CPU | any x86_64 (baseline instruction set, no AVX) or aarch64; one core is enough, the compositor idles at 0% |
+| RAM | about 55 MB for the compositor, of which ~8 MB is Veyron and the rest the Mesa GPU driver; 512 MB for a usable session with a terminal, 1 GB or more with a web browser |
+| GPU | a kernel modesetting (KMS) driver with GBM, EGL and OpenGL ES 2.0 through Mesa (Intel HD Graphics 2000/3000 or newer, AMD, Nouveau) |
+| System | Linux with glibc 2.35+, logind or seatd |
+| Disk | 3 MB (one binary) |
+| Building from source | ~1.2 GB of RAM at peak with `-j2`, about 2 GB of disk |
+
+Measured on an Intel Core i3-2370M with 4 GB of RAM; see
+[PERFORMANCE.md](PERFORMANCE.md). Build it yourself with:
+
+```sh
+cargo build --profile release-lite -p veyron --no-default-features
+# target/release-lite/veyron
+```
 
 Then, from inside your current desktop:
 
@@ -272,13 +322,18 @@ needs a running Wayland or X11 session.
 ```sh
 cargo build --release          # builds veyron and veyronctl
 cargo test                     # core, IPC and headless protocol suites
+cargo build --profile release-lite -p veyron --no-default-features   # lite edition
 ```
+
+Cargo features of the `veyron` crate, all on by default: `nested`, `headless`,
+`ipc`, `fancy-decorations`, `material-you`, `animations` (plus `overview` and
+`session`, which `ipc` turns on).
 
 ### Releasing
 
 `.github/workflows/installer.yml` builds the downloads on every pull request
 and installs them on clean distributions. Pushing a tag that matches the
-version in `Cargo.toml` (for example `v0.1.0`) publishes them as a GitHub
+version in `Cargo.toml` (for example `v0.2.0`) publishes them as a GitHub
 release once those jobs pass; until then the installer builds from source.
 
 ### Nix

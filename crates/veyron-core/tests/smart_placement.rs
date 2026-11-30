@@ -1,5 +1,8 @@
 //! Smart workspace placement and the canvas gesture, exercised through the
 //! public core API only.
+// The smart workspace tests need the `session` feature; the lite build keeps
+// the canvas tests and leaves some helpers unused.
+#![cfg_attr(not(feature = "session"), allow(unused_imports, dead_code))]
 
 use veyron_core::{Action, Config, NewWindow, Rect, Size, WindowId, Wm};
 
@@ -59,6 +62,7 @@ fn smart_workspace_is_off_by_default() {
 }
 
 #[test]
+#[cfg(feature = "session")]
 fn smart_workspace_joins_the_app_workspace_without_switching() {
     let mut wm = wm_with(true);
 
@@ -83,6 +87,7 @@ fn smart_workspace_joins_the_app_workspace_without_switching() {
 }
 
 #[test]
+#[cfg(feature = "session")]
 fn smart_workspace_follows_a_window_moved_manually() {
     let mut wm = wm_with(true);
     let first = open(&mut wm, "firefox");
@@ -106,6 +111,7 @@ fn smart_workspace_follows_a_window_moved_manually() {
 }
 
 #[test]
+#[cfg(feature = "session")]
 fn smart_workspace_learns_a_late_client_identity() {
     let mut wm = wm_with(true);
     let first = wm.create_window(NewWindow::default());
@@ -122,6 +128,7 @@ fn smart_workspace_learns_a_late_client_identity() {
 }
 
 #[test]
+#[cfg(feature = "session")]
 fn smart_workspace_follows_a_window_moved_to_another_output() {
     let mut wm = wm_with(true);
     let first = open(&mut wm, "firefox");

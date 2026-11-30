@@ -47,6 +47,14 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The lite edition is the same code with every optional feature off;
+      # a misplaced #[cfg] only shows up when it is built.
+      - name: Clippy (lite edition)
+        run: cargo clippy -p veyron-core -p veyron --no-default-features --all-targets --locked -- -D warnings
+
+      - name: Test (lite edition)
+        run: cargo test -p veyron-core -p veyron --no-default-features --locked
+
   nix-package:
     name: reproducible Nix package
     runs-on: ubuntu-latest

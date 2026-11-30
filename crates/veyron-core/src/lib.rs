@@ -28,9 +28,11 @@ pub mod input;
 pub mod launcher;
 pub mod layout;
 pub mod motion;
+#[cfg(feature = "overview")]
 pub mod overview;
 pub mod profiles;
 pub mod rules;
+#[cfg(feature = "session")]
 pub mod session;
 pub mod smart;
 pub mod snap;
@@ -50,9 +52,11 @@ pub use layout::{CenterFocusedColumn, LayoutConfig, Placement, ScrollLayout};
 pub use motion::{
     workspace_slide, Animator, Easing, MotionConfig, RectAnimator, Spring, SpringConfig,
 };
+#[cfg(feature = "overview")]
 pub use overview::{Overview, OverviewTile, OverviewWindow};
 pub use profiles::{LayoutPatch, MotionPatch, Profile, Profiles};
 pub use rules::{Glob, RuleSet, WindowPolicy, WindowRule};
+#[cfg(feature = "session")]
 pub use session::{Session, WindowRecord};
 pub use smart::{Affinities, Affinity};
 pub use snap::{PipCorner, SnapZone};

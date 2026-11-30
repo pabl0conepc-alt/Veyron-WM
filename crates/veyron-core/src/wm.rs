@@ -20,7 +20,6 @@ use crate::{
     groups::{GroupId, GroupSet},
     layout::{default_floating_size, viewport_for, LayoutConfig, Placement, ScrollLayout},
     rules::WindowPolicy,
-    session::Session,
     snap::{PipCorner, SnapZone},
     tiling::{arrange, smart_gap, LayoutKind},
     window::{NewWindow, Window, WindowId},
@@ -1096,7 +1095,10 @@ impl Wm {
     /// its windows already live. `None` when smart placement is disabled, the
     /// app is unknown, or the remembered places no longer exist.
     fn smart_target(&self, app_id: &str) -> Option<(usize, usize)> {
-        if app_id.is_empty() || !self.config.behavior.smart_workspace {
+        // Smart placement belongs to the `session` feature; the lite build
+        // never learns nor applies affinities.
+        if !cfg!(feature = "session") || app_id.is_empty() || !self.config.behavior.smart_workspace
+        {
             return None;
         }
         let affinity = self.affinities.get(app_id)?;
@@ -1111,6 +1113,9 @@ impl Wm {
     /// Remember where a window lives so the next window of the same app opens
     /// there. Learning is unconditional; only `smart_target` reads the flag.
     fn note_affinity(&mut self, id: WindowId) {
+        if !cfg!(feature = "session") {
+            return;
+        }
         let Some((output_index, workspace_index, _)) = self.locate(id) else {
             return;
         };
@@ -1684,13 +1689,15 @@ impl Wm {
     }
 
     /// Capture the session for Veyron Recall.
-    pub fn capture_session(&self) -> Session {
-        Session::capture(self)
+    #[cfg(feature = "session")]
+    pub fn capture_session(&self) -> crate::session::Session {
+        crate::session::Session::capture(self)
     }
 
     /// Restore a captured session: recreate every window in its workspace and
     /// reinstate floating geometry. Returns how many windows were restored.
-    pub fn restore_session(&mut self, session: &Session) -> usize {
+    #[cfg(feature = "session")]
+    pub fn restore_session(&mut self, session: &crate::session::Session) -> usize {
         for name in &session.workspaces {
             let output_index = self.active_output;
             self.find_or_create_named_workspace(output_index, name);
@@ -2791,6 +2798,18 @@ impl Wm {
         true
     }
 
+    /// Whether `id` sits in a tiling layout (not floating, and not on a
+    /// workspace whose layout is `floating`).
+    fn is_tiled(&self, id: WindowId) -> bool {
+        self.locate(id)
+            .is_some_and(|(output_index, workspace_index, floating)| {
+                !floating
+                    && !self.outputs[output_index].workspaces[workspace_index]
+                        .layout_mode
+                        .is_floating()
+            })
+    }
+
     /// Whether `id` is maximized with `maximize`.
     pub fn is_maximized(&self, id: WindowId) -> bool {
         self.maximized.contains_key(&id)
@@ -2798,8 +2817,16 @@ impl Wm {
 
     /// Maximize or restore `id`, as a client asks with
     /// `xdg_toplevel.set_maximized` (the title bar button).
+    ///
+    /// A tiled window is never maximized on a client's request: kitty and
+    /// others ask for it when they open, which would lift every new window
+    /// out of the layout into one shared full-size floating rectangle. The
+    /// `maximize` binding still maximizes tiled windows.
     pub fn set_maximized(&mut self, id: WindowId, maximized: bool) -> bool {
         if !self.windows.contains_key(&id) || self.is_maximized(id) == maximized {
+            return false;
+        }
+        if maximized && self.is_tiled(id) {
             return false;
         }
         self.focus_window(id);
@@ -4466,6 +4493,36 @@ mod tests {
             !wm.dispatch(Action::FocusMark { name: "web".into() })
                 .focus_changed
         );
+    }
+
+    #[test]
+    fn a_client_maximize_request_keeps_tiled_windows_in_the_layout() {
+        // kitty and other clients send `xdg_toplevel.set_maximized` when they
+        // open. Granting it lifted every new window out of the tiling into the
+        // same full-size floating rectangle, stacking them on top of each
+        // other instead of placing them side by side.
+        let mut wm = wm();
+        let first = wm.create_window(NewWindow::default());
+        assert!(!wm.set_maximized(first, true));
+        let second = wm.create_window(NewWindow::default());
+        assert!(!wm.set_maximized(second, true));
+
+        let snapshot = wm.snapshot();
+        for id in [first, second] {
+            assert!(!wm.is_maximized(id));
+            assert!(!snapshot.is_floating(id), "window {id:?} left the layout");
+        }
+        let a = snapshot.placement_of(first).expect("placement").rect;
+        let b = snapshot.placement_of(second).expect("placement").rect;
+        assert_ne!(a, b, "tiled windows must not share one rectangle");
+        assert!(
+            b.x >= a.x + a.w,
+            "the new window opens beside the first one"
+        );
+
+        // The `maximize` binding still maximizes a tiled window on purpose.
+        assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
+        assert!(wm.is_maximized(second));
     }
 
     #[test]
