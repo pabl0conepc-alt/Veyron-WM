@@ -27,10 +27,22 @@ pub struct Entry {
     pub help: (&'static str, &'static str),
 }
 
+/// What a page shows besides plain setting cards.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Special {
+    /// Setting cards from `entries`.
+    None,
+    /// The key binding table (chord, action).
+    Bindings,
+    /// The startup command list.
+    Startup,
+}
+
 /// A page of the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Page {
     pub id: &'static str,
+    pub special: Special,
     /// Material Symbols-like glyph name drawn as the page icon.
     pub icon: &'static str,
     pub title: (&'static str, &'static str),
@@ -94,6 +106,7 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
 
 pub const PAGES: &[Page] = &[
     Page {
+        special: Special::None,
         id: "appearance",
         icon: "palette",
         title: ("Appearance", "Aparência"),
@@ -186,6 +199,7 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        special: Special::None,
         id: "windows",
         icon: "grid",
         title: ("Windows", "Janelas"),
@@ -256,6 +270,7 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        special: Special::None,
         id: "behavior",
         icon: "tune",
         title: ("Behaviour", "Comportamento"),
@@ -336,6 +351,7 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        special: Special::None,
         id: "input",
         icon: "keyboard",
         title: ("Keyboard and mouse", "Teclado e mouse"),
@@ -410,6 +426,20 @@ pub const PAGES: &[Page] = &[
                 help: ("Avoid accidental touches.", "Evita toques acidentais."),
             },
         ],
+    },
+    Page {
+        special: Special::Bindings,
+        id: "shortcuts",
+        icon: "keys",
+        title: ("Shortcuts", "Atalhos"),
+        entries: &[],
+    },
+    Page {
+        special: Special::Startup,
+        id: "startup",
+        icon: "rocket",
+        title: ("Startup", "Inicialização"),
+        entries: &[],
     },
 ];
 

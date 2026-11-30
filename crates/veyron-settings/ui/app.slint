@@ -25,6 +25,13 @@ export struct Row {
     is-set: bool,
 }
 
+// One line of an editable list: a key binding (chord, action) or a startup
+// command (`second` unused).
+export struct Pair {
+    first: string,
+    second: string,
+}
+
 export struct Theme {
     background: color,
     surface: color,
@@ -170,6 +177,55 @@ component SettingCard inherits Rectangle {
     }
 }
 
+component PairRow inherits Rectangle {
+    in property <Pair> pair;
+    in property <bool> two-fields;
+    in property <Theme> theme;
+    in property <string> first-hint;
+    in property <string> second-hint;
+    callback edited(string, string);
+    callback removed();
+
+    border-radius: 16px;
+    background: root.theme.surface;
+    height: 60px;
+
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 16px;
+        spacing: 10px;
+        first := LineEdit {
+            horizontal-stretch: root.two-fields ? 0.8 : 3;
+            text: root.pair.first;
+            placeholder-text: root.first-hint;
+            accepted => { root.edited(first.text, second.text); }
+        }
+        second := LineEdit {
+            visible: root.two-fields;
+            horizontal-stretch: root.two-fields ? 1.2 : 0;
+            text: root.pair.second;
+            placeholder-text: root.second-hint;
+            accepted => { root.edited(first.text, second.text); }
+        }
+        Rectangle {
+            width: 36px;
+            border-radius: 18px;
+            background: remove-touch.has-hover ? root.theme.surface-high : transparent;
+            Text {
+                text: "✕";
+                font-size: 16px;
+                color: root.theme.on-surface-variant;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            remove-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.removed(); }
+            }
+        }
+    }
+}
+
 export component App inherits Window {
     title: "Veyron Settings";
     preferred-width: 980px;
@@ -195,6 +251,13 @@ export component App inherits Window {
     in property <bool> status-error;
     in property <string> reset-label;
     in property <string> config-path;
+    // 0: setting cards; 1: key bindings; 2: startup commands.
+    in property <int> page-mode;
+    in property <[Pair]> pairs;
+    in property <string> first-hint;
+    in property <string> second-hint;
+    in property <string> add-label;
+    in property <string> reset-all-label;
 
     callback page-selected(int);
     callback toggled(int, bool);
@@ -202,6 +265,10 @@ export component App inherits Window {
     callback number(int, float);
     callback edited(int, string);
     callback reset(int);
+    callback pair-edited(int, string, string);
+    callback pair-removed(int);
+    callback pair-added(string, string);
+    callback pairs-reset();
 
     background: root.theme.background;
 
@@ -255,7 +322,48 @@ export component App inherits Window {
                 font-weight: 700;
                 color: root.theme.on-surface;
             }
-            ScrollView {
+            if root.page-mode != 0: HorizontalLayout {
+                spacing: 10px;
+                new-first := LineEdit {
+                    horizontal-stretch: root.page-mode == 1 ? 0.8 : 3;
+                    placeholder-text: root.first-hint;
+                }
+                new-second := LineEdit {
+                    visible: root.page-mode == 1;
+                    horizontal-stretch: root.page-mode == 1 ? 1.2 : 0;
+                    placeholder-text: root.second-hint;
+                }
+                Button {
+                    text: root.add-label;
+                    primary: true;
+                    clicked => {
+                        root.pair-added(new-first.text, new-second.text);
+                        new-first.text = "";
+                        new-second.text = "";
+                    }
+                }
+                Button {
+                    text: root.reset-all-label;
+                    clicked => { root.pairs-reset(); }
+                }
+            }
+            if root.page-mode != 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-right: 12px;
+                    for pair[index] in root.pairs: PairRow {
+                        pair: pair;
+                        two-fields: root.page-mode == 1;
+                        theme: root.theme;
+                        first-hint: root.first-hint;
+                        second-hint: root.second-hint;
+                        edited(first, second) => { root.pair-edited(index, first, second); }
+                        removed => { root.pair-removed(index); }
+                    }
+                }
+            }
+            if root.page-mode == 0: ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 10px;

@@ -23,6 +23,12 @@ slint = { version = "1.19", default-features = false, features = [
     "renderer-software",
 ] }
 
+# Slint's font lookup links fontconfig through pkg-config by default, which
+# needs the -dev package wherever the workspace builds (CI containers, Nix,
+# makepkg). fontique's `fontconfig-dlopen` loads the library at run time
+# instead; every desktop has it.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
 [build-dependencies]
 slint-build = "1.19"
 

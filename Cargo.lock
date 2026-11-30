@@ -4740,6 +4740,7 @@ dependencies = [
 name = "veyron-settings"
 version = "0.3.0"
 dependencies = [
+ "fontique",
  "slint",
  "slint-build",
  "toml_edit 0.22.27",

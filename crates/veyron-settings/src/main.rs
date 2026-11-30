@@ -14,7 +14,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
-use catalog::{Kind, PAGES};
+use catalog::{Kind, Special, PAGES};
 use store::{Setting, Store};
 
 /// The code Slint generates from `ui/app.slint`.
@@ -27,7 +27,7 @@ use store::{Setting, Store};
 mod ui {
     slint::include_modules!();
 }
-use ui::{App, PageInfo, Row, Theme};
+use ui::{App, PageInfo, Pair, Row, Theme};
 
 /// Interface language, from the locale (Portuguese or English).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,10 +184,75 @@ fn commit(app: &App, store: &mut Store, lang: Lang) {
 }
 
 fn refresh(app: &App, store: &Store, lang: Lang) {
-    let page = (app.get_current_page().max(0) as usize).min(PAGES.len() - 1);
+    let page = current_page(app);
     app.set_heading(lang.pick(PAGES[page].title).into());
     app.set_rows(ModelRc::new(VecModel::from(rows(store, page, lang))));
+    let (mode, pairs, first, second) = match PAGES[page].special {
+        Special::None => (0, Vec::new(), ("", ""), ("", "")),
+        Special::Bindings => (
+            1,
+            store
+                .bindings()
+                .into_iter()
+                .map(|(chord, action)| Pair {
+                    first: chord.into(),
+                    second: action.into(),
+                })
+                .collect(),
+            ("Keys, e.g. super+shift+b", "Teclas, ex. super+shift+b"),
+            ("Action, e.g. spawn firefox", "Ação, ex. spawn firefox"),
+        ),
+        Special::Startup => (
+            2,
+            store
+                .startup()
+                .into_iter()
+                .map(|command| Pair {
+                    first: command.into(),
+                    second: SharedString::new(),
+                })
+                .collect(),
+            ("Command, e.g. waybar", "Comando, ex. waybar"),
+            ("", ""),
+        ),
+    };
+    app.set_page_mode(mode);
+    app.set_pairs(ModelRc::new(VecModel::from(pairs)));
+    app.set_first_hint(lang.pick(first).into());
+    app.set_second_hint(lang.pick(second).into());
     app.set_theme(theme(store));
+}
+
+fn current_page(app: &App) -> usize {
+    (app.get_current_page().max(0) as usize).min(PAGES.len() - 1)
+}
+
+/// Read the list of the current page, let `edit` change it, write it back.
+fn edit_list(
+    app: &App,
+    store: &mut Store,
+    lang: Lang,
+    edit: impl FnOnce(&mut Vec<(String, String)>),
+) {
+    match PAGES[current_page(app)].special {
+        Special::Bindings => {
+            let mut bindings = store.bindings();
+            edit(&mut bindings);
+            store.set_bindings(&bindings);
+        }
+        Special::Startup => {
+            let mut commands: Vec<(String, String)> = store
+                .startup()
+                .into_iter()
+                .map(|command| (command, String::new()))
+                .collect();
+            edit(&mut commands);
+            let commands: Vec<String> = commands.into_iter().map(|(command, _)| command).collect();
+            store.set_startup(&commands);
+        }
+        Special::None => return,
+    }
+    commit(app, store, lang);
 }
 
 fn icon(name: &str) -> &'static str {
@@ -196,6 +261,8 @@ fn icon(name: &str) -> &'static str {
         "grid" => "▦",
         "tune" => "⚙",
         "keyboard" => "⌨",
+        "keys" => "⌘",
+        "rocket" => "▶",
         _ => "•",
     }
 }
@@ -217,6 +284,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )));
     app.set_config_path(path.display().to_string().into());
     app.set_reset_label(lang.pick(("Reset to default", "Voltar ao padrão")).into());
+    app.set_add_label(lang.pick(("Add", "Adicionar")).into());
+    app.set_reset_all_label(lang.pick(("Restore defaults", "Restaurar padrões")).into());
     refresh(&app, &store.borrow(), lang);
 
     // Every callback edits the entry at `index` of the current page.
@@ -309,6 +378,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut store = shared.borrow_mut();
         store.reset(entry.key);
+        commit(&app, &mut store, lang);
+    });
+
+    let weak = app.as_weak();
+    let shared = store.clone();
+    app.on_pair_edited(move |index, first, second| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut store = shared.borrow_mut();
+        edit_list(&app, &mut store, lang, |list| {
+            if let Some(pair) = list.get_mut(index.max(0) as usize) {
+                *pair = (first.trim().to_string(), second.trim().to_string());
+            }
+        });
+    });
+
+    let weak = app.as_weak();
+    let shared = store.clone();
+    app.on_pair_removed(move |index| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut store = shared.borrow_mut();
+        edit_list(&app, &mut store, lang, |list| {
+            let index = index.max(0) as usize;
+            if index < list.len() {
+                list.remove(index);
+            }
+        });
+    });
+
+    let weak = app.as_weak();
+    let shared = store.clone();
+    app.on_pair_added(move |first, second| {
+        let Some(app) = weak.upgrade() else { return };
+        if first.trim().is_empty() {
+            return;
+        }
+        let mut store = shared.borrow_mut();
+        edit_list(&app, &mut store, lang, |list| {
+            list.push((first.trim().to_string(), second.trim().to_string()));
+        });
+    });
+
+    let weak = app.as_weak();
+    let shared = store.clone();
+    app.on_pairs_reset(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut store = shared.borrow_mut();
+        match PAGES[current_page(&app)].special {
+            Special::Bindings => store.reset(&["bindings"]),
+            Special::Startup => store.set_startup(&[]),
+            Special::None => return,
+        }
         commit(&app, &mut store, lang);
     });
 

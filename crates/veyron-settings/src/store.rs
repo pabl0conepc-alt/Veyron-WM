@@ -165,6 +165,81 @@ impl Store {
         table.remove(last);
     }
 
+    /// The key bindings in effect: the file's `[bindings]` table, or the
+    /// defaults when it has none (a table in the file replaces them all).
+    pub fn bindings(&self) -> Vec<(String, String)> {
+        let table = self
+            .doc
+            .get("bindings")
+            .and_then(Item::as_table)
+            .or_else(|| self.defaults.get("bindings").and_then(Item::as_table));
+        table
+            .map(|table| {
+                table
+                    .iter()
+                    .filter_map(|(chord, action)| {
+                        Some((chord.to_string(), action.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Write the complete binding table. Since a `[bindings]` table
+    /// replaces every default, the app always writes all of them.
+    pub fn set_bindings(&mut self, bindings: &[(String, String)]) {
+        let mut table = Table::new();
+        for (chord, action) in bindings {
+            let chord = chord.trim();
+            if !chord.is_empty() {
+                table.insert(chord, Item::Value(Value::from(action.trim())));
+            }
+        }
+        self.doc.insert("bindings", Item::Table(table));
+    }
+
+    /// Commands started with the session (`startup = [...]`).
+    pub fn startup(&self) -> Vec<String> {
+        self.doc
+            .get("startup")
+            .and_then(Item::as_array)
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Replace the startup commands; an empty list removes the key.
+    pub fn set_startup(&mut self, commands: &[String]) {
+        let commands: Vec<&str> = commands
+            .iter()
+            .map(|command| command.trim())
+            .filter(|command| !command.is_empty())
+            .collect();
+        if commands.is_empty() {
+            self.doc.remove("startup");
+            return;
+        }
+        let mut array = toml_edit::Array::new();
+        for command in commands {
+            array.push(command);
+        }
+        // `startup` is a root key: it must come before the first table.
+        if self.doc.contains_key("startup") {
+            self.doc["startup"] = Item::Value(Value::Array(array));
+        } else {
+            let mut fresh: DocumentMut = format!("startup = {array}\n").parse().unwrap_or_default();
+            for (key, item) in self.doc.iter() {
+                fresh.insert(key, item.clone());
+            }
+            *fresh.decor_mut() = self.doc.decor().clone();
+            self.doc = fresh;
+        }
+    }
+
     /// The file as it would be saved.
     pub fn text(&self) -> String {
         self.doc.to_string()
@@ -267,6 +342,52 @@ mod tests {
             Some(Setting::Text("material".into())),
             "back to the default"
         );
+    }
+
+    #[test]
+    fn editing_one_binding_keeps_every_other_default() {
+        let mut store = store("");
+        let mut bindings = store.bindings();
+        assert!(bindings.len() >= 10, "defaults shown before any edit");
+        let terminal = bindings
+            .iter_mut()
+            .find(|(chord, _)| chord == "super+return")
+            .expect("default terminal binding");
+        terminal.1 = "spawn kitty".into();
+        store.set_bindings(&bindings);
+        let config = store.validate().expect("valid");
+        assert_eq!(config.bindings.len(), bindings.len(), "nothing lost");
+        assert!(store.text().contains("\"spawn kitty\""), "{}", store.text());
+
+        store.reset(&["bindings"]);
+        assert_eq!(
+            store.validate().expect("valid").bindings.len(),
+            Config::default().bindings.len()
+        );
+
+        let mut bad = store.bindings();
+        bad.push(("super+x".into(), "explode".into()));
+        store.set_bindings(&bad);
+        assert!(store.validate().is_err(), "unknown actions are refused");
+    }
+
+    #[test]
+    fn startup_commands_are_a_root_list() {
+        let mut store = store("[theme]\nseed = \"ocean\"\n");
+        assert!(store.startup().is_empty());
+        store.set_startup(&["waybar".into(), " ".into(), "mako".into()]);
+        assert_eq!(
+            store.startup(),
+            vec!["waybar".to_string(), "mako".to_string()]
+        );
+        let config = store.validate().expect("valid");
+        assert_eq!(
+            config.startup,
+            vec!["waybar".to_string(), "mako".to_string()]
+        );
+        assert!(store.text().contains("seed = \"ocean\""), "tables kept");
+        store.set_startup(&[]);
+        assert!(!store.text().contains("startup"));
     }
 
     #[test]
