@@ -438,13 +438,22 @@ keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
 
-Zoom the view of the windows like an infinite canvas: `super+shift+equal` /
-`super+shift+minus` (or `super+ctrl+wheel`) zoom around the middle of the
-screen, a three-finger pinch zooms at the pointer, `super+0` resets. Zooming
-out shows the whole row of columns; panels and the pointer keep their size,
-clicks and typing still reach the window under the pointer, and zoomed
-windows get plain square borders. `zoom in|out|reset` works from bindings and
-`veyronctl`.
+The view of the windows is a camera you move with the mouse, as on
+driftwm:
+
+| Do this | To |
+|---|---|
+| `super+wheel`, or the wheel over the empty background | zoom in and out at the pointer (the spot under it stays put) |
+| drag the empty background with the left button | pan the view |
+| two fingers on a touchpad over the background | pan the view |
+| pinch with three fingers | zoom at the pointer |
+| `super+shift+equal` / `super+shift+minus` | zoom in / out at the pointer |
+| `super+0` | back to the plain view |
+
+Zooming out shows the whole row of columns. Panels and the pointer keep
+their size, clicks and typing still reach the window under the pointer, and
+while the view is moved windows get plain square borders. `zoom
+in|out|reset` works from bindings and `veyronctl`.
 
 Touchpad gestures (on by default, `behavior.touchpad_gestures`): a
 three-finger swipe moves between columns (sideways) or workspaces (up and
@@ -521,7 +530,8 @@ Default keybindings (all configurable):
 | `super+ctrl+comma` / `super+ctrl+period` | move the active workspace to the left / right monitor |
 | `super+m` | maximize / restore the focused window |
 | `super+o` | pin the focused window to every workspace |
-| `super+wheel_down` / `super+wheel_up` | next / previous workspace |
+| `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | next / previous workspace |
+| `super+wheel` | zoom at the pointer |
 | `super+r` | reload the configuration |
 | `super+shift+e` | quit |
 
@@ -695,7 +705,7 @@ Window-management extras borrowed from other compositors:
 | `maximize` | `super+m` | fill the usable area (bars stay visible), again to restore; the title bar button does the same |
 | `pin` | `super+o` | float the window and keep it on every workspace (Hyprland `pin`, COSMIC sticky) |
 | `mark <name>` / `focus-mark <name>` / `unmark [name]` | | name a window and jump back to it from anywhere (sway/i3 marks) |
-| `workspace next\|prev` | `super+wheel_down` / `super+wheel_up` | wheel chords: `wheel_up`, `wheel_down`, `wheel_left`, `wheel_right` with any modifiers |
+| `workspace next\|prev` | `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | wheel chords: `wheel_up`, `wheel_down`, `wheel_left`, `wheel_right` with any modifiers |
 
 More behaviour from other compositors, all off by default:
 

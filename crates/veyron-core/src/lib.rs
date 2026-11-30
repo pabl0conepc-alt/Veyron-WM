@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod camera;
 pub mod config;
 pub mod geometry;
 pub mod gesture;
@@ -43,6 +44,7 @@ pub mod window;
 pub mod wm;
 
 pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomOp};
+pub use camera::Camera;
 pub use config::{Behavior, Binding, Config, ConfigError, Modifiers, WorkspacePreset};
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

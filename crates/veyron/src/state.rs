@@ -240,11 +240,7 @@ const WHEEL_STEP_PIXELS: f64 = 60.0;
 /// A surface that receives pointer events, with its global origin.
 type PointerFocus = Option<(WlSurface, Point<f64, Logical>)>;
 
-/// Factor of one `zoom in` / `zoom out` step.
-const ZOOM_STEP: f64 = 1.25;
-/// Zoom range: far enough out to see a long row of columns, in for detail.
-const ZOOM_MIN: f64 = 0.2;
-const ZOOM_MAX: f64 = 3.0;
+use veyron_core::camera::ZOOM_STEP;
 
 /// How far below its place a new window starts its open animation.
 const OPEN_RISE: i32 = 24;
@@ -471,11 +467,12 @@ pub struct Veyron {
     last_workspace_position: WorkspacePosition,
 
     pointer_location: Point<f64, Logical>,
-    /// View zoom of the windows (1.0: none). Panels and the pointer are not
-    /// zoomed. Input is mapped back with [`Self::to_canvas`].
-    zoom: f64,
-    /// Screen point the zoom scales around, fixed while zoomed.
-    zoom_anchor: Point<f64, Logical>,
+    /// The camera over the windows, as on driftwm (zoom and pan). Panels
+    /// and the pointer are not transformed; input is mapped back with
+    /// [`Self::to_canvas`].
+    camera: veyron_core::Camera,
+    /// Last screen position while the background is dragged to pan.
+    pan_from: Option<Point<f64, Logical>>,
     /// Zoom when a three-finger pinch started; the pinch scales it.
     pinch_zoom: Option<f64>,
     /// Floating window being moved or resized with the pointer.
@@ -758,8 +755,8 @@ impl Veyron {
             last_animation_frame: Instant::now(),
             last_workspace_position: WorkspacePosition::default(),
             pointer_location: (0.0, 0.0).into(),
-            zoom: 1.0,
-            zoom_anchor: (0.0, 0.0).into(),
+            camera: veyron_core::Camera::default(),
+            pan_from: None,
             pinch_zoom: None,
             grab: None,
             #[cfg(feature = "overview")]
@@ -1001,7 +998,7 @@ impl Veyron {
                     && !self.lock.is_locked()
                     && event.fingers() >= 3
                 {
-                    self.pinch_zoom = Some(self.zoom);
+                    self.pinch_zoom = Some(self.camera.zoom());
                     return;
                 }
                 let pointer = self.pointer.clone();
@@ -1223,6 +1220,11 @@ impl Veyron {
             self.needs_redraw = true;
         }
 
+        if let Some(from) = self.pan_from {
+            self.pan_from = Some(location);
+            self.pan_view(location - from);
+            return;
+        }
         if let Some(grab) = self.grab {
             let canvas = self.to_canvas(location);
             if grab.kind.update(&mut self.wm, canvas) {
@@ -1294,6 +1296,17 @@ impl Veyron {
         // to that layer surface; it must not focus, raise or drag the window
         // underneath. A launcher or panel that accepts the keyboard on demand
         // takes it with the click.
+        // Dragging the empty background with the left button moves the
+        // camera (driftwm's canvas pan); wallpapers do not count as content.
+        if event.button_code() == BTN_LEFT {
+            if event.state() == ButtonState::Released && self.pan_from.take().is_some() {
+                return;
+            }
+            if event.state() == ButtonState::Pressed && self.on_empty_canvas() {
+                self.pan_from = Some(self.pointer_location);
+                return;
+            }
+        }
         let clicked_layer = if event.state() == ButtonState::Pressed {
             self.layer_under(self.pointer_location)
         } else {
@@ -1551,7 +1564,7 @@ impl Veyron {
         Some(Duration::from_secs(u64::from(after)).saturating_sub(self.last_motion.elapsed()))
     }
 
-    /// Wheel bindings (`super+wheel_down = "workspace next"`): one action per
+    /// Wheel bindings (`super+ctrl+wheel_down = "workspace next"`): one action per
     /// wheel notch, or per 60 px of touchpad scrolling. Returns whether a
     /// binding took the event, so it is not also sent to the client.
     fn wheel_binding(&mut self, axis: Axis, v120: Option<f64>, amount: Option<f64>) -> bool {
@@ -1599,6 +1612,32 @@ impl Veyron {
         if taken {
             return;
         }
+        if !self.lock.is_locked() && self.on_empty_canvas() {
+            use smithay::backend::input::AxisSource;
+            match event.source() {
+                // A mouse wheel over the background zooms at the pointer.
+                AxisSource::Wheel | AxisSource::WheelTilt => {
+                    let notches = event
+                        .amount_v120(Axis::Vertical)
+                        .map(|v120| v120 / 120.0)
+                        .or_else(|| event.amount(Axis::Vertical).map(|v| v / AXIS_STEP_PIXELS))
+                        .unwrap_or(0.0);
+                    if notches != 0.0 {
+                        self.set_zoom(
+                            self.camera.zoom() * ZOOM_STEP.powf(-notches),
+                            self.pointer_location,
+                        );
+                    }
+                }
+                // Two fingers on a touchpad over the background pan.
+                _ => {
+                    let dx = event.amount(Axis::Horizontal).unwrap_or(0.0);
+                    let dy = event.amount(Axis::Vertical).unwrap_or(0.0);
+                    self.pan_view(Point::from((-dx, -dy)));
+                }
+            }
+            return;
+        }
         let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let (v120, value) = axis_values(event.amount_v120(axis), event.amount(axis));
@@ -1622,16 +1661,17 @@ impl Veyron {
 
     fn apply_effects(&mut self, effects: Effects) {
         if let Some(op) = effects.zoom {
-            let zoom = match op {
-                ZoomOp::In => self.zoom * ZOOM_STEP,
-                ZoomOp::Out => self.zoom / ZOOM_STEP,
-                ZoomOp::Reset => 1.0,
-            };
-            // Keys zoom around the middle of the screen, so zooming out
-            // reveals columns on both sides; a pinch zooms at the pointer.
-            let size = self.output_logical_size();
-            let center = Point::from((f64::from(size.w) / 2.0, f64::from(size.h) / 2.0));
-            self.set_zoom(zoom, center);
+            // The point under the pointer stays where it is, like driftwm.
+            let zoom = self.camera.zoom();
+            match op {
+                ZoomOp::In => self.set_zoom(zoom * ZOOM_STEP, self.pointer_location),
+                ZoomOp::Out => self.set_zoom(zoom / ZOOM_STEP, self.pointer_location),
+                ZoomOp::Reset => {
+                    if self.camera.reset() {
+                        self.view_changed();
+                    }
+                }
+            }
         }
         if let Some(id) = effects.close_requested {
             if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
@@ -2175,14 +2215,30 @@ impl Veyron {
     /// Where a screen point lands among the windows, which are drawn scaled
     /// by [`Self::zoom`] around [`Self::zoom_anchor`].
     fn to_canvas(&self, screen: Point<f64, Logical>) -> Point<f64, Logical> {
-        if self.zoom == 1.0 {
+        if !self.camera.is_moved() {
             return screen;
         }
-        let anchor = self.zoom_anchor;
-        Point::from((
-            anchor.x + (screen.x - anchor.x) / self.zoom,
-            anchor.y + (screen.y - anchor.y) / self.zoom,
-        ))
+        self.camera.to_canvas(screen.x, screen.y).into()
+    }
+
+    /// Move the camera by a screen distance.
+    fn pan_view(&mut self, delta: Point<f64, Logical>) {
+        let was_moved = self.camera.is_moved();
+        if !self.camera.pan(delta.x, delta.y) {
+            return;
+        }
+        if was_moved != self.camera.is_moved() {
+            self.force_full_redraw();
+        }
+        self.needs_redraw = true;
+    }
+
+    /// After a camera jump: redraw, and refresh what is under the pointer.
+    fn view_changed(&mut self) {
+        // Decorations switch between shaders and plain borders.
+        self.force_full_redraw();
+        let time = self.start.elapsed().as_millis() as u32;
+        self.on_pointer_moved(self.pointer_location, time);
     }
 
     /// The pointer in window (canvas) coordinates.
@@ -2190,25 +2246,21 @@ impl Veyron {
         self.to_canvas(self.pointer_location)
     }
 
-    /// Change the zoom, keeping it in range. Leaving 1.0 anchors the zoom at
-    /// `anchor` (screen coordinates); values close to 1.0 snap to it.
-    fn set_zoom(&mut self, zoom: f64, anchor: Point<f64, Logical>) {
-        let mut zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
-        if (zoom - 1.0).abs() < 0.02 {
-            zoom = 1.0;
+    /// Whether the pointer is over the bare background: no window, and no
+    /// panel or overlay above the windows.
+    fn on_empty_canvas(&self) -> bool {
+        self.space.element_under(self.canvas_pointer()).is_none()
+            && self
+                .layer_surface_under(self.pointer_location, self.layers_above_windows())
+                .is_none()
+    }
+
+    /// Zoom to `zoom` (kept in range, snapped to 1.0 when close) while the
+    /// canvas point under the screen point `at` stays put.
+    fn set_zoom(&mut self, zoom: f64, at: Point<f64, Logical>) {
+        if self.camera.zoom_at(zoom, at.x, at.y) {
+            self.view_changed();
         }
-        if zoom == self.zoom {
-            return;
-        }
-        if self.zoom == 1.0 {
-            self.zoom_anchor = anchor;
-        }
-        self.zoom = zoom;
-        // Decorations switch between shaders and plain borders.
-        self.force_full_redraw();
-        // The window under the pointer may have changed.
-        let time = self.start.elapsed().as_millis() as u32;
-        self.on_pointer_moved(self.pointer_location, time);
     }
 
     fn window_id(&self, window: &Window) -> Option<WindowId> {
@@ -2273,8 +2325,13 @@ impl Veyron {
         let capture_style = Style::new(self.wm.config(), &self.palette, [0.0, 1.0]);
         #[cfg(feature = "screencopy")]
         let output_size = self.output_size();
-        let zoom = (self.zoom != 1.0)
-            .then(|| (self.zoom_anchor.to_physical_precise_round(1.0), self.zoom));
+        let zoom = self.camera.is_moved().then(|| {
+            let (x, y) = self.camera.offset();
+            (
+                Point::<f64, Logical>::from((x, y)).to_physical_precise_round(1.0),
+                self.camera.zoom(),
+            )
+        });
         let style = Style { zoom, ..style };
         #[cfg(feature = "screencopy")]
         let capture_style = Style {
@@ -2489,7 +2546,9 @@ render_elements! {
     /// pointer as they are, windows scaled around the zoom anchor.
     pub ZoomElement<=GlesRenderer>;
     Scene=SceneElement,
-    Zoomed=smithay::backend::renderer::element::utils::RescaleRenderElement<SceneElement>,
+    Zoomed=smithay::backend::renderer::element::utils::RelocateRenderElement<
+        smithay::backend::renderer::element::utils::RescaleRenderElement<SceneElement>,
+    >,
 }
 
 /// Window decoration appearance for one frame: the active design with the
@@ -2503,7 +2562,7 @@ struct Style {
     /// Maps framebuffer rows to output rows for the clip shader (see
     /// [`Backend::frag_map`]).
     frag_map: [f32; 2],
-    /// Window zoom anchor (output pixels) and factor, when zoomed.
+    /// Camera offset (output pixels) and zoom, when the view is moved.
     zoom: Option<(Point<i32, smithay::utils::Physical>, f64)>,
 }
 
@@ -2825,14 +2884,15 @@ fn scene_elements(
         .into_iter()
         .enumerate()
         .map(|(index, element)| match zoom {
-            Some((anchor, factor)) if (windows_start..windows_end).contains(&index) => {
-                ZoomElement::from(
-                    smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-                        element,
-                        anchor,
-                        Scale::from(factor),
-                    ),
-                )
+            Some((offset, factor)) if (windows_start..windows_end).contains(&index) => {
+                use smithay::backend::renderer::element::utils::{
+                    Relocate, RelocateRenderElement, RescaleRenderElement,
+                };
+                ZoomElement::from(RelocateRenderElement::from_element(
+                    RescaleRenderElement::from_element(element, (0, 0).into(), Scale::from(factor)),
+                    offset,
+                    Relocate::Relative,
+                ))
             }
             _ => ZoomElement::from(element),
         })
