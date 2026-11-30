@@ -1,0 +1,289 @@
+//! The configuration file as the settings app edits it.
+//!
+//! Edits go through `toml_edit`, so comments, ordering and everything the app
+//! does not show survive. Every save is validated by `veyron_core::Config`
+//! (the same parser the compositor uses) and written atomically; the running
+//! compositor picks the file up by itself (or on `super+r` in the lite
+//! edition).
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
+
+use toml_edit::{DocumentMut, Item, Table, Value};
+use veyron_core::Config;
+
+/// A value the app reads or writes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Setting {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl Setting {
+    fn from_item(item: &Item) -> Option<Setting> {
+        let value = item.as_value()?;
+        Some(match value {
+            Value::Boolean(b) => Setting::Bool(*b.value()),
+            Value::Integer(i) => Setting::Int(*i.value()),
+            Value::Float(f) => Setting::Float(*f.value()),
+            Value::String(s) => Setting::Text(s.value().clone()),
+            _ => return None,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        match self {
+            Setting::Bool(b) => Value::from(*b),
+            Setting::Int(i) => Value::from(*i),
+            Setting::Float(f) => Value::from(*f),
+            Setting::Text(s) => Value::from(s.as_str()),
+        }
+    }
+}
+
+/// The user's file plus the built-in defaults it falls back to.
+#[derive(Debug)]
+pub struct Store {
+    path: PathBuf,
+    doc: DocumentMut,
+    defaults: DocumentMut,
+}
+
+impl Store {
+    /// Load `path`; a missing file is an empty one (the defaults apply).
+    pub fn load(path: &Path) -> Result<Store, String> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        Self::from_str(path, &text)
+    }
+
+    fn from_str(path: &Path, text: &str) -> Result<Store, String> {
+        let doc = text
+            .parse::<DocumentMut>()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let defaults = Config::default()
+            .to_toml_string()
+            .map_err(|error| error.to_string())?
+            .parse::<DocumentMut>()
+            .map_err(|error| error.to_string())?;
+        Ok(Store {
+            path: path.to_path_buf(),
+            doc,
+            defaults,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The effective value at `key` (`["theme", "seed"]`): the user's, else
+    /// the default.
+    pub fn get(&self, key: &[&str]) -> Option<Setting> {
+        lookup(self.doc.as_table(), key)
+            .or_else(|| lookup(self.defaults.as_table(), key))
+            .and_then(Setting::from_item)
+            .or_else(|| self.design_value(key))
+    }
+
+    /// Theme overrides (`corner_radius`, `border_width`, …) have no default
+    /// of their own: unset, the window style (`theme.design`) decides.
+    fn design_value(&self, key: &[&str]) -> Option<Setting> {
+        let ["theme", name] = key else {
+            return None;
+        };
+        let design = self.validate().ok()?.theme.design();
+        // Two decimals, as the app writes them.
+        let decimal = |value: f32| Setting::Float((f64::from(value) * 100.0).round() / 100.0);
+        Some(match *name {
+            "corner_radius" => Setting::Int(i64::from(design.corner_radius)),
+            "border_width" => Setting::Int(i64::from(design.border_width)),
+            "shadow_size" => Setting::Int(i64::from(design.shadow_size)),
+            "shadow_opacity" => decimal(design.shadow_opacity),
+            "inactive_opacity" => decimal(design.inactive_opacity),
+            "dim_inactive" => decimal(design.dim_inactive),
+            _ => return None,
+        })
+    }
+
+    /// Whether the user's file sets `key` (rather than the default).
+    pub fn is_set(&self, key: &[&str]) -> bool {
+        lookup(self.doc.as_table(), key).is_some()
+    }
+
+    /// Set `key`, creating its tables. Writing the default value back keeps
+    /// the entry explicit; use [`Store::reset`] to fall back to the default.
+    pub fn set(&mut self, key: &[&str], value: &Setting) {
+        let Some((last, tables)) = key.split_last() else {
+            return;
+        };
+        let mut table = self.doc.as_table_mut();
+        for name in tables {
+            if !table.contains_key(name) {
+                let mut new = Table::new();
+                new.set_implicit(false);
+                table.insert(name, Item::Table(new));
+            }
+            let Some(next) = table.get_mut(name).and_then(Item::as_table_mut) else {
+                return;
+            };
+            table = next;
+        }
+        match table.get_mut(last).and_then(Item::as_value_mut) {
+            // Keep the decoration (spacing, trailing comment) of the line.
+            Some(existing) => {
+                let decor = existing.decor().clone();
+                *existing = value.to_value();
+                *existing.decor_mut() = decor;
+            }
+            None => {
+                table.insert(last, Item::Value(value.to_value()));
+            }
+        }
+    }
+
+    /// Remove `key` from the file, so the default applies again.
+    pub fn reset(&mut self, key: &[&str]) {
+        let Some((last, tables)) = key.split_last() else {
+            return;
+        };
+        let mut table = self.doc.as_table_mut();
+        for name in tables {
+            let Some(next) = table.get_mut(name).and_then(Item::as_table_mut) else {
+                return;
+            };
+            table = next;
+        }
+        table.remove(last);
+    }
+
+    /// The file as it would be saved.
+    pub fn text(&self) -> String {
+        self.doc.to_string()
+    }
+
+    /// Check the edited file with the compositor's own parser.
+    pub fn validate(&self) -> Result<Config, String> {
+        Config::from_toml_str(&self.text()).map_err(|error| error.to_string())
+    }
+
+    /// Validate, then replace the file atomically (write a sibling, rename).
+    pub fn save(&self) -> Result<(), String> {
+        self.validate()?;
+        let dir = self
+            .path
+            .parent()
+            .ok_or_else(|| format!("{} has no parent directory", self.path.display()))?;
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let temporary = dir.join(".veyron.toml.settings-tmp");
+        let mut file = fs::File::create(&temporary)
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        file.write_all(self.text().as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        fs::rename(&temporary, &self.path).map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            format!("{}: {error}", self.path.display())
+        })
+    }
+}
+
+fn lookup<'a>(table: &'a Table, key: &[&str]) -> Option<&'a Item> {
+    let (last, tables) = key.split_last()?;
+    let mut table = table;
+    for name in tables {
+        table = table.get(name)?.as_table()?;
+    }
+    table.get(last).filter(|item| !item.is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(text: &str) -> Store {
+        Store::from_str(Path::new("/tmp/veyron-settings-test.toml"), text).expect("parses")
+    }
+
+    #[test]
+    fn values_come_from_the_file_or_the_defaults() {
+        let store = store("[theme]\nseed = \"ocean\"\n");
+        assert_eq!(
+            store.get(&["theme", "seed"]),
+            Some(Setting::Text("ocean".into()))
+        );
+        assert!(store.is_set(&["theme", "seed"]));
+        // Not in the file: the built-in default.
+        assert_eq!(store.get(&["layout", "gap"]), Some(Setting::Int(8)));
+        assert!(!store.is_set(&["layout", "gap"]));
+    }
+
+    #[test]
+    fn theme_overrides_show_what_the_window_style_uses() {
+        let flat = store("[theme]\ndesign = \"flat\"\n");
+        let material = store("");
+        assert_eq!(flat.get(&["theme", "corner_radius"]), Some(Setting::Int(0)));
+        assert!(matches!(
+            material.get(&["theme", "corner_radius"]),
+            Some(Setting::Int(radius)) if radius > 0
+        ));
+        let custom = store("[theme]\ncorner_radius = 20\n");
+        assert_eq!(
+            custom.get(&["theme", "corner_radius"]),
+            Some(Setting::Int(20))
+        );
+    }
+
+    #[test]
+    fn edits_keep_comments_and_unrelated_lines() {
+        let mut store = store(
+            "# my setup\n[theme]\nseed = \"ocean\" # favourite\nmode = \"dark\"\n\n[behavior]\nfocus_follows_mouse = true\n",
+        );
+        store.set(&["theme", "seed"], &Setting::Text("forest".into()));
+        store.set(&["layout", "gap"], &Setting::Int(12));
+        let text = store.text();
+        assert!(text.contains("# my setup"));
+        assert!(text.contains("seed = \"forest\" # favourite"), "{text}");
+        assert!(text.contains("mode = \"dark\""));
+        assert!(text.contains("focus_follows_mouse = true"));
+        assert!(
+            text.contains("[layout]") && text.contains("gap = 12"),
+            "{text}"
+        );
+        assert!(store.validate().is_ok());
+
+        store.reset(&["theme", "seed"]);
+        assert!(!store.is_set(&["theme", "seed"]));
+        assert_eq!(
+            store.get(&["theme", "seed"]),
+            Some(Setting::Text("material".into())),
+            "back to the default"
+        );
+    }
+
+    #[test]
+    fn invalid_edits_are_refused_before_saving() {
+        let dir = std::env::temp_dir().join(format!("veyron-settings-{}", std::process::id()));
+        let path = dir.join("veyron.toml");
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = Store::load(&path).expect("missing file is empty");
+        store.set(&["layout", "gap"], &Setting::Int(-50));
+        assert!(store.save().is_err(), "the compositor's parser rejects it");
+        assert!(!path.exists(), "nothing written");
+
+        store.set(&["layout", "gap"], &Setting::Int(10));
+        store.save().expect("valid edit saves");
+        let saved = fs::read_to_string(&path).expect("written");
+        assert!(saved.contains("gap = 10"));
+        assert!(!dir.join(".veyron.toml.settings-tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

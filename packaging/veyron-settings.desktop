@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Veyron Settings
+Name[pt_BR]=Configurações do Veyron
+Comment=Appearance, windows, behaviour and input of VEYRON WM
+Comment[pt_BR]=Aparência, janelas, comportamento e entrada do VEYRON WM
+Exec=veyron-settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Keywords=veyron;theme;layout;keyboard;mouse;

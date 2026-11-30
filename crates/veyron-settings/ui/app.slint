@@ -1,0 +1,289 @@
+// VEYRON WM settings: a sidebar of pages and a column of setting cards, in
+// the colours of Veyron's Material You theme (Caelestia-like).
+
+import { Switch, ComboBox, Slider, LineEdit, ScrollView, Button } from "std-widgets.slint";
+
+export struct PageInfo {
+    title: string,
+    icon: string,
+}
+
+// One setting row. `kind`: 0 toggle, 1 choice, 2 whole number, 3 decimal,
+// 4 text.
+export struct Row {
+    label: string,
+    help: string,
+    kind: int,
+    on: bool,
+    text: string,
+    number: float,
+    min: float,
+    max: float,
+    step: float,
+    options: [string],
+    choice: int,
+    is-set: bool,
+}
+
+export struct Theme {
+    background: color,
+    surface: color,
+    surface-high: color,
+    primary: color,
+    on-primary: color,
+    on-surface: color,
+    on-surface-variant: color,
+    outline: color,
+}
+
+component SidebarItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <bool> active;
+    in property <Theme> theme;
+    callback clicked();
+
+    height: 48px;
+    border-radius: 24px;
+    background: root.active ? root.theme.primary : touch.has-hover ? root.theme.surface-high : transparent;
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        spacing: 14px;
+        Text {
+            text: root.icon;
+            font-size: 18px;
+            vertical-alignment: center;
+            color: root.active ? root.theme.on-primary : root.theme.on-surface-variant;
+        }
+        Text {
+            text: root.title;
+            font-size: 14px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            color: root.active ? root.theme.on-primary : root.theme.on-surface;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SettingCard inherits Rectangle {
+    in property <Row> item;
+    in property <Theme> theme;
+    in property <string> reset-label;
+    callback toggled(bool);
+    callback chosen(int);
+    callback number(float);
+    callback edited(string);
+    callback reset();
+
+    border-radius: 20px;
+    background: root.theme.surface;
+    min-height: 76px;
+
+    HorizontalLayout {
+        padding: 16px;
+        padding-left: 22px;
+        spacing: 16px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.item.label;
+                font-size: 15px;
+                font-weight: 600;
+                color: root.theme.on-surface;
+            }
+            Text {
+                text: root.item.help;
+                font-size: 12px;
+                wrap: word-wrap;
+                color: root.theme.on-surface-variant;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            width: 300px;
+
+            if root.item.kind == 0: Switch {
+                checked: root.item.on;
+                toggled => { root.toggled(self.checked); }
+            }
+            if root.item.kind == 1: ComboBox {
+                width: 240px;
+                model: root.item.options;
+                current-index: root.item.choice;
+                selected => { root.chosen(self.current-index); }
+            }
+            if root.item.kind == 2 || root.item.kind == 3: HorizontalLayout {
+                spacing: 10px;
+                Slider {
+                    width: 180px;
+                    minimum: root.item.min;
+                    maximum: root.item.max;
+                    value: root.item.number;
+                    released(value) => {
+                        root.number(Math.round(value / root.item.step) * root.item.step);
+                    }
+                }
+                Text {
+                    width: 54px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    color: root.theme.on-surface;
+                    text: root.item.kind == 2
+                        ? Math.round(root.item.number)
+                        : Math.round(root.item.number * 100) / 100;
+                }
+            }
+            if root.item.kind == 4: LineEdit {
+                width: 240px;
+                text: root.item.text;
+                accepted(text) => { root.edited(text); }
+            }
+            if root.item.is-set: Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: reset-touch.has-hover ? root.theme.surface-high : transparent;
+                Text {
+                    text: "↺";
+                    font-size: 18px;
+                    color: root.theme.on-surface-variant;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                reset-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.reset(); }
+                }
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    title: "Veyron Settings";
+    preferred-width: 980px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 420px;
+
+    in property <Theme> theme: {
+        background: #141218,
+        surface: #211f24,
+        surface-high: #2b292f,
+        primary: #cfbdfe,
+        on-primary: #36275d,
+        on-surface: #e6e0e9,
+        on-surface-variant: #cac4cf,
+        outline: #948f99,
+    };
+    in property <[PageInfo]> pages;
+    in-out property <int> current-page: 0;
+    in property <[Row]> rows;
+    in property <string> heading;
+    in property <string> status;
+    in property <bool> status-error;
+    in property <string> reset-label;
+    in property <string> config-path;
+
+    callback page-selected(int);
+    callback toggled(int, bool);
+    callback chosen(int, int);
+    callback number(int, float);
+    callback edited(int, string);
+    callback reset(int);
+
+    background: root.theme.background;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+
+        // Sidebar
+        Rectangle {
+            width: 240px;
+            border-radius: 28px;
+            background: root.theme.surface;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 6px;
+                Text {
+                    text: "VEYRON";
+                    font-size: 22px;
+                    font-weight: 800;
+                    color: root.theme.primary;
+                    horizontal-alignment: center;
+                }
+                Rectangle { height: 14px; }
+                for page[index] in root.pages: SidebarItem {
+                    icon: page.icon;
+                    title: page.title;
+                    active: index == root.current-page;
+                    theme: root.theme;
+                    clicked => {
+                        root.current-page = index;
+                        root.page-selected(index);
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: root.config-path;
+                    font-size: 10px;
+                    wrap: word-wrap;
+                    color: root.theme.on-surface-variant;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Content
+        VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: root.heading;
+                font-size: 28px;
+                font-weight: 700;
+                color: root.theme.on-surface;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 10px;
+                    padding-right: 12px;
+                    for row[index] in root.rows: SettingCard {
+                        item: row;
+                        theme: root.theme;
+                        reset-label: root.reset-label;
+                        toggled(on) => { root.toggled(index, on); }
+                        chosen(choice) => { root.chosen(index, choice); }
+                        number(value) => { root.number(index, value); }
+                        edited(text) => { root.edited(index, text); }
+                        reset => { root.reset(index); }
+                    }
+                }
+            }
+            Rectangle {
+                height: 40px;
+                border-radius: 20px;
+                background: root.status-error ? #93000a : root.theme.surface;
+                visible: root.status != "";
+                Text {
+                    text: root.status;
+                    color: root.status-error ? #ffdad6 : root.theme.on-surface-variant;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
