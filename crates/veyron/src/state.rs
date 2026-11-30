@@ -461,7 +461,7 @@ pub struct Veyron {
     mapped: HashMap<WindowId, (i32, i32)>,
     /// Last size, fullscreen and maximized state sent to each client, so
     /// configures are not flooded.
-    configured: HashMap<WindowId, (i32, i32, bool, bool)>,
+    configured: HashMap<WindowId, (i32, i32, bool, bool, bool)>,
     /// In-flight window rectangles; the scene graph draws `current()`.
     animations: HashMap<WindowId, RectAnimator>,
     /// Windows playing their open animation (rise and fade in).
@@ -2184,7 +2184,7 @@ impl Veyron {
                     self.mapped.get(&placement.window),
                     self.configured.get(&placement.window),
                 ) {
-                    (Some((x, y)), Some((w, h, _, _))) => Rect::new(*x, *y, *w, *h),
+                    (Some((x, y)), Some((w, h, _, _, _))) => Rect::new(*x, *y, *w, *h),
                     // A window never configured before is new: it rises into
                     // place while it fades in.
                     (None, None) if motion.active() && placement.animate && slide == (0, 0) => {
@@ -2221,7 +2221,8 @@ impl Veyron {
             // only a configure makes the client follow. Unchanged sizes are
             // skipped below, so a floating client is not resized needlessly.
             let maximized = self.wm.is_maximized(placement.window);
-            let target_size = (target.w, target.h, placement.fullscreen, maximized);
+            let tiled = !placement.floating && !placement.fullscreen;
+            let target_size = (target.w, target.h, placement.fullscreen, maximized, tiled);
             if self.configured.get(&placement.window) == Some(&target_size) {
                 continue;
             }
@@ -2242,6 +2243,22 @@ impl Veyron {
                         state.states.set(xdg_toplevel::State::Maximized);
                     } else {
                         state.states.unset(xdg_toplevel::State::Maximized);
+                    }
+                    // Tiled windows say so on every edge, like sway and
+                    // Hyprland: toolkits such as winit (Slint, Alacritty,
+                    // WezTerm) otherwise treat the size as a suggestion and
+                    // keep their own, spilling out of the tile.
+                    for edge in [
+                        xdg_toplevel::State::TiledLeft,
+                        xdg_toplevel::State::TiledRight,
+                        xdg_toplevel::State::TiledTop,
+                        xdg_toplevel::State::TiledBottom,
+                    ] {
+                        if tiled {
+                            state.states.set(edge);
+                        } else {
+                            state.states.unset(edge);
+                        }
                     }
                 });
                 toplevel.send_configure();
