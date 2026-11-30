@@ -94,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/inst
 | `--yes` | do not ask (for scripts) |
 | `--dry-run` | show the plan and change nothing |
 | `--from-source` | build instead of downloading |
-| `--release v0.2.0` | install that release |
+| `--release v0.3.0` | install that release |
 | `--ref <branch>` | build a branch, tag or commit |
 | `--prefix <dir>` | install to `<dir>/bin` |
 | `--no-deps` | leave system packages alone |
@@ -338,7 +338,7 @@ Cargo features of the `veyron` crate, all on by default: `nested`, `headless`,
 
 `.github/workflows/installer.yml` builds the downloads on every pull request
 and installs them on clean distributions. Pushing a tag that matches the
-version in `Cargo.toml` (for example `v0.2.0`) publishes them as a GitHub
+version in `Cargo.toml` (for example `v0.3.0`) publishes them as a GitHub
 release once those jobs pass; until then the installer builds from source.
 
 ### Nix
