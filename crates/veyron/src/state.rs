@@ -5,6 +5,14 @@
 //! turns the resulting [`veyron_core::Snapshot`] into configures, focus and
 //! rendering.
 
+// The lite edition has a single backend (DRM), which makes every
+// `if let Backend::Drm(..)` irrefutable; the code stays shared with the
+// multi-backend build.
+#![cfg_attr(
+    not(any(feature = "nested", feature = "headless")),
+    allow(irrefutable_let_patterns)
+)]
+
 use calloop::LoopHandle;
 use std::{
     collections::HashMap,
@@ -13,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "nested")]
+use smithay::backend::winit::{WinitEvent, WinitGraphicsBackend};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -35,7 +45,6 @@ use smithay::{
             ImportDma,
         },
         session::Event as SessionEvent,
-        winit::{WinitEvent, WinitGraphicsBackend},
     },
     desktop::{
         find_popup_root_surface, layer_map_for_output, LayerSurface as DesktopLayerSurface,
@@ -92,29 +101,33 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
+#[cfg(feature = "overview")]
 use veyron_core::{
     hotcorner::{CORNER_SIZE, REARM_DISTANCE},
-    workspace_slide, Action, Config, Corner, Design, Effects, InputConfig, Modifiers, NewWindow,
-    Palette, Point as VPoint, Rect, RectAnimator, ResizeEdges, Session, Size as VSize, Snapshot,
-    WindowId, Wm, WorkspacePosition,
+    Corner,
 };
-use veyron_ipc::{
-    Change, EventReport, OverviewReport, OverviewTileReport, OverviewWindowReport, Response,
-    StateReport, ThemeReport, WindowReport, MAX_LINE_BYTES,
+use veyron_core::{
+    workspace_slide, Action, Config, Design, Effects, InputConfig, Modifiers, NewWindow, Palette,
+    Point as VPoint, Rect, RectAnimator, ResizeEdges, Size as VSize, Snapshot, WindowId, Wm,
+    WorkspacePosition,
 };
 
 use crate::{
     cursor::{CursorElements, Cursors},
     decoration::{Decoration, DecorationParams, RoundedSurface, Shaders},
     drm::{DrmBackend, OutputSpec},
-    ipc::Job,
 };
+
+#[cfg(feature = "ipc")]
+mod control;
 
 /// Where frames go and input comes from.
 pub enum Backend {
     /// No display: the protocol and window model run, nothing is drawn.
+    #[cfg(feature = "headless")]
     Headless,
     /// A window inside an existing Wayland or X11 session.
+    #[cfg(feature = "nested")]
     Winit(Box<WinitGraphicsBackend<GlesRenderer>>),
     /// A standalone session on the GPU (DRM/KMS + libinput).
     Drm(Box<DrmBackend>),
@@ -123,7 +136,9 @@ pub enum Backend {
 impl std::fmt::Debug for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "headless")]
             Backend::Headless => f.write_str("Headless"),
+            #[cfg(feature = "nested")]
             Backend::Winit(_) => f.write_str("Winit"),
             Backend::Drm(drm) => drm.fmt(f),
         }
@@ -132,13 +147,22 @@ impl std::fmt::Debug for Backend {
 
 impl Backend {
     fn is_headless(&self) -> bool {
-        matches!(self, Backend::Headless)
+        #[cfg(feature = "headless")]
+        {
+            matches!(self, Backend::Headless)
+        }
+        #[cfg(not(feature = "headless"))]
+        {
+            false
+        }
     }
 
     /// The renderer client buffers are imported into, if there is one.
     fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         match self {
+            #[cfg(feature = "headless")]
             Backend::Headless => None,
+            #[cfg(feature = "nested")]
             Backend::Winit(backend) => Some(backend.renderer()),
             Backend::Drm(drm) => Some(drm.renderer()),
         }
@@ -149,7 +173,9 @@ impl Backend {
     /// to software rendering into shared memory.
     fn render_node(&mut self) -> Option<smithay::backend::drm::DrmNode> {
         match self {
+            #[cfg(feature = "headless")]
             Backend::Headless => None,
+            #[cfg(feature = "nested")]
             Backend::Winit(backend) => {
                 let display = backend.renderer().egl_context().display().clone();
                 smithay::backend::egl::EGLDevice::device_for_display(&display)
@@ -165,8 +191,9 @@ impl Backend {
     /// previous page flip; the nested window swaps synchronously.
     fn can_render(&self) -> bool {
         match self {
-            Backend::Headless | Backend::Winit(_) => true,
             Backend::Drm(drm) => drm.can_render(),
+            #[cfg(any(feature = "headless", feature = "nested"))]
+            _ => true,
         }
     }
 
@@ -179,9 +206,12 @@ impl Backend {
     /// window is drawn vertically flipped (`Transform::Flipped180`); DRM
     /// buffers are not.
     fn frag_map(&self, output_height: i32) -> [f32; 2] {
+        #[cfg(not(any(feature = "headless", feature = "nested")))]
+        let _ = output_height;
         match self {
             Backend::Drm(_) => [0.0, 1.0],
-            Backend::Headless | Backend::Winit(_) => [output_height as f32, -1.0],
+            #[cfg(any(feature = "headless", feature = "nested"))]
+            _ => [output_height as f32, -1.0],
         }
     }
 
@@ -189,7 +219,8 @@ impl Backend {
     fn render_transform(&self) -> Transform {
         match self {
             Backend::Drm(_) => Transform::Normal,
-            Backend::Headless | Backend::Winit(_) => Transform::Flipped180,
+            #[cfg(any(feature = "headless", feature = "nested"))]
+            _ => Transform::Flipped180,
         }
     }
 }
@@ -208,8 +239,10 @@ const WHEEL_STEP_PIXELS: f64 = 60.0;
 const OPEN_RISE: i32 = 24;
 
 /// Size of one workspace tile in the `veyronctl overview` grid.
+#[cfg(feature = "ipc")]
 const OVERVIEW_TILE: VSize = VSize::new(320, 200);
 /// Space between overview tiles.
+#[cfg(feature = "ipc")]
 const OVERVIEW_GAP: i32 = 16;
 
 /// `ext-session-lock`: while locked, only the lock client's surface is shown
@@ -345,6 +378,7 @@ pub struct Veyron {
     config_path: PathBuf,
     /// Modification times of the configuration file and its includes when
     /// they were last read, so edits to any of them are picked up.
+    #[cfg(feature = "config-watch")]
     config_stamp: Vec<Option<std::time::SystemTime>>,
 
     compositor_state: CompositorState,
@@ -420,6 +454,7 @@ pub struct Veyron {
     /// Floating window being moved or resized with the pointer.
     grab: Option<PointerGrab>,
     /// Corner the pointer fired last; it fires again only after leaving.
+    #[cfg(feature = "overview")]
     hot_corner: Option<Corner>,
     /// Last pointer motion, for `cursor_hide_after`.
     last_motion: Instant,
@@ -435,9 +470,12 @@ pub struct Veyron {
     /// Window decorations (borders, shadows, rounded corners) kept across frames.
     chrome: Chrome,
     /// `veyronctl subscribe` connections and the state they were last sent.
-    subscribers: Vec<std::sync::mpsc::Sender<Response>>,
-    published: Option<StateReport>,
+    #[cfg(feature = "ipc")]
+    subscribers: Vec<std::sync::mpsc::Sender<veyron_ipc::Response>>,
+    #[cfg(feature = "ipc")]
+    published: Option<veyron_ipc::StateReport>,
     /// The scheme changed since subscribers last heard about it.
+    #[cfg(feature = "ipc")]
     theme_unpublished: bool,
     needs_redraw: bool,
     /// Set when the compositor should exit.
@@ -446,6 +484,7 @@ pub struct Veyron {
 
 impl Veyron {
     /// Build the compositor around an already initialized nested backend.
+    #[cfg(feature = "nested")]
     pub fn new(
         config_path: PathBuf,
         config: Config,
@@ -504,6 +543,7 @@ impl Veyron {
     ///
     /// This path needs no display server, GPU or DRM device, which is what makes
     /// the protocol layer testable in CI and on machines without graphics.
+    #[cfg(feature = "headless")]
     pub fn new_headless(
         config_path: PathBuf,
         config: Config,
@@ -632,6 +672,7 @@ impl Veyron {
         let palette = wm.config().theme.palette();
         let mut state = Self {
             start: Instant::now(),
+            #[cfg(feature = "config-watch")]
             config_stamp: config_stamp(&config_path, &wm.config().sources),
             config_path,
             compositor_state,
@@ -673,6 +714,7 @@ impl Veyron {
             last_workspace_position: WorkspacePosition::default(),
             pointer_location: (0.0, 0.0).into(),
             grab: None,
+            #[cfg(feature = "overview")]
             hot_corner: None,
             last_motion: Instant::now(),
             cursor_hidden: false,
@@ -680,8 +722,11 @@ impl Veyron {
             layer_focus: None,
             palette,
             chrome: Chrome::default(),
+            #[cfg(feature = "ipc")]
             subscribers: Vec::new(),
+            #[cfg(feature = "ipc")]
             published: None,
+            #[cfg(feature = "ipc")]
             theme_unpublished: false,
             needs_redraw: true,
             exit: false,
@@ -750,6 +795,7 @@ impl Veyron {
         if self.cursor_hide_in() == Some(Duration::ZERO) {
             self.set_cursor_hidden(true);
         }
+        #[cfg(feature = "ipc")]
         self.publish_events();
         Ok(())
     }
@@ -770,6 +816,7 @@ impl Veyron {
     }
 
     /// Handle an event from the nested winit backend.
+    #[cfg(feature = "nested")]
     pub fn on_winit_event(&mut self, event: WinitEvent) {
         match event {
             WinitEvent::Resized { size, .. } => {
@@ -1001,6 +1048,7 @@ impl Veyron {
             self.set_cursor_hidden(false);
         }
         if !self.lock.is_locked() {
+            #[cfg(feature = "overview")]
             self.check_hot_corner(location);
             if self.wm.config().behavior.focus_follows_mouse {
                 self.focus_under_pointer();
@@ -1268,6 +1316,7 @@ impl Veyron {
 
     /// Run a hot-corner action when the pointer reaches a corner. The corner
     /// fires once and re-arms only after the pointer has moved away from it.
+    #[cfg(feature = "overview")]
     fn check_hot_corner(&mut self, location: Point<f64, Logical>) {
         if self.wm.config().hot_corners.is_empty() {
             return;
@@ -1297,8 +1346,10 @@ impl Veyron {
     fn set_cursor_hidden(&mut self, hidden: bool) {
         self.cursor_hidden = hidden;
         match &self.backend {
+            #[cfg(feature = "nested")]
             Backend::Winit(backend) => backend.window().set_cursor_visible(!hidden),
             Backend::Drm(_) => self.needs_redraw = true,
+            #[cfg(feature = "headless")]
             Backend::Headless => {}
         }
     }
@@ -1436,189 +1487,6 @@ impl Veyron {
         }
     }
 
-    /// Handle one control-protocol request on the compositor thread.
-    pub fn handle_ipc(&mut self, job: Job) {
-        let response = match job.request {
-            veyron_ipc::Request::Ping => Response::Pong,
-            veyron_ipc::Request::Theme => self.theme_report(),
-            veyron_ipc::Request::State => Response::State(self.state_report()),
-            veyron_ipc::Request::Overview => Response::Overview(self.overview_report()),
-            veyron_ipc::Request::CaptureSession => match self.wm.capture_session().to_toml() {
-                Ok(toml) => {
-                    let response = Response::Session { toml };
-                    match serde_json::to_vec(&response) {
-                        Ok(encoded) if encoded.len() < MAX_LINE_BYTES => response,
-                        Ok(_) => Response::Error {
-                            message: format!(
-                                "captured session exceeds the {MAX_LINE_BYTES} byte IPC message limit"
-                            ),
-                        },
-                        Err(error) => Response::Error {
-                            message: format!("could not encode captured session: {error}"),
-                        },
-                    }
-                }
-                Err(message) => Response::Error { message },
-            },
-            veyron_ipc::Request::RestoreSession { toml } => match Session::from_toml(&toml) {
-                Ok(session) => {
-                    self.wm.restore_session(&session);
-                    self.sync_layout();
-                    self.sync_focus();
-                    self.needs_redraw = true;
-                    Response::Ok
-                }
-                Err(message) => Response::Error { message },
-            },
-            veyron_ipc::Request::Launch { query } => match crate::apps::launch(&query) {
-                Ok(entry) => Response::Launched {
-                    command: entry.command(),
-                    name: entry.name,
-                },
-                Err(message) => Response::Error { message },
-            },
-            veyron_ipc::Request::Reload => {
-                self.apply_action(Action::ReloadConfig);
-                Response::Ok
-            }
-            veyron_ipc::Request::Quit => {
-                self.apply_action(Action::Quit);
-                Response::Ok
-            }
-            veyron_ipc::Request::Subscribe => {
-                // The reply channel becomes the subscription.
-                self.subscribe(job.reply);
-                return;
-            }
-            veyron_ipc::Request::Action { action } => match Action::parse(&action) {
-                Ok(action) => {
-                    self.apply_action(action);
-                    Response::Ok
-                }
-                Err(error) => Response::Error {
-                    message: error.to_string(),
-                },
-            },
-        };
-        let _ = job.reply.send(response);
-    }
-
-    /// Register a subscriber and send it the current state.
-    fn subscribe(&mut self, events: std::sync::mpsc::Sender<Response>) {
-        let state = self.state_report();
-        let first = EventReport {
-            changes: Change::ALL.to_vec(),
-            state: state.clone(),
-        };
-        if events.send(Response::Event(first)).is_ok() {
-            self.subscribers.push(events);
-            self.published.get_or_insert(state);
-        }
-    }
-
-    /// Tell subscribers what changed since the last event. Called once per
-    /// loop iteration; geometry-only changes (animations) send nothing.
-    fn publish_events(&mut self) {
-        if self.subscribers.is_empty() {
-            self.published = None;
-            self.theme_unpublished = false;
-            return;
-        }
-        let state = self.state_report();
-        let mut changes = self
-            .published
-            .as_ref()
-            .map(|old| Change::between(old, &state))
-            .unwrap_or_else(|| Change::ALL.to_vec());
-        if std::mem::take(&mut self.theme_unpublished) && !changes.contains(&Change::Theme) {
-            changes.push(Change::Theme);
-        }
-        self.published = Some(state.clone());
-        if changes.is_empty() {
-            return;
-        }
-        let event = Response::Event(EventReport { changes, state });
-        // A closed connection drops its receiver, which ends the subscription.
-        self.subscribers
-            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
-    }
-
-    fn state_report(&self) -> StateReport {
-        let snapshot = self.wm.snapshot();
-        StateReport {
-            workspace: snapshot.workspace.clone(),
-            workspace_index: snapshot.workspace_index,
-            workspace_count: snapshot.workspace_count,
-            workspace_position: [snapshot.workspace_position.x, snapshot.workspace_position.y],
-            layout: snapshot.layout.to_string(),
-            gap: snapshot.gap,
-            windows: snapshot
-                .placements
-                .iter()
-                .map(|placement| {
-                    let window = self.wm.window(placement.window);
-                    WindowReport {
-                        id: placement.window.0,
-                        rect: [
-                            placement.rect.x,
-                            placement.rect.y,
-                            placement.rect.w,
-                            placement.rect.h,
-                        ],
-                        floating: placement.floating,
-                        fullscreen: placement.fullscreen,
-                        app_id: window
-                            .map(|window| window.app_id().to_string())
-                            .unwrap_or_default(),
-                        title: window
-                            .map(|window| window.title().to_string())
-                            .unwrap_or_default(),
-                        opacity: placement.opacity,
-                        pinned: self.wm.is_pinned(placement.window),
-                        maximized: self.wm.is_maximized(placement.window),
-                        marks: self
-                            .wm
-                            .marks_of(placement.window)
-                            .into_iter()
-                            .map(str::to_string)
-                            .collect(),
-                    }
-                })
-                .collect(),
-            focused: snapshot.focused.map(|id| id.0),
-            scroll: snapshot.scroll,
-        }
-    }
-
-    fn overview_report(&self) -> OverviewReport {
-        let overview = self.wm.overview(OVERVIEW_TILE, OVERVIEW_GAP);
-        let rect = |rect: Rect| [rect.x, rect.y, rect.w, rect.h];
-        OverviewReport {
-            bounds: rect(overview.bounds),
-            viewport: rect(overview.viewport),
-            tiles: overview
-                .tiles
-                .iter()
-                .map(|tile| OverviewTileReport {
-                    workspace: tile.workspace.clone(),
-                    index: tile.index,
-                    position: [tile.position.x, tile.position.y],
-                    active: tile.active,
-                    rect: rect(tile.rect),
-                    windows: tile
-                        .windows
-                        .iter()
-                        .map(|window| OverviewWindowReport {
-                            id: window.window,
-                            rect: rect(window.rect),
-                            floating: window.floating,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        }
-    }
-
     /// Report the identity a client announced for its toplevel to the core, so
     /// window rules, `veyronctl state` and Veyron Recall see the real app id
     /// and title. Rules are applied by the core on the first announcement.
@@ -1655,8 +1523,13 @@ impl Veyron {
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
         self.needs_redraw = true;
-        self.theme_unpublished = true;
-        if !theme.export || self.backend.is_headless() {
+        #[cfg(feature = "ipc")]
+        {
+            self.theme_unpublished = true;
+        }
+        // Exporting the scheme for bars and GTK belongs to Material You; the
+        // lite build writes nothing to the user's state directory.
+        if !cfg!(feature = "material-you") || !theme.export || self.backend.is_headless() {
             return;
         }
         let Some(dir) = veyron_core::theme::export_dir() else {
@@ -1674,26 +1547,9 @@ impl Veyron {
         }
     }
 
-    fn theme_report(&self) -> Response {
-        let theme = &self.wm.config().theme;
-        Response::Theme(ThemeReport {
-            mode: theme.mode.as_str().to_string(),
-            seed: theme.seed.clone(),
-            variant: theme.variant.clone(),
-            colors: self
-                .palette
-                .roles
-                .iter()
-                .map(|(role, hex)| ((*role).to_string(), hex.clone()))
-                .collect(),
-            export_dir: veyron_core::theme::export_dir()
-                .filter(|_| theme.export)
-                .map(|dir| dir.display().to_string()),
-        })
-    }
-
     /// Reload when the configuration file changed since it was last read.
     /// Called periodically by the event loop.
+    #[cfg(feature = "config-watch")]
     pub fn reload_config_if_changed(&mut self) {
         let stamp = config_stamp(&self.config_path, &self.wm.config().sources);
         if stamp != self.config_stamp {
@@ -1743,24 +1599,25 @@ impl Veyron {
     }
 
     /// Scale factor of the nested window; other outputs are unscaled.
+    #[cfg(feature = "nested")]
     fn scale_factor(&self) -> f64 {
         match &self.backend {
             Backend::Winit(backend) => backend.scale_factor(),
-            Backend::Headless | Backend::Drm(_) => 1.0,
+            _ => 1.0,
         }
     }
 
     /// Show the active spatial coordinate in the nested window title and host
     /// desktop decorations.
     fn update_workspace_indicator(&self) {
-        let Backend::Winit(backend) = &self.backend else {
-            return;
-        };
-        let position = self.wm.snapshot().workspace_position;
-        backend.window().set_title(&format!(
-            "VEYRON WM — Workspace ({}, {})",
-            position.x, position.y
-        ));
+        #[cfg(feature = "nested")]
+        if let Backend::Winit(backend) = &self.backend {
+            let position = self.wm.snapshot().workspace_position;
+            backend.window().set_title(&format!(
+                "VEYRON WM — Workspace ({}, {})",
+                position.x, position.y
+            ));
+        }
     }
 
     /// Switch the output to `mode` and relayout everything for its size.
@@ -1923,7 +1780,7 @@ impl Veyron {
                     (Some((x, y)), Some((w, h, _, _))) => Rect::new(*x, *y, *w, *h),
                     // A window never configured before is new: it rises into
                     // place while it fades in.
-                    (None, None) if placement.animate && slide == (0, 0) => {
+                    (None, None) if motion.active() && placement.animate && slide == (0, 0) => {
                         self.opening.insert(placement.window);
                         Rect::new(target.x, target.y + OPEN_RISE, target.w, target.h)
                     }
@@ -2142,7 +1999,9 @@ impl Veyron {
         );
 
         match &mut self.backend {
+            #[cfg(feature = "headless")]
             Backend::Headless => {}
+            #[cfg(feature = "nested")]
             Backend::Winit(backend) => {
                 // After the first bind, the EGL surface remains current
                 // between swaps. A missing or unavailable age forces a
@@ -2223,7 +2082,9 @@ impl Veyron {
     /// see.
     fn force_full_redraw(&mut self) {
         match &mut self.backend {
+            #[cfg(feature = "headless")]
             Backend::Headless => {}
+            #[cfg(feature = "nested")]
             Backend::Winit(_) => {
                 if let Some(mode) = self.output.current_mode() {
                     self.damage_tracker =
@@ -2402,7 +2263,9 @@ fn scene_elements(
     }
 
     let design = style.design;
-    let shaders = if design.needs_shader() {
+    // The lite build never compiles the GLSL decorations and draws square
+    // solid borders, the same fallback used when a driver rejects them.
+    let shaders = if cfg!(feature = "fancy-decorations") && design.needs_shader() {
         chrome.shaders(renderer)
     } else {
         None
@@ -2608,6 +2471,7 @@ fn binding_for(
 
 /// Modification times of every file the configuration comes from. Before a
 /// file exists (defaults in use) only the main path is watched.
+#[cfg(feature = "config-watch")]
 fn config_stamp(path: &std::path::Path, sources: &[PathBuf]) -> Vec<Option<std::time::SystemTime>> {
     if sources.is_empty() {
         return vec![config_modified(path)];
@@ -2619,6 +2483,7 @@ fn config_stamp(path: &std::path::Path, sources: &[PathBuf]) -> Vec<Option<std::
 }
 
 /// Modification time of the configuration file, `None` when it is absent.
+#[cfg(feature = "config-watch")]
 fn config_modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())

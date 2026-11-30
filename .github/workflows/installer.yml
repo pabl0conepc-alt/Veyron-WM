@@ -69,6 +69,23 @@ jobs:
             -czf "dist/veyron-wm-linux-${{ matrix.arch }}.tar.gz" \
             veyron veyronctl LICENSE
 
+      # Lite edition: standalone DRM session only, no veyronctl.
+      - name: Test lite edition
+        run: cargo test --locked -p veyron-core -p veyron --no-default-features
+
+      - name: Build and pack lite edition
+        run: |
+          cargo build --profile release-lite --locked -p veyron --no-default-features --bin veyron
+          strip target/release-lite/veyron
+          target/release-lite/veyron --version | grep -q '(lite)'
+          target/release-lite/veyron --help
+          target/release-lite/veyron --check-config --config /nonexistent/veyron.toml
+          cp LICENSE target/release-lite/LICENSE
+          tar -C target/release-lite --owner=0 --group=0 \
+            -czf "dist/veyron-wm-lite-linux-${{ matrix.arch }}.tar.gz" \
+            veyron LICENSE
+          ls -l target/release/veyron target/release-lite/veyron
+
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.arch }}
@@ -93,6 +110,8 @@ jobs:
           - { image: "debian:trixie", arch: aarch64, runner: ubuntu-24.04-arm, mode: binary }
           - { image: "fedora:latest", arch: aarch64, runner: ubuntu-24.04-arm, mode: binary }
           - { image: "debian:bookworm", arch: x86_64, runner: ubuntu-24.04, mode: source }
+          - { image: "ubuntu:22.04", arch: x86_64, runner: ubuntu-24.04, mode: lite }
+          - { image: "archlinux:latest", arch: x86_64, runner: ubuntu-24.04, mode: lite }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

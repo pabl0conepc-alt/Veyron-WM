@@ -4,6 +4,7 @@
 #   test-installer.sh binary          install the archive in /dist, then smoke test
 #   test-installer.sh user            the same as an unprivileged sudo user
 #   test-installer.sh source REF      pipe the script and build REF from GitHub
+#   test-installer.sh lite            install the lite archive in /dist
 #
 # /repo is the checkout, /display holds the host's Wayland socket and X11 is
 # reachable through DISPLAY, so the nested compositor really opens on both.
@@ -47,6 +48,23 @@ if installer --from-dir /dist </dev/null; then
     exit 1
 fi
 test ! -e "$home/.local/bin/veyron"
+
+if [ "$mode" = lite ]; then
+    echo "== install the lite edition over the full one"
+    installer --yes --from-dir /dist
+    test -x "$home/.local/bin/veyronctl"
+    installer --yes --lite --from-dir /dist
+    veyron="$home/.local/bin/veyron"
+    "$veyron" --version | grep -q '(lite)'
+    "$veyron" --check-config --config "$home/.config/veyron/veyron.toml"
+    # No control socket in the lite edition, so no stale veyronctl either.
+    test ! -e "$home/.local/bin/veyronctl"
+    # A standalone DRM session cannot start in a container: stop here.
+    echo "== uninstall"
+    installer --yes --uninstall
+    test ! -e "$veyron"
+    exit 0
+fi
 
 echo "== install"
 if [ "$mode" = source ]; then

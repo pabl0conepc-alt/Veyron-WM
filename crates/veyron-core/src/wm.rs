@@ -20,7 +20,6 @@ use crate::{
     groups::{GroupId, GroupSet},
     layout::{default_floating_size, viewport_for, LayoutConfig, Placement, ScrollLayout},
     rules::WindowPolicy,
-    session::Session,
     snap::{PipCorner, SnapZone},
     tiling::{arrange, smart_gap, LayoutKind},
     window::{NewWindow, Window, WindowId},
@@ -1096,7 +1095,10 @@ impl Wm {
     /// its windows already live. `None` when smart placement is disabled, the
     /// app is unknown, or the remembered places no longer exist.
     fn smart_target(&self, app_id: &str) -> Option<(usize, usize)> {
-        if app_id.is_empty() || !self.config.behavior.smart_workspace {
+        // Smart placement belongs to the `session` feature; the lite build
+        // never learns nor applies affinities.
+        if !cfg!(feature = "session") || app_id.is_empty() || !self.config.behavior.smart_workspace
+        {
             return None;
         }
         let affinity = self.affinities.get(app_id)?;
@@ -1111,6 +1113,9 @@ impl Wm {
     /// Remember where a window lives so the next window of the same app opens
     /// there. Learning is unconditional; only `smart_target` reads the flag.
     fn note_affinity(&mut self, id: WindowId) {
+        if !cfg!(feature = "session") {
+            return;
+        }
         let Some((output_index, workspace_index, _)) = self.locate(id) else {
             return;
         };
@@ -1684,13 +1689,15 @@ impl Wm {
     }
 
     /// Capture the session for Veyron Recall.
-    pub fn capture_session(&self) -> Session {
-        Session::capture(self)
+    #[cfg(feature = "session")]
+    pub fn capture_session(&self) -> crate::session::Session {
+        crate::session::Session::capture(self)
     }
 
     /// Restore a captured session: recreate every window in its workspace and
     /// reinstate floating geometry. Returns how many windows were restored.
-    pub fn restore_session(&mut self, session: &Session) -> usize {
+    #[cfg(feature = "session")]
+    pub fn restore_session(&mut self, session: &crate::session::Session) -> usize {
         for name in &session.workspaces {
             let output_index = self.active_output;
             self.find_or_create_named_workspace(output_index, name);

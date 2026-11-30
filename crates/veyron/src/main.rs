@@ -1,75 +1,142 @@
 //! VEYRON WM — Wayland compositor entry point.
 
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+#[cfg(feature = "ipc")]
+use std::path::Path;
+use std::{error::Error, path::PathBuf, sync::Arc, time::Duration};
 
+#[cfg(feature = "ipc")]
+use calloop::channel::{channel, Event, Sender};
+use calloop::{generic::Generic, EventLoop, Interest, Mode, PostAction};
+#[cfg(feature = "config-watch")]
 use calloop::{
-    channel::{channel, Event, Sender},
-    generic::Generic,
     timer::{TimeoutAction, Timer},
-    EventLoop, Interest, LoopHandle, Mode, PostAction,
+    LoopHandle,
 };
+#[cfg(feature = "nested")]
 use smithay::{
     backend::{renderer::gles::GlesRenderer, winit},
-    reexports::wayland_server::Display,
     reexports::winit::{dpi::LogicalSize, window::Window as WinitWindow},
-    wayland::socket::ListeningSocketSource,
 };
-use veyron_core::{Config, Size as VSize};
+use smithay::{reexports::wayland_server::Display, wayland::socket::ListeningSocketSource};
+use veyron_core::Config;
+#[cfg(any(feature = "nested", feature = "headless"))]
+use veyron_core::Size as VSize;
 
 use state::{ClientState, Veyron};
 
+#[cfg(feature = "ipc")]
 mod apps;
 mod cursor;
 mod decoration;
 mod drm;
+#[cfg(feature = "ipc")]
 mod ipc;
 mod state;
 
-const HELP: &str = "\
-VEYRON WM — scrollable tiling Wayland compositor
+/// Whether this binary is the lite edition (`--no-default-features`): a
+/// standalone DRM session with no nested or headless backend and no control
+/// socket.
+const LITE: bool = !cfg!(any(
+    feature = "nested",
+    feature = "headless",
+    feature = "ipc"
+));
 
-Usage: veyron [OPTIONS]
-
-Options:
-  -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)
-  -s, --socket <PATH>   Control socket (default: $XDG_RUNTIME_DIR/veyron.sock)
-      --print-config    Print the default configuration and exit
-      --check-config    Validate the configuration file and exit
-      --drm             Run as a standalone session on the GPU (from a TTY or a
-                        display manager)
-      --nested          Run in a window inside a Wayland or X11 session
-      --headless        Run without a display, GPU or DRM device (for tests/CI)
-      --wayland-display <NAME>
-                        Wayland socket name (default: wayland-veyron headless,
-                        the first free wayland-N nested)
-      --output-size <WxH>
-                        Output size in pixels (default: 1920x1080 headless,
-                        1280x800 for the nested window)
-  -h, --help            Print this help
-  -V, --version         Print the version
-
-Without a backend option, Veyron runs nested when WAYLAND_DISPLAY or DISPLAY
-names a running session, and as a standalone session (DRM/KMS, libinput,
-libseat) otherwise, which is what a display manager or a TTY login starts.
-With --headless it serves the real Wayland protocol over a socket without
-rendering, needing only XDG_RUNTIME_DIR. Child applications connect through
-the wayland socket advertised in WAYLAND_DISPLAY.
-
-Control:  veyronctl state | veyronctl focus left | veyronctl quit
-";
+/// `--help` text, listing only what this build supports.
+fn help() -> String {
+    let mut text = String::from(
+        "VEYRON WM — scrollable tiling Wayland compositor\n\n\
+         Usage: veyron [OPTIONS]\n\n\
+         Options:\n  \
+         -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)\n",
+    );
+    if cfg!(feature = "ipc") {
+        text.push_str(
+            "  -s, --socket <PATH>   Control socket (default: $XDG_RUNTIME_DIR/veyron.sock)\n",
+        );
+    }
+    text.push_str(
+        "      --print-config    Print the default configuration and exit\n\
+         \x20     --check-config    Validate the configuration file and exit\n\
+         \x20     --drm             Run as a standalone session on the GPU (from a TTY or a\n\
+         \x20                       display manager)\n",
+    );
+    if cfg!(feature = "nested") {
+        text.push_str("      --nested          Run in a window inside a Wayland or X11 session\n");
+    }
+    if cfg!(feature = "headless") {
+        text.push_str(
+            "      --headless        Run without a display, GPU or DRM device (for tests/CI)\n",
+        );
+    }
+    text.push_str("      --wayland-display <NAME>\n");
+    if cfg!(feature = "headless") {
+        text.push_str(
+            "                        Wayland socket name (default: wayland-veyron headless,\n\
+             \x20                       the first free wayland-N otherwise)\n",
+        );
+    } else {
+        text.push_str(
+            "                        Wayland socket name (default: the first free wayland-N)\n",
+        );
+    }
+    if cfg!(any(feature = "nested", feature = "headless")) {
+        text.push_str(
+            "      --output-size <WxH>\n\
+             \x20                       Output size in pixels (default: 1920x1080 headless,\n\
+             \x20                       1280x800 for the nested window)\n",
+        );
+    }
+    text.push_str(
+        "  -h, --help            Print this help\n\
+         \x20 -V, --version         Print the version\n\n",
+    );
+    if cfg!(feature = "nested") {
+        text.push_str(
+            "Without a backend option, Veyron runs nested when WAYLAND_DISPLAY or DISPLAY\n\
+             names a running session, and as a standalone session (DRM/KMS, libinput,\n\
+             libseat) otherwise, which is what a display manager or a TTY login starts.\n",
+        );
+    } else {
+        text.push_str(
+            "Veyron runs as a standalone session (DRM/KMS, libinput, libseat), which is\n\
+             what a display manager or a TTY login starts.\n",
+        );
+    }
+    if cfg!(feature = "headless") {
+        text.push_str(
+            "With --headless it serves the real Wayland protocol over a socket without\n\
+             rendering, needing only XDG_RUNTIME_DIR.\n",
+        );
+    }
+    text.push_str(
+        "Child applications connect through the wayland socket advertised in\n\
+         WAYLAND_DISPLAY.\n",
+    );
+    if cfg!(feature = "ipc") {
+        text.push_str("\nControl:  veyronctl state | veyronctl focus left | veyronctl quit\n");
+    }
+    if LITE {
+        text.push_str(
+            "\nLite edition: no nested or headless mode, no control socket (veyronctl),\n\
+             no animations, Material You schemes or shader decorations.\n",
+        );
+    }
+    text
+}
 
 /// Headless bound also retries Wayland client flushes whose buffers were full.
+#[cfg(feature = "headless")]
 const HEADLESS_WAIT: Duration = Duration::from_millis(50);
 /// How long shutdown waits for an in-flight control reply before giving up.
+#[cfg(feature = "ipc")]
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
 /// How often the configuration file is checked for changes. A stat call every
 /// two seconds costs nothing measurable and needs no inotify dependency.
+/// Without the `config-watch` feature (lite edition) nothing polls: the
+/// `reload` binding (`super+r`) reloads, and an idle compositor never wakes.
+#[cfg(feature = "config-watch")]
 const CONFIG_POLL: Duration = Duration::from_secs(2);
 
 /// Which backend `--drm`, `--nested` or `--headless` asked for.
@@ -78,16 +145,24 @@ enum BackendChoice {
     /// Nested inside a running session if there is one, standalone otherwise.
     Auto,
     Drm,
+    #[cfg(feature = "nested")]
     Nested,
+    #[cfg(feature = "headless")]
     Headless,
 }
 
 impl BackendChoice {
     /// Resolve `Auto` from the environment the compositor was started in.
+    /// Without the `nested` feature there is nothing to nest in: `Auto` is
+    /// always the standalone session.
     fn resolve(self, has_session: bool) -> Self {
         match self {
+            #[cfg(feature = "nested")]
             BackendChoice::Auto if has_session => BackendChoice::Nested,
-            BackendChoice::Auto => BackendChoice::Drm,
+            BackendChoice::Auto => {
+                let _ = has_session;
+                BackendChoice::Drm
+            }
             other => other,
         }
     }
@@ -95,6 +170,7 @@ impl BackendChoice {
 
 /// Whether a Wayland or X11 session is running that a nested window could
 /// open in.
+#[cfg(feature = "nested")]
 fn host_session_present() -> bool {
     ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
         .iter()
@@ -103,12 +179,14 @@ fn host_session_present() -> bool {
 
 struct Args {
     config: PathBuf,
+    #[cfg(feature = "ipc")]
     socket: PathBuf,
     print_config: bool,
     check_config: bool,
     backend: BackendChoice,
     wayland_display: Option<String>,
     /// `None` keeps the mode default (1920x1080 headless, 1280x800 nested).
+    #[cfg(any(feature = "nested", feature = "headless"))]
     output_size: Option<VSize>,
 }
 
@@ -139,8 +217,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    match args.backend.resolve(host_session_present()) {
+    #[cfg(feature = "nested")]
+    let has_session = host_session_present();
+    #[cfg(not(feature = "nested"))]
+    let has_session = false;
+    match args.backend.resolve(has_session) {
+        #[cfg(feature = "headless")]
         BackendChoice::Headless => run_headless(args, config),
+        #[cfg(feature = "nested")]
         BackendChoice::Nested => run_nested(args, config),
         BackendChoice::Drm | BackendChoice::Auto => run_drm(args, config),
     }
@@ -151,6 +235,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 ///
 /// This is the same `calloop` loop as the nested path; `render` is simply a
 /// no-op and the display's poll fd is what wakes the loop.
+#[cfg(feature = "headless")]
 fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
     let output_size = args.output_size.unwrap_or(VSize::new(1920, 1080));
     let mut display: Display<Veyron> = Display::new()?;
@@ -172,12 +257,11 @@ fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         &display.handle(),
         event_loop.handle(),
     )?;
-    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
-    let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
+    add_common_sources(&event_loop, &mut display, socket_source)?;
+    let control = Control::start(&event_loop, &args)?;
 
     tracing::info!(
         wayland = %wayland_display.to_string_lossy(),
-        control = %args.socket.display(),
         width = output_size.w,
         height = output_size.h,
         "VEYRON WM is running headless"
@@ -190,9 +274,7 @@ fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         Some(HEADLESS_WAIT),
     )?;
 
-    // Let the last control reply reach its client before the process exits.
-    ipc_activity.wait_idle(SHUTDOWN_GRACE);
-    let _ = std::fs::remove_file(&args.socket);
+    control.stop();
     tracing::info!("VEYRON WM stopped");
     Ok(())
 }
@@ -217,10 +299,58 @@ fn serve(
     Ok(())
 }
 
+/// The control socket (`veyronctl`) while the compositor runs. Without the
+/// `ipc` feature (lite edition) there is none and this is a no-op.
+#[cfg(feature = "ipc")]
+struct Control {
+    activity: veyron_ipc::Activity,
+    socket: PathBuf,
+}
+
+#[cfg(not(feature = "ipc"))]
+struct Control;
+
+impl Control {
+    /// Forward control requests to the loop and serve the socket.
+    #[cfg(feature = "ipc")]
+    fn start(event_loop: &EventLoop<'static, Veyron>, args: &Args) -> Result<Self, Box<dyn Error>> {
+        let (ipc_tx, ipc_rx) = channel::<ipc::Job>();
+        event_loop
+            .handle()
+            .insert_source(ipc_rx, |event, _, state| {
+                if let Event::Msg(job) = event {
+                    state.handle_ipc(job);
+                }
+            })?;
+        let activity = spawn_ipc_server(&args.socket, ipc_tx)?;
+        tracing::info!(control = %args.socket.display(), "control socket ready");
+        Ok(Self {
+            activity,
+            socket: args.socket.clone(),
+        })
+    }
+
+    #[cfg(not(feature = "ipc"))]
+    fn start(_: &EventLoop<'static, Veyron>, _: &Args) -> Result<Self, Box<dyn Error>> {
+        Ok(Self)
+    }
+
+    /// Let the last control reply (for example the `Quit` acknowledgement)
+    /// reach its client, then remove the socket so a restart starts clean.
+    fn stop(self) {
+        #[cfg(feature = "ipc")]
+        {
+            self.activity.wait_idle(SHUTDOWN_GRACE);
+            let _ = std::fs::remove_file(&self.socket);
+        }
+    }
+}
+
 /// Serve the control socket on its own thread, forwarding jobs to the loop.
 ///
 /// The returned [`veyron_ipc::Activity`] lets the compositor wait for the last
 /// reply (for example the `Quit` acknowledgement) before it exits.
+#[cfg(feature = "ipc")]
 fn spawn_ipc_server(
     socket: &Path,
     sender: Sender<ipc::Job>,
@@ -266,38 +396,32 @@ fn run_drm(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
     state::set_child_env(child_env);
 
     let mut state = Veyron::new_drm(
-        args.config,
+        args.config.clone(),
         config,
         backend,
         output,
         &display.handle(),
         event_loop.handle(),
     )?;
-    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
-    let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
+    add_common_sources(&event_loop, &mut display, socket_source)?;
+    let control = Control::start(&event_loop, &args)?;
 
-    tracing::info!(
-        wayland = ?wayland_display,
-        control = %args.socket.display(),
-        "VEYRON WM is running"
-    );
+    tracing::info!(wayland = ?wayland_display, lite = LITE, "VEYRON WM is running");
 
     serve(&mut event_loop, &mut display, &mut state, None)?;
 
-    ipc_activity.wait_idle(SHUTDOWN_GRACE);
-    let _ = std::fs::remove_file(&args.socket);
+    control.stop();
     tracing::info!("VEYRON WM stopped");
     Ok(())
 }
 
 /// Event sources every session with a socket needs: Wayland clients, their
-/// requests, the control socket and the configuration watcher. Returns the
-/// sender the control server forwards requests through.
+/// requests and the configuration watcher.
 fn add_common_sources(
     event_loop: &EventLoop<'static, Veyron>,
     display: &mut Display<Veyron>,
     socket_source: ListeningSocketSource,
-) -> Result<Sender<ipc::Job>, Box<dyn Error>> {
+) -> Result<(), Box<dyn Error>> {
     let mut client_display = display.handle();
     event_loop
         .handle()
@@ -316,19 +440,13 @@ fn add_common_sources(
         |_, _, _| Ok::<_, std::io::Error>(PostAction::Continue),
     )?;
 
-    let (ipc_tx, ipc_rx) = channel::<ipc::Job>();
-    event_loop
-        .handle()
-        .insert_source(ipc_rx, |event, _, state| {
-            if let Event::Msg(job) = event {
-                state.handle_ipc(job);
-            }
-        })?;
+    #[cfg(feature = "config-watch")]
     watch_config(&event_loop.handle())?;
-    Ok(ipc_tx)
+    Ok(())
 }
 
 /// Run the compositor nested inside an existing Wayland or X11 session.
+#[cfg(feature = "nested")]
 fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
     let mut display: Display<Veyron> = Display::new()?;
     let size = args.output_size.unwrap_or(VSize::new(1280, 800));
@@ -353,7 +471,7 @@ fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
     let mut state = Veyron::new(
-        args.config,
+        args.config.clone(),
         config,
         backend,
         &display.handle(),
@@ -364,38 +482,56 @@ fn run_nested(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         .insert_source(winit_loop, |event, _, state: &mut Veyron| {
             state.on_winit_event(event);
         })?;
-    let ipc_tx = add_common_sources(&event_loop, &mut display, socket_source)?;
-    let ipc_activity = spawn_ipc_server(&args.socket, ipc_tx)?;
+    add_common_sources(&event_loop, &mut display, socket_source)?;
+    let control = Control::start(&event_loop, &args)?;
 
-    tracing::info!(
-        wayland = ?wayland_display,
-        control = %args.socket.display(),
-        "VEYRON WM is running"
-    );
+    tracing::info!(wayland = ?wayland_display, "VEYRON WM is running");
 
     serve(&mut event_loop, &mut display, &mut state, None)?;
 
-    // Let the last control reply reach its client, then remove our socket so a
-    // restart starts from a clean state.
-    ipc_activity.wait_idle(SHUTDOWN_GRACE);
-    let _ = std::fs::remove_file(&args.socket);
+    control.stop();
     tracing::info!("VEYRON WM stopped");
     Ok(())
 }
 
+/// Log filter used when `RUST_LOG` is unset or invalid.
+const DEFAULT_LOG_FILTER: &str = "veyron=info,warn";
+
+#[cfg(feature = "rich-logging")]
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("veyron=info,warn"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+/// Lite logging: `RUST_LOG` takes plain `target=level` directives (for
+/// example `veyron=debug,warn`) without the regex engine, and no colours.
+#[cfg(not(feature = "rich-logging"))]
+fn init_tracing() {
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|value| value.parse::<Targets>().ok())
+        .unwrap_or_else(|| {
+            DEFAULT_LOG_FILTER
+                .parse()
+                .expect("the default log filter parses")
+        });
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_ansi(false))
+        .with(filter)
+        .init();
 }
 
 fn parse_args() -> Result<Args, Box<dyn Error>> {
     let mut config = Config::default_path();
+    #[cfg(feature = "ipc")]
     let mut socket = veyron_ipc::default_socket_path();
     let mut print_config = false;
     let mut check_config = false;
     let mut backend = BackendChoice::Auto;
     let mut wayland_display = None;
+    #[cfg(any(feature = "nested", feature = "headless"))]
     let mut output_size = None;
 
     let mut args = std::env::args().skip(1);
@@ -405,29 +541,41 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
                 let path = args.next().ok_or("--config needs a path")?;
                 config = PathBuf::from(path);
             }
+            #[cfg(feature = "ipc")]
             "-s" | "--socket" => {
                 let path = args.next().ok_or("--socket needs a path")?;
                 socket = PathBuf::from(path);
             }
             "--print-config" => print_config = true,
             "--check-config" => check_config = true,
+            #[cfg(feature = "headless")]
             "--headless" => backend = BackendChoice::Headless,
             "--drm" => backend = BackendChoice::Drm,
+            #[cfg(feature = "nested")]
             "--nested" => backend = BackendChoice::Nested,
             "--wayland-display" => {
                 wayland_display = Some(args.next().ok_or("--wayland-display needs a name")?);
             }
+            #[cfg(any(feature = "nested", feature = "headless"))]
             "--output-size" => {
                 let value = args.next().ok_or("--output-size needs WxH")?;
                 output_size = Some(parse_size(&value)?);
             }
             "-h" | "--help" => {
-                print!("{HELP}");
+                print!("{}", help());
                 std::process::exit(0);
             }
             "-V" | "--version" => {
-                println!("veyron {}", env!("CARGO_PKG_VERSION"));
+                let edition = if LITE { " (lite)" } else { "" };
+                println!("veyron {}{edition}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
+            }
+            // Options of other editions; the arms above win when they exist.
+            #[allow(unreachable_patterns)]
+            "--nested" | "--headless" | "-s" | "--socket" | "--output-size" => {
+                return Err(
+                    format!("'{argument}' is not available in this build (try --help)").into(),
+                )
             }
             other => return Err(format!("unknown argument '{other}' (try --help)").into()),
         }
@@ -435,16 +583,19 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
 
     Ok(Args {
         config,
+        #[cfg(feature = "ipc")]
         socket,
         print_config,
         check_config,
         backend,
         wayland_display,
+        #[cfg(any(feature = "nested", feature = "headless"))]
         output_size,
     })
 }
 
 /// Parse `WIDTHxHEIGHT` into an output size.
+#[cfg(any(feature = "nested", feature = "headless"))]
 fn parse_size(value: &str) -> Result<VSize, Box<dyn Error>> {
     let (width, height) = value
         .split_once(['x', 'X'])
@@ -464,6 +615,7 @@ fn parse_size(value: &str) -> Result<VSize, Box<dyn Error>> {
 /// Reload the configuration whenever its file changes on disk, so edits apply
 /// without a `reload` binding. An invalid file is reported and ignored, and the
 /// running configuration stays in effect.
+#[cfg(feature = "config-watch")]
 fn watch_config(handle: &LoopHandle<'_, Veyron>) -> Result<(), Box<dyn Error>> {
     handle
         .insert_source(Timer::from_duration(CONFIG_POLL), |_, _, state| {
@@ -507,6 +659,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(all(feature = "nested", feature = "headless"))]
     fn without_a_host_session_veyron_starts_its_own() {
         // A display manager or a TTY login has no WAYLAND_DISPLAY/DISPLAY.
         assert_eq!(BackendChoice::Auto.resolve(false), BackendChoice::Drm);
@@ -518,5 +671,12 @@ mod tests {
             BackendChoice::Headless.resolve(true),
             BackendChoice::Headless
         );
+    }
+
+    #[test]
+    #[cfg(not(feature = "nested"))]
+    fn without_nesting_veyron_always_starts_its_own_session() {
+        assert_eq!(BackendChoice::Auto.resolve(true), BackendChoice::Drm);
+        assert_eq!(BackendChoice::Auto.resolve(false), BackendChoice::Drm);
     }
 }

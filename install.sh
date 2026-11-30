@@ -36,6 +36,8 @@ VEYRON WM installer
       --from-dir DIR  take the archive and SHA256SUMS from a local directory
       --prefix DIR    install to DIR/bin (default ~/.local)
       --no-deps       do not install system packages
+      --lite          install the lite edition: standalone session only, no
+                      veyronctl, animations or Material You (lighter)
       --uninstall     remove Veyron (the configuration is kept)
   -h, --help          show this help
 EOF
@@ -352,9 +354,14 @@ fetch() {
 }
 
 choose_method() {
-    ASSET="veyron-wm-linux-${CPU}.tar.gz"
+    if [ "$LITE" -eq 1 ]; then
+        ASSET="veyron-wm-lite-linux-${CPU}.tar.gz"
+    else
+        ASSET="veyron-wm-linux-${CPU}.tar.gz"
+    fi
     METHOD=source WHY=''
     if [ "$FAMILY" = nixos ]; then
+        [ "$LITE" -eq 0 ] || die "$(t 'the Nix flake has no lite edition yet' 'o flake Nix ainda não tem a edição lite')"
         [ "$CPU" = x86_64 ] || die "$(t 'the Nix flake only supports x86_64' 'o flake Nix só suporta x86_64')"
         command -v nix >/dev/null 2>&1 || die "$(t 'nix is not on PATH' 'o nix não está no PATH')"
         METHOD=nix
@@ -492,6 +499,9 @@ show_plan() {
     section_end
 
     section "$(t 'What will happen' 'O que vai acontecer')"
+    if [ "$LITE" -eq 1 ]; then
+        field "$(t Edition 'Edição')" "lite"
+    fi
     case $METHOD in
         nix)
             field "$(t Method 'Método')" "Nix flake (nix profile)"
@@ -529,7 +539,11 @@ show_plan() {
     if [ "$FAMILY" = unknown ]; then
         warn "$(t 'unknown system: install the Wayland, xkbcommon, EGL and X11 libraries yourself' 'sistema desconhecido: instale você as bibliotecas Wayland, xkbcommon, EGL e X11')"
     fi
-    warn "$(t 'Veyron opens as a window inside your desktop; it is not a login session yet' 'o Veyron abre numa janela dentro do seu desktop; ainda não é uma sessão de login')"
+    if [ "$LITE" -eq 1 ]; then
+        warn "$(t 'the lite edition only runs as its own session: start it from a TTY or a display manager' 'a edição lite só roda como sessão própria: abra pelo TTY ou por um gerenciador de login')"
+    else
+        warn "$(t 'from a TTY or a display manager Veyron is its own session; inside a desktop it opens as a window' 'pelo TTY ou gerenciador de login o Veyron é a sessão; dentro de um desktop ele abre numa janela')"
+    fi
     printf '\n'
 }
 
@@ -541,7 +555,11 @@ show_details() {
             field "$(t From De)" "${FROM_DIR:-$BASE}"
             field sha256 "$(t 'checked before installing' 'conferido antes de instalar')" ;;
         source)
-            field cargo "build --release --locked${JOBS:+ -j$JOBS}"
+            if [ "$LITE" -eq 1 ]; then
+                field cargo "build --profile release-lite --no-default-features --locked${JOBS:+ -j$JOBS}"
+            else
+                field cargo "build --release --locked${JOBS:+ -j$JOBS}"
+            fi
             [ -z "$RUST_SETUP" ] || field rustup "https://sh.rustup.rs" ;;
     esac
     for package in $MISSING; do field "$(t package pacote)" "$package"; done
@@ -650,8 +668,14 @@ download_source() {
 build_source() {
     cd "$SRC" || return 1
     # Not rust-toolchain.toml's toolchain: that also pulls clippy and rustfmt.
-    RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
-        cargo build --release --locked ${JOBS:+-j"$JOBS"} --bin veyron --bin veyronctl
+    if [ "$LITE" -eq 1 ]; then
+        RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
+            cargo build --profile release-lite --locked ${JOBS:+-j"$JOBS"} \
+            -p veyron --no-default-features --bin veyron
+    else
+        RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
+            cargo build --release --locked ${JOBS:+-j"$JOBS"} --bin veyron --bin veyronctl
+    fi
 }
 
 prepare_source() {
@@ -667,7 +691,11 @@ prepare_source() {
     fi
     BUILD_TOTAL=$(grep -c '^name = ' "$SRC/Cargo.lock" || true)
     step "$(t 'Building' 'Compilando')" build_source
-    cp "$TARGET/release/veyron" "$TARGET/release/veyronctl" "$STAGE/"
+    if [ "$LITE" -eq 1 ]; then
+        cp "$TARGET/release-lite/veyron" "$STAGE/"
+    else
+        cp "$TARGET/release/veyron" "$TARGET/release/veyronctl" "$STAGE/"
+    fi
 }
 
 download_binary() {
@@ -682,7 +710,8 @@ verify_binary() {
     cd "$WORK" || return 1
     grep " [* ]$ASSET\$" SHA256SUMS >wanted.sha256 || return 1
     sha256sum -c wanted.sha256 || return 1
-    tar -xzf "$ASSET" --no-same-owner -C "$STAGE" veyron veyronctl
+    # shellcheck disable=SC2086 # BINARIES is a list of plain names
+    tar -xzf "$ASSET" --no-same-owner -C "$STAGE" $BINARIES
 }
 
 prepare_binary() {
@@ -693,11 +722,14 @@ prepare_binary() {
 # Replace by rename, so updating works while Veyron is running.
 place_binaries() {
     mkdir -p "$BIN" || return 1
-    for name in veyron veyronctl; do
+    for name in $BINARIES; do
         cp "$STAGE/$name" "$BIN/.$name.new" || return 1
         chmod 755 "$BIN/.$name.new" || return 1
         mv -f "$BIN/.$name.new" "$BIN/$name" || return 1
     done
+    # The lite edition has no control socket: a veyronctl left over from the
+    # full edition would only fail to connect.
+    if [ "$LITE" -eq 1 ]; then rm -f "$BIN/veyronctl" || return 1; fi
 }
 
 run_nix() { nix --extra-experimental-features 'nix-command flakes' "$@"; }
@@ -828,7 +860,7 @@ main() {
     JOB='' SAVED_STTY='' WORK='' BUILD_TOTAL=0 BASE='' RUST_SETUP='' MISSING='' JOBS=''
     setup_terminal
 
-    ASSUME_YES=0 DRY_RUN=0 FORCE_SOURCE=0 INSTALL_DEPS=1 UNINSTALL=0
+    ASSUME_YES=0 DRY_RUN=0 FORCE_SOURCE=0 INSTALL_DEPS=1 UNINSTALL=0 LITE=0
     RELEASE='' FROM_DIR='' REF=main REF_GIVEN=0
     PREFIX="${HOME}/.local"
     while [ $# -gt 0 ]; do
@@ -838,6 +870,7 @@ main() {
             --from-source) FORCE_SOURCE=1 ;;
             --no-deps) INSTALL_DEPS=0 ;;
             --uninstall) UNINSTALL=1 ;;
+            --lite) LITE=1 ;;
             --release) need_value "$1" $#; RELEASE=$2 REF=$2 REF_GIVEN=1; shift ;;
             --ref) need_value "$1" $#; REF=$2 REF_GIVEN=1 FORCE_SOURCE=1; shift ;;
             --prefix) need_value "$1" $#; PREFIX=$2; shift ;;
@@ -848,6 +881,7 @@ main() {
         shift
     done
     case $REF in *[!A-Za-z0-9._/-]*|*..*|'') die "invalid ref '$REF'" ;; esac
+    if [ "$LITE" -eq 1 ]; then BINARIES=veyron; else BINARIES='veyron veyronctl'; fi
     case $PREFIX in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then

@@ -13,14 +13,56 @@ path = "src/main.rs"
 [[bin]]
 name = "veyronctl"
 path = "src/bin/veyronctl.rs"
+required-features = ["ipc"]
+
+[[test]]
+name = "headless"
+required-features = ["headless", "ipc"]
+
+# Everything is on by default. The lite edition is built with
+# `--no-default-features`: a standalone DRM/KMS session with the window
+# manager, and nothing else.
+[features]
+default = [
+    "nested",
+    "headless",
+    "ipc",
+    "fancy-decorations",
+    "material-you",
+    "animations",
+    "config-watch",
+    "rich-logging",
+]
+# Run in a window inside a Wayland or X11 session (winit).
+nested = ["smithay/backend_winit"]
+# Run without a display, GPU or DRM device (tests and CI).
+headless = []
+# Control socket, `veyronctl`, app launcher, overview and session recall.
+ipc = ["dep:veyron-ipc", "dep:serde_json", "overview", "session"]
+# Rounded corners and drop shadows drawn with GLSL shaders.
+fancy-decorations = []
+# Reload the configuration when its file changes (polled every 2 s). Without
+# it, the `reload` binding reloads and an idle compositor never wakes up.
+config-watch = []
+# `RUST_LOG` with the full EnvFilter syntax, coloured output and records from
+# crates that log through `log`.
+rich-logging = [
+    "tracing-subscriber/env-filter",
+    "tracing-subscriber/ansi",
+    "tracing-subscriber/tracing-log",
+]
+material-you = ["veyron-core/material-you"]
+animations = ["veyron-core/animations"]
+overview = ["veyron-core/overview"]
+session = ["veyron-core/session"]
 
 [dependencies]
 veyron-core.workspace = true
-veyron-ipc.workspace = true
+veyron-ipc = { workspace = true, optional = true }
 smithay.workspace = true
 calloop.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 xcursor.workspace = true
