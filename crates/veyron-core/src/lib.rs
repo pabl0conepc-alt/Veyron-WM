@@ -20,8 +20,12 @@
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod bsp;
+pub mod camera;
+pub mod canvas;
 pub mod config;
 pub mod geometry;
+pub mod gesture;
 pub mod groups;
 pub mod hotcorner;
 pub mod input;
@@ -41,9 +45,11 @@ pub mod tiling;
 pub mod window;
 pub mod wm;
 
-pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp};
+pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomOp};
+pub use camera::Camera;
 pub use config::{Behavior, Binding, Config, ConfigError, Modifiers, WorkspacePreset};
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
+pub use gesture::SwipeTracker;
 pub use groups::{GroupId, GroupSet, WindowGroup};
 pub use hotcorner::{Corner, HotCorners};
 pub use input::InputConfig;

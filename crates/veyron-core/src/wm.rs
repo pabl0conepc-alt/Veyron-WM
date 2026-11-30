@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     action::{Action, Direction, ResizeAxis},
     config::Config,
-    geometry::{Insets, Rect, Size},
+    geometry::{Insets, Point, Rect, Size},
     groups::{GroupId, GroupSet},
     layout::{default_floating_size, viewport_for, LayoutConfig, Placement, ScrollLayout},
     rules::WindowPolicy,
@@ -47,6 +47,10 @@ pub struct Workspace {
     floating: Vec<WindowId>,
     focused_floating: Option<WindowId>,
     fullscreen: Option<WindowId>,
+    /// Split tree of [`LayoutKind::Tree`] (Hyprland-style, pointer driven).
+    tree: crate::bsp::SplitTree,
+    /// Tiling layout to return to when the infinite canvas is turned off.
+    previous_layout: Option<LayoutKind>,
 }
 
 impl Workspace {
@@ -64,6 +68,8 @@ impl Workspace {
             floating: Vec::new(),
             focused_floating: None,
             fullscreen: None,
+            tree: crate::bsp::SplitTree::default(),
+            previous_layout: None,
         }
     }
 
@@ -216,12 +222,18 @@ pub struct Effects {
     pub theme_changed: bool,
     /// Open the preferred terminal emulator.
     pub spawn_terminal: bool,
+    /// Zoom the view; the compositor owns the zoom level.
+    pub zoom: Option<crate::action::ZoomOp>,
 }
 
 impl Effects {
     /// Whether the frame needs to be redrawn.
     pub fn needs_redraw(&self) -> bool {
-        self.layout_changed || self.focus_changed || self.workspace_changed || self.theme_changed
+        self.layout_changed
+            || self.focus_changed
+            || self.workspace_changed
+            || self.theme_changed
+            || self.zoom.is_some()
     }
 }
 
@@ -333,6 +345,9 @@ pub struct Wm {
     /// Maximized windows and the floating rectangle to restore, or `None`
     /// when they were tiled before.
     maximized: HashMap<WindowId, Option<Rect>>,
+    /// Pointer position over the windows (canvas coordinates), where the
+    /// tree layout splits and the infinite canvas opens new windows.
+    pointer_hint: Option<Point>,
 }
 
 impl Wm {
@@ -363,6 +378,7 @@ impl Wm {
             sticky: Vec::new(),
             marks: Default::default(),
             maximized: HashMap::new(),
+            pointer_hint: None,
         };
         if let Some(name) = wm.config.default_profile.clone() {
             wm.apply_profile(&name);
@@ -928,6 +944,16 @@ impl Wm {
             return id;
         }
 
+        // The pointer only says something about the workspace on screen.
+        let hint = self.pointer_hint.filter(|_| is_active);
+        let viewport = self.viewport_of(output_index);
+        let gap = self.config.layout.gap;
+        if self.outputs[output_index].workspaces[target]
+            .layout_mode
+            .is_floating()
+        {
+            self.open_on_canvas(id, output_index, target, hint, gap);
+        }
         let workspace = &mut self.outputs[output_index].workspaces[target];
         if policy.floating {
             workspace.floating.push(id);
@@ -938,7 +964,11 @@ impl Wm {
             if is_active {
                 workspace.focused_floating = None;
             }
+            let previous = workspace.layout.focused_window();
             workspace.layout.insert_window(id);
+            if workspace.layout_mode == LayoutKind::Tree {
+                workspace.tree.insert(id, hint, previous, viewport, gap);
+            }
         }
 
         self.refresh_tiled_rects();
@@ -973,6 +1003,7 @@ impl Wm {
         }
         self.refresh_tiled_rects();
         self.prune_groups();
+        self.remove_empty_workspaces();
         true
     }
 
@@ -1036,20 +1067,46 @@ impl Wm {
         }
 
         // Created before its identity was known, a window landing untiled on
-        // a floating workspace opens like any new floating window: at the
-        // geometry remembered for its app, otherwise centred.
+        // an infinite canvas takes the size remembered for its app now. It
+        // stays where it opened (at the pointer, or beside a window there);
+        // without a pointer it goes back where its app was last.
         if let Some((output_index, workspace_index, false)) = self.locate(id) {
             if self.outputs[output_index].workspaces[workspace_index]
                 .layout_mode
                 .is_floating()
             {
                 let min_size = self.windows.get(&id).and_then(Window::min_size);
-                let rect = self.initial_floating_rect(output_index, app_id, min_size);
-                if let Some(window) = self.windows.get_mut(&id) {
-                    if window.floating_rect() != rect {
-                        window.set_floating_rect(rect);
-                        effects.layout_changed = true;
+                let initial = self.initial_floating_rect(output_index, app_id, min_size);
+                let size = initial.size();
+                let remembered = self.remembered.contains_key(app_id);
+                if self.pointer_hint.is_none() && remembered {
+                    if let Some(window) = self.windows.get_mut(&id) {
+                        if window.floating_rect() != initial {
+                            window.set_floating_rect(initial);
+                            effects.layout_changed = true;
+                        }
                     }
+                    if effects.layout_changed {
+                        self.note_focus();
+                    }
+                    self.note_affinity(id);
+                    return effects;
+                }
+                let before = self.windows.get(&id).map(Window::floating_rect);
+                if let Some(before) = before {
+                    let center = Point::new(before.x + before.w / 2, before.y + before.h / 2);
+                    if let Some(window) = self.windows.get_mut(&id) {
+                        window.set_floating_rect(Rect::new(
+                            center.x - size.w / 2,
+                            center.y - size.h / 2,
+                            size.w,
+                            size.h,
+                        ));
+                    }
+                    let gap = self.config.layout.gap;
+                    self.open_on_canvas(id, output_index, workspace_index, Some(center), gap);
+                    let after = self.windows.get(&id).map(Window::floating_rect);
+                    effects.layout_changed |= after != Some(before);
                 }
             }
         }
@@ -1396,16 +1453,76 @@ impl Wm {
             Action::Gaps { delta } => effects.layout_changed = self.adjust_gap(delta),
             Action::Opacity { delta } => effects.layout_changed = self.adjust_opacity(delta),
             Action::Theme { op } => effects.theme_changed = self.apply_theme_op(op),
+            Action::Zoom { op } => effects.zoom = Some(op),
+            Action::ToggleInfinite => {
+                let workspace = self.active_workspace_mut();
+                let kind = if workspace.layout_mode.is_floating() {
+                    // Back to the tiling it came from, with a plain view.
+                    effects.zoom = Some(crate::action::ZoomOp::Reset);
+                    workspace.previous_layout.take().unwrap_or(LayoutKind::Tree)
+                } else {
+                    workspace.previous_layout = Some(workspace.layout_mode);
+                    LayoutKind::Floating
+                };
+                effects.layout_changed = self.set_layout(kind);
+                effects.focus_changed = effects.layout_changed;
+            }
         }
         if self.carry_sticky() {
             effects.layout_changed = true;
         }
 
+        if effects.workspace_changed && self.remove_empty_workspaces() {
+            effects.layout_changed = true;
+        }
         if effects.layout_changed {
             self.refresh_tiled_rects();
         }
         self.note_focus();
         effects
+    }
+
+    /// Drop empty workspaces from the end of each output's list (see
+    /// `behavior.remove_empty_workspaces`). Only the tail is trimmed:
+    /// `workspace <n>` addresses workspaces by their place in the list, so
+    /// removing one in the middle would renumber the others. The active
+    /// workspace, the origin cell, `[[workspaces]]` presets and the special
+    /// workspace stop the trimming. Returns whether any went away.
+    fn remove_empty_workspaces(&mut self) -> bool {
+        if !self.config.behavior.remove_empty_workspaces {
+            return false;
+        }
+        let mut removed_any = false;
+        for output_index in 0..self.outputs.len() {
+            loop {
+                let output = &self.outputs[output_index];
+                let last = output.workspaces.len() - 1;
+                let workspace = &output.workspaces[last];
+                let removable = last != output.active
+                    && workspace.layout.window_count() == 0
+                    && workspace.floating.is_empty()
+                    && workspace.position != WorkspacePosition::default()
+                    && workspace.name != SPECIAL_WORKSPACE
+                    && !self
+                        .config
+                        .workspaces
+                        .iter()
+                        .any(|preset| preset.name == workspace.name);
+                if !removable {
+                    break;
+                }
+                let output = &mut self.outputs[output_index];
+                output.workspaces.pop();
+                self.rebuild_workspace_indices(output_index);
+                if output_index == self.active_output
+                    && self.special_return.is_some_and(|index| index >= last)
+                {
+                    self.special_return = None;
+                }
+                removed_any = true;
+            }
+        }
+        removed_any
     }
 
     /// Update the active output's size (window resize in the nested backend, or
@@ -1528,6 +1645,18 @@ impl Wm {
             _ => {
                 let tiled = match layout {
                     LayoutKind::Scroll => workspace.layout.placements_with_gap(gap),
+                    // The tree is brought in line by `refresh_tiled_rects`;
+                    // until then a plain dwindle keeps every window visible.
+                    LayoutKind::Tree => {
+                        let order = workspace.layout.order();
+                        if order.len() == workspace.tree.windows().len()
+                            && order.iter().all(|id| workspace.tree.contains(*id))
+                        {
+                            workspace.tree.placements(viewport, gap)
+                        } else {
+                            arrange(LayoutKind::Dwindle, &order, None, viewport, gap, 0.5)
+                        }
+                    }
                     // A floating workspace draws its tiled set untiled, at
                     // each window's floating geometry.
                     LayoutKind::Floating => workspace
@@ -1631,6 +1760,55 @@ impl Wm {
     /// Whether a window is drawn at its floating geometry: it sits in a
     /// floating layer, or in the tiled set of a workspace whose layout is
     /// `floating`. Moving and resizing by hand works on exactly these windows.
+    /// Tell the window manager where the pointer is over the windows
+    /// (canvas coordinates), or `None` when it is not over them.
+    pub fn set_pointer_hint(&mut self, hint: Option<Point>) {
+        self.pointer_hint = hint;
+    }
+
+    /// Whether `id` lives on an infinite canvas: a workspace whose layout is
+    /// `floating`, where windows are not kept inside the screen.
+    fn on_canvas(&self, id: WindowId) -> bool {
+        self.locate(id).is_some_and(|(output, workspace, _)| {
+            self.outputs[output].workspaces[workspace]
+                .layout_mode
+                .is_floating()
+        })
+    }
+
+    /// Place a new window of an infinite canvas: centred on the pointer (on
+    /// its default spot without one), or right beside a window already there.
+    fn open_on_canvas(
+        &mut self,
+        id: WindowId,
+        output_index: usize,
+        workspace_index: usize,
+        hint: Option<Point>,
+        gap: i32,
+    ) {
+        let Some(initial) = self.windows.get(&id).map(Window::floating_rect) else {
+            return;
+        };
+        let size = initial.size();
+        let workspace = &self.outputs[output_index].workspaces[workspace_index];
+        let others: Vec<Rect> = workspace
+            .layout
+            .order()
+            .into_iter()
+            .chain(workspace.floating.iter().copied())
+            .filter(|other| *other != id)
+            .filter_map(|other| self.windows.get(&other).map(Window::floating_rect))
+            .collect();
+        let desired = match hint {
+            Some(hint) => Rect::new(hint.x - size.w / 2, hint.y - size.h / 2, size.w, size.h),
+            None => initial,
+        };
+        let rect = crate::canvas::place_beside(desired, &others, gap.max(0));
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.set_floating_rect(rect);
+        }
+    }
+
     fn floats(&self, id: WindowId) -> bool {
         if self.windows.get(&id).is_some_and(Window::is_floating) {
             return true;
@@ -2091,14 +2269,15 @@ impl Wm {
             return false;
         }
         if kind.is_floating() {
-            let viewport = self.viewport_of(output_index);
             let frame = self.build_snapshot(output_index, workspace_index);
             for placement in frame.placements {
                 if placement.floating || placement.fullscreen {
                     continue;
                 }
+                // The canvas is unbounded: windows keep exactly where they
+                // were drawn, including scrolled-away columns.
                 if let Some(window) = self.windows.get_mut(&placement.window) {
-                    window.set_floating_rect(clamp_into(placement.rect, viewport));
+                    window.set_floating_rect(placement.rect);
                 }
             }
         }
@@ -2620,14 +2799,20 @@ impl Wm {
         if !self.floats(id) {
             return false;
         }
+        let on_canvas = self.on_canvas(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
         let mut rect = window.floating_rect();
-        let max_x = (viewport.right() - rect.w).max(viewport.x);
-        let max_y = (viewport.bottom() - rect.h).max(viewport.y);
-        rect.x = x.clamp(viewport.x, max_x);
-        rect.y = y.clamp(viewport.y, max_y);
+        if on_canvas {
+            rect.x = x;
+            rect.y = y;
+        } else {
+            let max_x = (viewport.right() - rect.w).max(viewport.x);
+            let max_y = (viewport.bottom() - rect.h).max(viewport.y);
+            rect.x = x.clamp(viewport.x, max_x);
+            rect.y = y.clamp(viewport.y, max_y);
+        }
         let changed = window.floating_rect() != rect;
         window.set_floating_rect(rect);
         if changed {
@@ -2646,12 +2831,17 @@ impl Wm {
         if !self.floats(id) {
             return false;
         }
+        let on_canvas = self.on_canvas(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
         let min = window.min_size().unwrap_or(MIN_FLOATING_SIZE);
         let sized = Rect::new(rect.x, rect.y, rect.w.max(min.w), rect.h.max(min.h));
-        let rect = clamp_into(sized, viewport);
+        let rect = if on_canvas {
+            sized
+        } else {
+            clamp_into(sized, viewport)
+        };
         let changed = window.floating_rect() != rect;
         window.set_floating_rect(rect);
         if changed {
@@ -2840,12 +3030,9 @@ impl Wm {
         for index in 0..self.outputs.len() {
             let viewport = self.viewport_of(index);
             for workspace in &self.outputs[index].workspaces {
-                let untiled = if workspace.layout_mode.is_floating() {
-                    workspace.layout.order()
-                } else {
-                    Vec::new()
-                };
-                for id in workspace.floating.iter().chain(&untiled) {
+                // Windows of an infinite canvas may be anywhere; only
+                // explicitly floating ones are kept on screen.
+                for id in &workspace.floating {
                     if let Some(window) = self.windows.get_mut(id) {
                         let rect = window.floating_rect();
                         window.set_floating_rect(clamp_into(rect, viewport));
@@ -2859,6 +3046,17 @@ impl Wm {
     /// off can restore a sensible size and toggling floating on can start where
     /// the window was.
     fn refresh_tiled_rects(&mut self) {
+        for output_index in 0..self.outputs.len() {
+            let viewport = self.viewport_of(output_index);
+            let gap = self.config.layout.gap;
+            for workspace in &mut self.outputs[output_index].workspaces {
+                if workspace.layout_mode == LayoutKind::Tree {
+                    let order = workspace.layout.order();
+                    let focused = workspace.layout.focused_window();
+                    workspace.tree.sync(&order, focused, viewport, gap);
+                }
+            }
+        }
         let mut placements = Vec::new();
         for output in &self.outputs {
             for workspace in &output.workspaces {
@@ -2938,8 +3136,10 @@ mod tests {
     use crate::action::Direction;
     use crate::rules::WindowRule;
 
+    /// Most tests exercise the scrolling strip, the default before the
+    /// pointer-driven tree became it.
     fn wm() -> Wm {
-        Wm::new(Config::default(), "VEYRON-TEST", Size::new(1280, 800))
+        layout_wm(LayoutKind::Scroll)
     }
 
     fn open(wm: &mut Wm, count: usize) -> Vec<WindowId> {
@@ -3162,21 +3362,30 @@ mod tests {
         let mut wm = wm();
         let first = wm.create_window(NewWindow::default());
 
-        for direction in [
-            Direction::Up,
-            Direction::Right,
-            Direction::Down,
-            Direction::Left,
+        for (direction, x, y, count) in [
+            (Direction::Up, 0, -1, 2),
+            (Direction::Right, 1, -1, 3),
+            (Direction::Down, 1, 0, 4),
         ] {
             assert!(
                 wm.dispatch(Action::WorkspaceNavigate { direction })
                     .workspace_changed
             );
+            let snapshot = wm.snapshot();
+            assert_eq!(snapshot.workspace_position, WorkspacePosition { x, y });
+            assert_eq!(snapshot.workspace_count, count, "cells are created lazily");
         }
+        assert!(
+            wm.dispatch(Action::WorkspaceNavigate {
+                direction: Direction::Left
+            })
+            .workspace_changed
+        );
 
+        // Back home: the empty cells visited on the way are gone again.
         let snapshot = wm.snapshot();
         assert_eq!(snapshot.workspace_position, WorkspacePosition::default());
-        assert_eq!(snapshot.workspace_count, 4);
+        assert_eq!(snapshot.workspace_count, 1);
         assert_eq!(snapshot.focused, Some(first));
         assert_eq!(snapshot.placements.len(), 1);
     }
@@ -4124,10 +4333,16 @@ mod tests {
         assert!(snapshot.is_floating(gimp));
         assert!(snapshot.is_floating(tiled));
         assert_eq!(snapshot.placement_of(tiled).expect("kept").rect, grid_rect);
-        let viewport = snapshot.viewport;
-        assert_eq!(
-            snapshot.placement_of(gimp).expect("new").rect,
-            viewport.centered(default_floating_size(viewport))
+        // The canvas never stacks a new window on another one: it opens
+        // right beside the window that was there.
+        let placed = snapshot.placement_of(gimp).expect("new").rect;
+        assert_eq!(placed.intersection(grid_rect), None);
+        assert!(
+            placed.right() + 8 == grid_rect.x
+                || grid_rect.right() + 8 == placed.x
+                || placed.bottom() + 8 == grid_rect.y
+                || grid_rect.bottom() + 8 == placed.y,
+            "glued to a side: {placed:?} next to {grid_rect:?}"
         );
     }
 
@@ -4146,10 +4361,11 @@ mod tests {
         let panned = wm.snapshot().placement_of(ids[0]).expect("placement").rect;
         assert_eq!(panned.x, before.x + 30);
 
+        // A floating workspace is an infinite canvas: a smaller screen does
+        // not pull its windows in; the camera shows them.
         wm.set_output_size(Size::new(400, 300));
-        let viewport = wm.viewport();
         let rect = wm.snapshot().placement_of(ids[0]).expect("placement").rect;
-        assert_eq!(rect.intersection(viewport), Some(rect));
+        assert_eq!(rect, panned);
     }
 
     #[test]
@@ -4493,6 +4709,178 @@ mod tests {
             !wm.dispatch(Action::FocusMark { name: "web".into() })
                 .focus_changed
         );
+    }
+
+    fn layout_wm(kind: LayoutKind) -> Wm {
+        let mut config = Config::default();
+        config.layout.mode = kind;
+        Wm::new(config, "VEYRON-TEST", Size::new(1280, 800))
+    }
+
+    #[test]
+    fn the_tree_layout_splits_the_window_under_the_pointer() {
+        let mut wm = layout_wm(LayoutKind::Tree);
+        let first = wm.create_window(NewWindow::default());
+        let viewport = wm.snapshot().viewport;
+        // Pointer on the left part of the only window: the new one goes left.
+        wm.set_pointer_hint(Some(Point::new(viewport.x + 50, viewport.y + 50)));
+        let second = wm.create_window(NewWindow::default());
+        let snapshot = wm.snapshot();
+        let a = snapshot.placement_of(first).expect("first").rect;
+        let b = snapshot.placement_of(second).expect("second").rect;
+        assert!(
+            b.right() <= a.x,
+            "the new window opens on the pointer's side"
+        );
+        assert_eq!(a.y, b.y);
+
+        // Pointer at the bottom of the (tall) right window: split below it.
+        wm.set_pointer_hint(Some(Point::new(a.x + a.w / 2, a.bottom() - 10)));
+        let third = wm.create_window(NewWindow::default());
+        let snapshot = wm.snapshot();
+        let a = snapshot.placement_of(first).expect("first").rect;
+        let c = snapshot.placement_of(third).expect("third").rect;
+        assert_eq!(c.x, a.x);
+        assert!(c.y >= a.bottom(), "below the split window");
+
+        // Closing gives the space back; every window stays tiled.
+        wm.remove_window(second);
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 2);
+        assert!(snapshot.placements.iter().all(|p| !p.floating));
+    }
+
+    #[test]
+    fn the_infinite_canvas_opens_windows_at_the_pointer_and_toggles_back() {
+        let mut wm = layout_wm(LayoutKind::Spiral);
+        let tiled = open(&mut wm, 2);
+        let before: Vec<Rect> = tiled
+            .iter()
+            .map(|id| wm.snapshot().placement_of(*id).expect("tiled").rect)
+            .collect();
+
+        let effects = wm.dispatch(Action::ToggleInfinite);
+        assert!(effects.layout_changed);
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.layout, LayoutKind::Floating);
+        for (id, rect) in tiled.iter().zip(&before) {
+            assert_eq!(
+                snapshot.placement_of(*id).expect("kept").rect,
+                *rect,
+                "turning the canvas on keeps the arrangement"
+            );
+        }
+
+        // Far from everything: centred on the pointer, even off screen.
+        wm.set_pointer_hint(Some(Point::new(5000, -3000)));
+        let far = wm.create_window(NewWindow::default());
+        let rect = wm.snapshot().placement_of(far).expect("far").rect;
+        assert_eq!((rect.x + rect.w / 2, rect.y + rect.h / 2), (5000, -3000));
+
+        // On top of an existing window: opens beside it, overlapping nothing.
+        let center = (before[0].x + before[0].w / 2, before[0].y + before[0].h / 2);
+        wm.set_pointer_hint(Some(Point::new(center.0, center.1)));
+        let beside = wm.create_window(NewWindow::default());
+        let snapshot = wm.snapshot();
+        let placed = snapshot.placement_of(beside).expect("beside").rect;
+        for other in snapshot.placements.iter().filter(|p| p.window != beside) {
+            assert_eq!(placed.intersection(other.rect), None, "no overlap");
+        }
+
+        // Without a pointer (keyboard launch) it still avoids the others.
+        wm.set_pointer_hint(None);
+        let unpointed = wm.create_window(NewWindow::default());
+        let snapshot = wm.snapshot();
+        let placed = snapshot.placement_of(unpointed).expect("unpointed").rect;
+        for other in snapshot.placements.iter().filter(|p| p.window != unpointed) {
+            assert_eq!(placed.intersection(other.rect), None, "no overlap");
+        }
+
+        // Off again: back to the spiral, and the camera is told to reset.
+        let effects = wm.dispatch(Action::ToggleInfinite);
+        assert_eq!(effects.zoom, Some(crate::action::ZoomOp::Reset));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.layout, LayoutKind::Spiral);
+        assert!(snapshot.placements.iter().all(|p| !p.floating));
+        assert_eq!(snapshot.placements.len(), 5);
+    }
+
+    #[test]
+    fn empty_grid_cells_are_removed_when_left() {
+        let mut wm = wm();
+        open(&mut wm, 2);
+        for direction in [
+            Direction::Right,
+            Direction::Down,
+            Direction::Left,
+            Direction::Up,
+        ] {
+            wm.dispatch(Action::WorkspaceNavigate { direction });
+        }
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.workspace_position, WorkspacePosition::default());
+        assert_eq!(
+            snapshot.workspace_count, 1,
+            "visiting empty cells must not leave them behind"
+        );
+        assert_eq!(snapshot.placements.len(), 2);
+
+        // A cell with a window survives; it goes away once emptied and left.
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Right,
+        });
+        let far = wm.create_window(NewWindow::default());
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Left,
+        });
+        assert_eq!(wm.snapshot().workspace_count, 2);
+        wm.remove_window(far);
+        assert_eq!(wm.snapshot().workspace_count, 1);
+
+        // Moving the only window out of a cell removes that cell too.
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Down,
+        });
+        wm.create_window(NewWindow::default());
+        wm.dispatch(Action::MoveToWorkspace {
+            direction: Direction::Up,
+        });
+        assert_eq!(
+            wm.snapshot().workspace_position,
+            WorkspacePosition::default()
+        );
+        assert_eq!(wm.snapshot().workspace_count, 1);
+        assert_eq!(wm.snapshot().placements.len(), 3);
+    }
+
+    #[test]
+    fn empty_workspaces_can_be_kept_and_presets_always_are() {
+        let mut config = Config::default();
+        config.behavior.remove_empty_workspaces = false;
+        let mut wm = Wm::new(config, "VEYRON-TEST", Size::new(1280, 800));
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Right,
+        });
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Left,
+        });
+        assert_eq!(wm.snapshot().workspace_count, 2, "opted out of removal");
+
+        let config = Config::from_toml_str("[[workspaces]]\nname = \"chat\"\nx = 3\ny = 0\n")
+            .expect("preset config");
+        let mut wm = Wm::new(config, "VEYRON-TEST", Size::new(1280, 800));
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Down,
+        });
+        wm.dispatch(Action::WorkspaceNavigate {
+            direction: Direction::Up,
+        });
+        let output = wm.active_output();
+        assert!(
+            output.workspace_index_by_name("chat").is_some(),
+            "presets stay"
+        );
+        assert_eq!(wm.snapshot().workspace_count, 2);
     }
 
     #[test]

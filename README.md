@@ -26,8 +26,9 @@ switched at runtime with `veyronctl theme …`.</sub>
 
 ## Highlights
 
-- **Layouts:** endless scrolling columns, master-stack, dwindle, grid,
-  center-tile, deck, monocle, floating workspaces and `auto` (chosen from the
+- **Layouts:** pointer-driven tiling like Hyprland (the default), a
+  Fibonacci spiral, endless scrolling columns, master-stack, dwindle, grid,
+  center-tile, deck, monocle, an infinite canvas and `auto` (chosen from the
   window count), per workspace; floating windows, fullscreen, scratchpad, snap
   zones, picture-in-picture and window groups.
 - **Looks:** five designs (`material`, `glass`, `flat`, `neon`, `minimal`) drawn
@@ -305,7 +306,11 @@ Known gaps, deliberately out of this milestone (see `docs/ARCHITECTURE.md`):
   been run on the target hardware from a TTY.
 - Only window positions animate: there are no closing transitions, and client
   sizes still jump to their target. Animated cursors show their first frame.
-- Screencopy, input-method, XWayland and portal backends are not implemented.
+- X11 applications run through `xwayland-satellite` when it is installed
+  (`behavior.xwayland`, on by default; not in the lite edition).
+- `wlr-screencopy` serves screenshots (`grim`) and, through
+  `xdg-desktop-portal-wlr`, screen sharing; frames are shared-memory only (no
+  dmabuf). Input methods are not implemented.
   Layer-shell keyboard focus and exclusive zones are tested headlessly but not
   yet checked with real bars and launchers.
 - Blur is not drawn. On Intel HD Graphics the faint edge of shadows shows a
@@ -434,6 +439,55 @@ keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
 
+### Arranging windows
+
+Each workspace is either tiled automatically or an infinite canvas:
+
+| Press | Arrangement |
+|---|---|
+| `super+alt+i` | infinite canvas on/off |
+| `super+alt+0` | pointer tiling (default): a new window splits the window under the pointer, on the pointer's side, like Hyprland |
+| `super+alt+1` | Fibonacci spiral |
+| `super+alt+2` | dwindle |
+| `super+alt+3` | master-stack |
+| `super+alt+4` | center-tile |
+| `super+alt+5` | grid |
+| `super+alt+6` | deck |
+| `super+alt+7` | monocle |
+| `super+alt+8` | scrolling columns (niri) |
+
+On the infinite canvas windows float wherever you put them, beyond the edges
+of the screen. A new window opens centred on the pointer; if a window is
+already there, it opens right beside it instead of on top. Turning the canvas
+on keeps the current arrangement; turning it off tiles everything again with
+the layout used before and resets the view.
+
+The Fn key cannot be bound: laptops handle it in the keyboard firmware and
+never send it to the system, so no compositor sees it.
+
+The view of the windows is a camera you move with the mouse, as on
+driftwm:
+
+| Do this | To |
+|---|---|
+| `super+wheel`, or the wheel over the empty background | zoom in and out at the pointer (the spot under it stays put) |
+| drag the empty background with the left button | pan the view |
+| two fingers on a touchpad over the background | pan the view |
+| pinch with three fingers | zoom at the pointer |
+| `super+shift+equal` / `super+shift+minus` | zoom in / out at the pointer |
+| `super+0` | back to the plain view |
+
+Zooming out shows the whole row of columns. Panels and the pointer keep
+their size, clicks and typing still reach the window under the pointer, and
+while the view is moved windows get plain square borders. `zoom
+in|out|reset` works from bindings and `veyronctl`.
+
+Touchpad gestures (on by default, `behavior.touchpad_gestures`): a
+three-finger swipe moves between columns (sideways) or workspaces (up and
+down), a four-finger swipe walks the workspace grid in any direction, and the
+view follows your fingers. Two-finger pinches and scrolling reach the app
+under the pointer, so browsers and image viewers zoom as usual.
+
 Lock and idle work with the usual tools, for example
 `startup = ["waybar", "swayidle -w timeout 300 swaylock before-sleep swaylock"]`.
 
@@ -503,7 +557,8 @@ Default keybindings (all configurable):
 | `super+ctrl+comma` / `super+ctrl+period` | move the active workspace to the left / right monitor |
 | `super+m` | maximize / restore the focused window |
 | `super+o` | pin the focused window to every workspace |
-| `super+wheel_down` / `super+wheel_up` | next / previous workspace |
+| `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | next / previous workspace |
+| `super+wheel` | zoom at the pointer |
 | `super+r` | reload the configuration |
 | `super+shift+e` | quit |
 
@@ -677,7 +732,7 @@ Window-management extras borrowed from other compositors:
 | `maximize` | `super+m` | fill the usable area (bars stay visible), again to restore; the title bar button does the same |
 | `pin` | `super+o` | float the window and keep it on every workspace (Hyprland `pin`, COSMIC sticky) |
 | `mark <name>` / `focus-mark <name>` / `unmark [name]` | | name a window and jump back to it from anywhere (sway/i3 marks) |
-| `workspace next\|prev` | `super+wheel_down` / `super+wheel_up` | wheel chords: `wheel_up`, `wheel_down`, `wheel_left`, `wheel_right` with any modifiers |
+| `workspace next\|prev` | `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | wheel chords: `wheel_up`, `wheel_down`, `wheel_left`, `wheel_right` with any modifiers |
 
 More behaviour from other compositors, all off by default:
 
@@ -685,6 +740,8 @@ More behaviour from other compositors, all off by default:
 [behavior]
 focus_follows_mouse = true   # focus the window under the pointer
 cursor_hide_after = 5        # hide an idle pointer after 5 seconds
+remove_empty_workspaces = false  # on by default: empty workspaces at the end
+                             # of the list (cells you walked through) go away
 
 [theme]
 dim_inactive = 0.25          # darken unfocused windows (Hyprland dim_inactive)

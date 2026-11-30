@@ -69,8 +69,10 @@ struct Harness {
 }
 
 impl Harness {
+    /// The scrolling strip: these tests were written against it, before the
+    /// pointer-driven tree became the default layout.
     fn start(test: &str, width: i32, height: i32) -> Self {
-        Self::start_with_config(test, width, height, "")
+        Self::start_with_config(test, width, height, "[layout]\nmode = \"scroll\"\n")
     }
 
     fn start_with_config(test: &str, width: i32, height: i32, config: &str) -> Self {

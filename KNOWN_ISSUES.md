@@ -45,8 +45,17 @@
 - Snap zones, picture-in-picture, window groups and smart focus are implemented
   and tested in the core, and reach the compositor through the snapshot, but
   they have not been exercised in a nested session.
-- Touchpad gestures and an exposé-style workspace overview are not implemented:
-  the input layer forwards no swipe/hold events and there is no overview grid.
+- Pointer tiling (`tree`) moves focus and windows in list order, not by
+  direction across the split tree, and has no resize of a split yet; splits
+  are always half and half.
+- Canvas zoom scales client buffers, so zoomed-in text is blurry, and
+  zoomed windows lose the shader decorations (rounded corners, shadows).
+  Pointer input while zoomed was checked by reasoning and code paths, not
+  yet clicked through on hardware; drag-to-move uses canvas coordinates.
+- Touchpad swipes act once when the fingers lift; the view does not follow
+  the fingers continuously as in niri. Gestures were tested through the
+  recogniser's unit tests only, not yet on a physical touchpad. There is no
+  exposé-style overview grid.
 - Veyron Profiles are parsed, validated and applied by the core and accepted by
   the action/IPC grammar; `super+p` cycles them with `profile next`. The
   renderer still ignores the motion settings a profile can change.
@@ -74,7 +83,7 @@
   expects the surface's global origin, so clients saw wrong local coordinates;
   this is fixed and subsurfaces/popups under the pointer are now resolved.
 - The workspace overview is geometry plus IPC (`veyronctl overview`); the
-  compositor does not draw an overview surface, and no gesture input is wired.
+  compositor does not draw an overview surface.
 - Smart workspace placement is off by default (`behavior.smart_workspace`). It
   learns from windows the core itself places and focuses, keeps one entry per
   app id (no title granularity), and never overrides a rule that pins a
@@ -91,9 +100,13 @@
   workspaces and viewports, monitor-directed focus and window/workspace moves)
   but both backends still create a single output, so per-monitor rendering is
   untested.
-- XWayland, portal services (screen sharing), screencopy, input methods, a
-  stable external shell API, plugin isolation and multi-monitor output are not
-  supported.
+- XWayland needs the external `xwayland-satellite` binary; without it X11
+  applications do not open.
+- Screencopy offers shared-memory buffers only: no dmabuf frames, so screen
+  sharing copies every frame through the CPU. Captures fail while the session
+  is locked and in headless mode.
+- Input methods, a stable external shell API, plugin isolation and
+  multi-monitor output are not supported.
 - No target-machine runtime baseline for RAM, CPU, frame pacing, startup or
   input latency has been measured. Do not make performance claims.
 - IPC is local to the user's runtime directory and has message bounds and

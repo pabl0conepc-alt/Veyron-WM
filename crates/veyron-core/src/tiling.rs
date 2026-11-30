@@ -9,7 +9,13 @@
 //!   geometry stays in [`crate::layout::ScrollLayout`], which also owns the
 //!   column/focus order for every layout.
 //! - [`LayoutKind::MasterStack`] gives one master window and a stack.
-//! - [`LayoutKind::Dwindle`] splits the screen recursively (spiral).
+//! - [`LayoutKind::Tree`] splits the window under the pointer, on the side
+//!   the pointer is on (Hyprland's dwindle); the split tree lives in the
+//!   workspace (see [`crate::bsp`]).
+//! - [`LayoutKind::Dwindle`] splits the screen recursively, each new window
+//!   taking the right or bottom half of the rest.
+//! - [`LayoutKind::Spiral`] is the Fibonacci spiral: the side of each new
+//!   half turns left, top, right, bottom.
 //! - [`LayoutKind::Grid`] arranges windows in a near-square grid.
 //! - [`LayoutKind::CenterTile`] centres the master between two stack columns.
 //! - [`LayoutKind::Deck`] is master-stack showing one stack window at a time.
@@ -43,8 +49,14 @@ pub enum LayoutKind {
     Scroll,
     /// One master window on the left, the rest stacked on the right.
     MasterStack,
-    /// Recursive spiral splits, alternating between the two axes.
+    /// Split the window under the pointer on the pointer's side (Hyprland).
+    Tree,
+    /// Recursive splits alternating between the two axes, every new half on
+    /// the right or at the bottom.
     Dwindle,
+    /// Fibonacci spiral: like dwindle, but the new half turns around the
+    /// screen (left, top, right, bottom).
+    Spiral,
     /// A near-square grid; the last row is stretched to fill the width.
     Grid,
     /// The master in a centred column, the stack alternating between a right
@@ -66,7 +78,7 @@ impl LayoutKind {
     ///
     /// The original four keep their order so existing muscle memory still
     /// works; the newer layouts follow `auto`.
-    pub const SELECTABLE: [LayoutKind; 9] = [
+    pub const SELECTABLE: [LayoutKind; 11] = [
         LayoutKind::Scroll,
         LayoutKind::MasterStack,
         LayoutKind::Dwindle,
@@ -75,6 +87,8 @@ impl LayoutKind {
         LayoutKind::CenterTile,
         LayoutKind::Deck,
         LayoutKind::Monocle,
+        LayoutKind::Tree,
+        LayoutKind::Spiral,
         LayoutKind::Floating,
     ];
 
@@ -83,7 +97,9 @@ impl LayoutKind {
         match value.trim().to_ascii_lowercase().as_str() {
             "scroll" | "scrolling" | "strip" => Some(LayoutKind::Scroll),
             "master" | "master-stack" | "masterstack" | "ms" => Some(LayoutKind::MasterStack),
-            "dwindle" | "spiral" | "recursive" => Some(LayoutKind::Dwindle),
+            "tree" | "mouse" | "bsp" | "hyprland" => Some(LayoutKind::Tree),
+            "dwindle" | "recursive" => Some(LayoutKind::Dwindle),
+            "spiral" | "fibonacci" => Some(LayoutKind::Spiral),
             "grid" | "gapless-grid" => Some(LayoutKind::Grid),
             "center-tile" | "centertile" | "center_tile" | "centered-master" => {
                 Some(LayoutKind::CenterTile)
@@ -100,7 +116,9 @@ impl LayoutKind {
         match self {
             LayoutKind::Scroll => "scroll",
             LayoutKind::MasterStack => "master-stack",
+            LayoutKind::Tree => "tree",
             LayoutKind::Dwindle => "dwindle",
+            LayoutKind::Spiral => "spiral",
             LayoutKind::Grid => "grid",
             LayoutKind::CenterTile => "center-tile",
             LayoutKind::Deck => "deck",
@@ -195,11 +213,15 @@ pub fn arrange(
     match kind {
         LayoutKind::MasterStack => master_stack(windows, viewport, gap, master_ratio),
         LayoutKind::Dwindle => dwindle(windows, viewport, gap),
+        LayoutKind::Spiral => spiral(windows, viewport, gap),
         LayoutKind::Grid => grid(windows, viewport, gap),
         LayoutKind::CenterTile => center_tile(windows, viewport, gap, master_ratio),
         LayoutKind::Deck => deck(windows, shown, viewport, gap, master_ratio),
         LayoutKind::Monocle => monocle(windows, shown, viewport),
-        LayoutKind::Scroll | LayoutKind::Floating | LayoutKind::Auto => Vec::new(),
+        // The tree is per workspace state, placed by the window manager.
+        LayoutKind::Tree | LayoutKind::Scroll | LayoutKind::Floating | LayoutKind::Auto => {
+            Vec::new()
+        }
     }
 }
 
@@ -281,6 +303,43 @@ fn dwindle_into(
         rect: first,
     });
     dwindle_into(&windows[1..], rest, gap, !horizontal, placements);
+}
+
+/// Fibonacci spiral: each window takes half of the area left, and the side
+/// that half is on turns left, top, right, bottom, so the windows wind
+/// inwards around the screen.
+fn spiral(windows: &[WindowId], viewport: Rect, gap: i32) -> Vec<Placement> {
+    let mut placements = Vec::with_capacity(windows.len());
+    if windows.is_empty() || viewport.is_empty() {
+        return placements;
+    }
+    let gap = gap.max(0);
+    let mut rest = viewport;
+    for (index, window) in windows.iter().enumerate() {
+        if index + 1 == windows.len() {
+            placements.push(Placement {
+                window: *window,
+                rect: rest,
+            });
+            break;
+        }
+        // Even steps split side by side, odd steps one above the other; the
+        // new window takes the first half for left/top, the second for
+        // right/bottom.
+        let horizontal = index % 2 == 0;
+        let (first, second) = split(rest, gap, horizontal);
+        let (taken, left) = if index % 4 < 2 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        placements.push(Placement {
+            window: *window,
+            rect: taken,
+        });
+        rest = left;
+    }
+    placements
 }
 
 /// Rows of up to `ceil(sqrt(n))` windows; the last row may hold fewer windows,
@@ -431,7 +490,7 @@ fn spans(start: i32, length: i32, count: usize, gap: i32) -> Vec<(i32, i32)> {
 ///
 /// Both halves keep at least one pixel, so degenerate viewports cannot produce
 /// empty windows or a stuck recursion.
-fn split(rect: Rect, gap: i32, horizontal: bool) -> (Rect, Rect) {
+pub(crate) fn split(rect: Rect, gap: i32, horizontal: bool) -> (Rect, Rect) {
     if horizontal {
         let gap = gap.min(rect.w.saturating_sub(2)).max(0);
         let usable = (rect.w - gap).max(2);
@@ -475,7 +534,9 @@ mod tests {
             LayoutKind::parse("Master-Stack"),
             Some(LayoutKind::MasterStack)
         );
-        assert_eq!(LayoutKind::parse("spiral"), Some(LayoutKind::Dwindle));
+        assert_eq!(LayoutKind::parse("spiral"), Some(LayoutKind::Spiral));
+        assert_eq!(LayoutKind::parse("fibonacci"), Some(LayoutKind::Spiral));
+        assert_eq!(LayoutKind::parse("hyprland"), Some(LayoutKind::Tree));
         assert_eq!(LayoutKind::parse("nope"), None);
     }
 
@@ -786,6 +847,34 @@ mod tests {
         let cramped = spans(0, 10, 3, 8);
         assert_eq!(cramped, vec![(0, 1), (4, 1), (8, 2)]);
         assert!(cramped.iter().all(|(_, size)| *size >= 1));
+    }
+
+    #[test]
+    fn spiral_turns_the_new_half_around_the_screen() {
+        let viewport = Rect::new(0, 0, 1000, 600);
+        let placements = arrange(LayoutKind::Spiral, &ids(5), None, viewport, 8, 0.6);
+        assert_eq!(placements.len(), 5);
+        // Left half, then the top of the rest, then its right, then bottom.
+        assert_eq!(placements[0].rect, Rect::new(0, 0, 496, 600));
+        assert_eq!(placements[1].rect, Rect::new(504, 0, 496, 296));
+        assert_eq!(placements[2].rect, Rect::new(756, 304, 244, 296));
+        assert_eq!(placements[3].rect, Rect::new(504, 456, 244, 144));
+        assert_eq!(placements[4].rect, Rect::new(504, 304, 244, 144));
+
+        let area: i64 = placements
+            .iter()
+            .map(|placement| i64::from(placement.rect.w) * i64::from(placement.rect.h))
+            .sum();
+        assert!(area > 1000 * 600 * 9 / 10, "the spiral fills the screen");
+        for (index, placement) in placements.iter().enumerate() {
+            for other in &placements[index + 1..] {
+                assert_eq!(
+                    placement.rect.intersection(other.rect),
+                    None,
+                    "spiral tiles never overlap"
+                );
+            }
+        }
     }
 
     #[test]

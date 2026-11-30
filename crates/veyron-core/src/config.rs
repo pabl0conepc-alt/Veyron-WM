@@ -190,6 +190,16 @@ pub struct Behavior {
     pub focus_follows_mouse: bool,
     /// Hide the pointer after this many seconds without motion (0: never).
     pub cursor_hide_after: u32,
+    /// Remove a workspace once it is empty and no longer active, so walking
+    /// the grid does not leave empty cells behind. The origin cell, the
+    /// `[[workspaces]]` presets and the special workspace always stay.
+    pub remove_empty_workspaces: bool,
+    /// Run X11 applications through `xwayland-satellite` when it is
+    /// installed. Has no effect in the lite edition.
+    pub xwayland: bool,
+    /// Three- and four-finger touchpad swipes move between columns and
+    /// workspaces in a standalone session; other gestures reach clients.
+    pub touchpad_gestures: bool,
 }
 
 impl Default for Behavior {
@@ -199,6 +209,9 @@ impl Default for Behavior {
             smart_workspace: false,
             focus_follows_mouse: false,
             cursor_hide_after: 0,
+            remove_empty_workspaces: true,
+            xwayland: true,
+            touchpad_gestures: true,
         }
     }
 }
@@ -297,6 +310,9 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+shift+4", "move-to-workspace 4"),
     ("super+shift+5", "move-to-workspace 5"),
     ("super+shift+c", "center-floating"),
+    ("super+shift+equal", "zoom in"),
+    ("super+shift+minus", "zoom out"),
+    ("super+0", "zoom reset"),
     ("super+ctrl+minus", "gaps -4"),
     ("super+ctrl+equal", "gaps 4"),
     ("super+alt+minus", "opacity -10"),
@@ -305,10 +321,24 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+shift+t", "theme next"),
     ("super+ctrl+t", "theme variant next"),
     ("super+alt+t", "theme design next"),
+    // Window arrangement: the infinite canvas, or one of the automatic
+    // layouts (`super+alt+0` is the pointer-driven tree, the default).
+    ("super+alt+i", "infinite"),
+    ("super+alt+1", "layout spiral"),
+    ("super+alt+2", "layout dwindle"),
+    ("super+alt+3", "layout master-stack"),
+    ("super+alt+4", "layout center-tile"),
+    ("super+alt+5", "layout grid"),
+    ("super+alt+6", "layout deck"),
+    ("super+alt+7", "layout monocle"),
+    ("super+alt+8", "layout scroll"),
+    ("super+alt+0", "layout tree"),
     ("super+m", "maximize"),
     ("super+o", "pin"),
-    ("super+wheel_down", "workspace next"),
-    ("super+wheel_up", "workspace prev"),
+    ("super+wheel_up", "zoom in"),
+    ("super+wheel_down", "zoom out"),
+    ("super+ctrl+wheel_down", "workspace next"),
+    ("super+ctrl+wheel_up", "workspace prev"),
     ("super+r", "reload"),
     ("super+shift+e", "quit"),
 ];
