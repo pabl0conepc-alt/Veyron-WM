@@ -297,6 +297,9 @@ pub enum Action {
     ToggleInfinite,
     /// Open the preferred terminal: `$TERMINAL`, or the first one installed.
     Terminal,
+    /// Open or close the app launcher (`behavior.launcher`), by default on a
+    /// tap of the super key.
+    Launcher,
     /// Run a shell command.
     Spawn { command: String },
     /// Reload the configuration file.
@@ -561,6 +564,7 @@ impl Action {
                 },
             }),
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
+            "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
             "spawn" | "exec" => {
                 if rest.is_empty() {
                     return Err(ActionParseError::new("spawn needs a command"));
@@ -663,6 +667,7 @@ impl fmt::Display for Action {
             Action::Theme { op } => write!(f, "theme {op}"),
             Action::Zoom { op } => write!(f, "zoom {op}"),
             Action::ToggleInfinite => f.write_str("infinite"),
+            Action::Launcher => f.write_str("launcher"),
             Action::Terminal => f.write_str("terminal"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
@@ -691,6 +696,7 @@ mod tests {
             Action::Zoom { op: ZoomOp::Out },
             Action::Zoom { op: ZoomOp::Reset },
             Action::ToggleInfinite,
+            Action::Launcher,
             Action::CanvasPan { dx: 40, dy: -20 },
             Action::Focus {
                 direction: Direction::Left,

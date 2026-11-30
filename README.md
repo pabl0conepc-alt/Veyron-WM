@@ -439,6 +439,20 @@ keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
 
+### Launching apps
+
+Tap `super` on its own (press and release it without typing, clicking or
+scrolling meanwhile) to open a small app launcher in the middle of the screen:
+the system's apps with a search field. Tap again to close it. It is fuzzel in
+Veyron's theme colours when installed (`pacman -S fuzzel`), otherwise wofi,
+rofi or bemenu.
+
+```toml
+[behavior]
+super_tap = "launcher"            # any action; "" turns the tap off
+launcher = "wofi --show drun"     # your own launcher; "" picks one
+```
+
 ### Arranging windows
 
 Each workspace is either tiled automatically or an infinite canvas:
