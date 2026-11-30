@@ -92,8 +92,7 @@
   but both backends still create a single output, so per-monitor rendering is
   untested.
 - XWayland needs the external `xwayland-satellite` binary; without it X11
-  applications do not open. The satellite warns that Veyron offers neither
-  `xdg-activation` nor `fractional-scale`.
+  applications do not open.
 - Screencopy offers shared-memory buffers only: no dmabuf frames, so screen
   sharing copies every frame through the CPU. Captures fail while the session
   is locked and in headless mode.

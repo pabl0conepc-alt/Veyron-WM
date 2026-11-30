@@ -401,6 +401,11 @@ pub struct Veyron {
     /// `wp_viewporter`: clients crop and scale buffers (video players,
     /// browsers) without copying them.
     _viewporter_state: ViewporterState,
+    /// `xdg-activation`: clients hand focus to each other (a link opening
+    /// the browser, a notification raising its app).
+    activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// `fractional-scale`: every surface is told its preferred scale (1).
+    _fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     display_handle: DisplayHandle,
     /// Kept alive so the `wl_output`/`zxdg_output` globals stay registered.
     _output_manager_state: OutputManagerState,
@@ -643,6 +648,10 @@ impl Veyron {
         let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle);
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
+        let activation_state =
+            smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        let fractional_scale_state =
+            smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
@@ -697,6 +706,8 @@ impl Veyron {
             _idle_inhibit_state: idle_inhibit_state,
             idle_inhibitors: Default::default(),
             _viewporter_state: viewporter_state,
+            activation_state,
+            _fractional_scale_state: fractional_scale_state,
             display_handle: dh.clone(),
             _output_manager_state: output_manager_state,
             layer_shell_state,
@@ -3249,6 +3260,60 @@ smithay::delegate_seat!(Veyron);
 smithay::delegate_data_device!(Veyron);
 smithay::delegate_primary_selection!(Veyron);
 smithay::delegate_viewporter!(Veyron);
+
+/// How long an activation token stays valid. Long enough for an app to
+/// start, short enough that a stale token cannot steal focus later.
+const ACTIVATION_TOKEN_LIFETIME: Duration = Duration::from_secs(10);
+
+impl smithay::wayland::xdg_activation::XdgActivationHandler for Veyron {
+    fn activation_state(&mut self) -> &mut smithay::wayland::xdg_activation::XdgActivationState {
+        &mut self.activation_state
+    }
+
+    fn request_activation(
+        &mut self,
+        token: smithay::wayland::xdg_activation::XdgActivationToken,
+        token_data: smithay::wayland::xdg_activation::XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        self.activation_state.remove_token(&token);
+        if token_data.timestamp.elapsed() > ACTIVATION_TOKEN_LIFETIME || self.lock.is_locked() {
+            return;
+        }
+        let Some(id) = self
+            .windows
+            .iter()
+            .find(|(_, window)| {
+                window
+                    .toplevel()
+                    .is_some_and(|toplevel| toplevel.wl_surface() == &surface)
+            })
+            .map(|(id, _)| *id)
+        else {
+            return;
+        };
+        // Activation may switch to the window's workspace, like a click on
+        // a taskbar entry.
+        if self.wm.focus_window(id) {
+            self.sync_layout();
+            self.sync_focus();
+            self.needs_redraw = true;
+        }
+    }
+}
+smithay::delegate_xdg_activation!(Veyron);
+
+impl smithay::wayland::fractional_scale::FractionalScaleHandler for Veyron {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        // Outputs are unscaled; say so instead of leaving clients guessing.
+        with_states(&surface, |states| {
+            smithay::wayland::fractional_scale::with_fractional_scale(states, |scale| {
+                scale.set_preferred_scale(1.0);
+            });
+        });
+    }
+}
+smithay::delegate_fractional_scale!(Veyron);
 smithay::delegate_output!(Veyron);
 
 #[cfg(test)]
