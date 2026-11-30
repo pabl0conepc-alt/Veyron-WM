@@ -292,6 +292,9 @@ pub enum Action {
     /// Zoom the view of the windows in or out around the pointer; panels
     /// and the pointer itself keep their size.
     Zoom { op: ZoomOp },
+    /// Turn the active workspace into an infinite canvas (windows float at
+    /// any position, new ones open at the pointer) or back to its tiling.
+    ToggleInfinite,
     /// Open the preferred terminal: `$TERMINAL`, or the first one installed.
     Terminal,
     /// Run a shell command.
@@ -546,6 +549,9 @@ impl Action {
             "theme" => Ok(Action::Theme {
                 op: ThemeOp::parse(rest)?,
             }),
+            "infinite" | "toggle-infinite" | "canvas-mode" => {
+                without_argument(rest, Action::ToggleInfinite)
+            }
             "zoom" => Ok(Action::Zoom {
                 op: match rest.to_ascii_lowercase().as_str() {
                     "in" | "+" => ZoomOp::In,
@@ -656,6 +662,7 @@ impl fmt::Display for Action {
             Action::Opacity { delta } => write!(f, "opacity {delta}"),
             Action::Theme { op } => write!(f, "theme {op}"),
             Action::Zoom { op } => write!(f, "zoom {op}"),
+            Action::ToggleInfinite => f.write_str("infinite"),
             Action::Terminal => f.write_str("terminal"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
@@ -683,6 +690,7 @@ mod tests {
             Action::Zoom { op: ZoomOp::In },
             Action::Zoom { op: ZoomOp::Out },
             Action::Zoom { op: ZoomOp::Reset },
+            Action::ToggleInfinite,
             Action::CanvasPan { dx: 40, dy: -20 },
             Action::Focus {
                 direction: Direction::Left,

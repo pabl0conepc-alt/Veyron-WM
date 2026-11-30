@@ -45,6 +45,9 @@
 - Snap zones, picture-in-picture, window groups and smart focus are implemented
   and tested in the core, and reach the compositor through the snapshot, but
   they have not been exercised in a nested session.
+- Pointer tiling (`tree`) moves focus and windows in list order, not by
+  direction across the split tree, and has no resize of a split yet; splits
+  are always half and half.
 - Canvas zoom scales client buffers, so zoomed-in text is blurry, and
   zoomed windows lose the shader decorations (rounded corners, shadows).
   Pointer input while zoomed was checked by reasoning and code paths, not

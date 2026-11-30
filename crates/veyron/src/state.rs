@@ -1246,6 +1246,13 @@ impl Veyron {
             }
         }
 
+        // Where a new window opens: the tree splits the window under the
+        // pointer, the infinite canvas centres it there.
+        let canvas = self.to_canvas(location);
+        self.wm.set_pointer_hint(Some(VPoint::new(
+            canvas.x.round() as i32,
+            canvas.y.round() as i32,
+        )));
         let (target, location) = self.pointer_target(location);
         let serial = SERIAL_COUNTER.next_serial();
         // The handle is cloned so the immutable borrow of the field does not

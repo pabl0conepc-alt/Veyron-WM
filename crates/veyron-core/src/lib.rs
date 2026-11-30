@@ -20,7 +20,9 @@
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod bsp;
 pub mod camera;
+pub mod canvas;
 pub mod config;
 pub mod geometry;
 pub mod gesture;

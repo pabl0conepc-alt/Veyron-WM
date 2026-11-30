@@ -26,8 +26,9 @@ switched at runtime with `veyronctl theme …`.</sub>
 
 ## Highlights
 
-- **Layouts:** endless scrolling columns, master-stack, dwindle, grid,
-  center-tile, deck, monocle, floating workspaces and `auto` (chosen from the
+- **Layouts:** pointer-driven tiling like Hyprland (the default), a
+  Fibonacci spiral, endless scrolling columns, master-stack, dwindle, grid,
+  center-tile, deck, monocle, an infinite canvas and `auto` (chosen from the
   window count), per workspace; floating windows, fullscreen, scratchpad, snap
   zones, picture-in-picture and window groups.
 - **Looks:** five designs (`material`, `glass`, `flat`, `neon`, `minimal`) drawn
@@ -437,6 +438,32 @@ unless `[input]` sets one:
 keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
+
+### Arranging windows
+
+Each workspace is either tiled automatically or an infinite canvas:
+
+| Press | Arrangement |
+|---|---|
+| `super+alt+i` | infinite canvas on/off |
+| `super+alt+0` | pointer tiling (default): a new window splits the window under the pointer, on the pointer's side, like Hyprland |
+| `super+alt+1` | Fibonacci spiral |
+| `super+alt+2` | dwindle |
+| `super+alt+3` | master-stack |
+| `super+alt+4` | center-tile |
+| `super+alt+5` | grid |
+| `super+alt+6` | deck |
+| `super+alt+7` | monocle |
+| `super+alt+8` | scrolling columns (niri) |
+
+On the infinite canvas windows float wherever you put them, beyond the edges
+of the screen. A new window opens centred on the pointer; if a window is
+already there, it opens right beside it instead of on top. Turning the canvas
+on keeps the current arrangement; turning it off tiles everything again with
+the layout used before and resets the view.
+
+The Fn key cannot be bound: laptops handle it in the keyboard firmware and
+never send it to the system, so no compositor sees it.
 
 The view of the windows is a camera you move with the mouse, as on
 driftwm:

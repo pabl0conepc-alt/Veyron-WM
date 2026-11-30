@@ -62,7 +62,7 @@ impl Default for LayoutConfig {
             default_column_ratio: 0.5,
             min_column_ratio: 0.2,
             max_column_ratio: 1.0,
-            mode: LayoutKind::Scroll,
+            mode: LayoutKind::Tree,
             smart_gaps: false,
             master_ratio: 0.6,
             center_focused_column: CenterFocusedColumn::Never,
