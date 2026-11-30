@@ -45,8 +45,10 @@
 - Snap zones, picture-in-picture, window groups and smart focus are implemented
   and tested in the core, and reach the compositor through the snapshot, but
   they have not been exercised in a nested session.
-- Touchpad gestures and an exposé-style workspace overview are not implemented:
-  the input layer forwards no swipe/hold events and there is no overview grid.
+- Touchpad swipes act once when the fingers lift; the view does not follow
+  the fingers continuously as in niri. Gestures were tested through the
+  recogniser's unit tests only, not yet on a physical touchpad. There is no
+  exposé-style overview grid.
 - Veyron Profiles are parsed, validated and applied by the core and accepted by
   the action/IPC grammar; `super+p` cycles them with `profile next`. The
   renderer still ignores the motion settings a profile can change.
@@ -74,7 +76,7 @@
   expects the surface's global origin, so clients saw wrong local coordinates;
   this is fixed and subsurfaces/popups under the pointer are now resolved.
 - The workspace overview is geometry plus IPC (`veyronctl overview`); the
-  compositor does not draw an overview surface, and no gesture input is wired.
+  compositor does not draw an overview surface.
 - Smart workspace placement is off by default (`behavior.smart_workspace`). It
   learns from windows the core itself places and focuses, keeps one entry per
   app id (no title granularity), and never overrides a rule that pins a

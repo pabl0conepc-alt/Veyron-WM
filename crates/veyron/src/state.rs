@@ -421,6 +421,10 @@ pub struct Veyron {
     _seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
     pointer: PointerHandle<Self>,
+    /// Three- and four-finger touchpad swipe in progress.
+    swipe: veyron_core::SwipeTracker,
+    /// `pointer-gestures`: pinch and hold reach clients.
+    _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
 
     output: Output,
     space: Space<Window>,
@@ -650,6 +654,8 @@ impl Veyron {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        let pointer_gestures_state =
+            smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let fractional_scale_state =
             smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -708,6 +714,8 @@ impl Veyron {
             _viewporter_state: viewporter_state,
             activation_state,
             _fractional_scale_state: fractional_scale_state,
+            swipe: veyron_core::SwipeTracker::default(),
+            _pointer_gestures_state: pointer_gestures_state,
             display_handle: dh.clone(),
             _output_manager_state: output_manager_state,
             layer_shell_state,
@@ -914,6 +922,119 @@ impl Veyron {
             }
             InputEvent::PointerButton { event } => self.on_pointer_button::<B>(&event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
+            InputEvent::GestureSwipeBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                let claimed = self.wm.config().behavior.touchpad_gestures
+                    && !self.lock.is_locked()
+                    && self.swipe.begin(event.fingers());
+                if !claimed {
+                    let pointer = self.pointer.clone();
+                    pointer.gesture_swipe_begin(
+                        self,
+                        &smithay::input::pointer::GestureSwipeBeginEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            fingers: event.fingers(),
+                        },
+                    );
+                }
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                use smithay::backend::input::GestureSwipeUpdateEvent;
+                if self.swipe.active() {
+                    self.swipe.update(event.delta_x(), event.delta_y());
+                } else {
+                    let pointer = self.pointer.clone();
+                    pointer.gesture_swipe_update(
+                        self,
+                        &smithay::input::pointer::GestureSwipeUpdateEvent {
+                            time: event.time_msec(),
+                            delta: event.delta(),
+                        },
+                    );
+                }
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                if self.swipe.active() {
+                    if let Some(action) = self.swipe.end(event.cancelled()) {
+                        self.apply_action(action);
+                    }
+                } else {
+                    let pointer = self.pointer.clone();
+                    pointer.gesture_swipe_end(
+                        self,
+                        &smithay::input::pointer::GestureSwipeEndEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            cancelled: event.cancelled(),
+                        },
+                    );
+                }
+            }
+            // Pinch and hold always belong to the client under the pointer
+            // (zoom in a browser or an image viewer).
+            InputEvent::GesturePinchBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                let pointer = self.pointer.clone();
+                pointer.gesture_pinch_begin(
+                    self,
+                    &smithay::input::pointer::GesturePinchBeginEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                        fingers: event.fingers(),
+                    },
+                );
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                use smithay::backend::input::GesturePinchUpdateEvent;
+                let pointer = self.pointer.clone();
+                pointer.gesture_pinch_update(
+                    self,
+                    &smithay::input::pointer::GesturePinchUpdateEvent {
+                        time: event.time_msec(),
+                        delta: event.delta(),
+                        scale: event.scale(),
+                        rotation: event.rotation(),
+                    },
+                );
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                let pointer = self.pointer.clone();
+                pointer.gesture_pinch_end(
+                    self,
+                    &smithay::input::pointer::GesturePinchEndEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                        cancelled: event.cancelled(),
+                    },
+                );
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                let pointer = self.pointer.clone();
+                pointer.gesture_hold_begin(
+                    self,
+                    &smithay::input::pointer::GestureHoldBeginEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                        fingers: event.fingers(),
+                    },
+                );
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                let pointer = self.pointer.clone();
+                pointer.gesture_hold_end(
+                    self,
+                    &smithay::input::pointer::GestureHoldEndEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                        cancelled: event.cancelled(),
+                    },
+                );
+            }
             _ => {}
         }
     }
@@ -3314,6 +3435,7 @@ impl smithay::wayland::fractional_scale::FractionalScaleHandler for Veyron {
     }
 }
 smithay::delegate_fractional_scale!(Veyron);
+smithay::delegate_pointer_gestures!(Veyron);
 smithay::delegate_output!(Veyron);
 
 #[cfg(test)]

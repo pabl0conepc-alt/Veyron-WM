@@ -22,6 +22,7 @@
 pub mod action;
 pub mod config;
 pub mod geometry;
+pub mod gesture;
 pub mod groups;
 pub mod hotcorner;
 pub mod input;
@@ -44,6 +45,7 @@ pub mod wm;
 pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp};
 pub use config::{Behavior, Binding, Config, ConfigError, Modifiers, WorkspacePreset};
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
+pub use gesture::SwipeTracker;
 pub use groups::{GroupId, GroupSet, WindowGroup};
 pub use hotcorner::{Corner, HotCorners};
 pub use input::InputConfig;

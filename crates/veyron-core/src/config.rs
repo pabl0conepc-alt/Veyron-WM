@@ -197,6 +197,9 @@ pub struct Behavior {
     /// Run X11 applications through `xwayland-satellite` when it is
     /// installed. Has no effect in the lite edition.
     pub xwayland: bool,
+    /// Three- and four-finger touchpad swipes move between columns and
+    /// workspaces in a standalone session; other gestures reach clients.
+    pub touchpad_gestures: bool,
 }
 
 impl Default for Behavior {
@@ -208,6 +211,7 @@ impl Default for Behavior {
             cursor_hide_after: 0,
             remove_empty_workspaces: true,
             xwayland: true,
+            touchpad_gestures: true,
         }
     }
 }

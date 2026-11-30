@@ -438,6 +438,12 @@ keyboard_layout = "br"
 keyboard_variant = "abnt2"
 ```
 
+Touchpad gestures (on by default, `behavior.touchpad_gestures`): a
+three-finger swipe moves between columns (sideways) or workspaces (up and
+down), a four-finger swipe walks the workspace grid in any direction, and the
+view follows your fingers. Pinch and two-finger gestures reach the app under
+the pointer, so browsers and image viewers zoom as usual.
+
 Lock and idle work with the usual tools, for example
 `startup = ["waybar", "swayidle -w timeout 300 swaylock before-sleep swaylock"]`.
 
