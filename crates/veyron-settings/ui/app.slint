@@ -118,14 +118,17 @@ component SettingCard inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 10px;
-            width: 300px;
+            min-width: 180px;
+            preferred-width: 300px;
+            horizontal-stretch: 0;
 
             if root.item.kind == 0: Switch {
                 checked: root.item.on;
                 toggled => { root.toggled(self.checked); }
             }
             if root.item.kind == 1: ComboBox {
-                width: 240px;
+                min-width: 150px;
+                preferred-width: 240px;
                 model: root.item.options;
                 current-index: root.item.choice;
                 selected => { root.chosen(self.current-index); }
@@ -133,7 +136,8 @@ component SettingCard inherits Rectangle {
             if root.item.kind == 2 || root.item.kind == 3: HorizontalLayout {
                 spacing: 10px;
                 Slider {
-                    width: 180px;
+                    min-width: 90px;
+                    preferred-width: 180px;
                     minimum: root.item.min;
                     maximum: root.item.max;
                     value: root.item.number;
@@ -152,7 +156,8 @@ component SettingCard inherits Rectangle {
                 }
             }
             if root.item.kind == 4: LineEdit {
-                width: 240px;
+                min-width: 150px;
+                preferred-width: 240px;
                 text: root.item.text;
                 accepted(text) => { root.edited(text); }
             }
@@ -230,7 +235,7 @@ export component App inherits Window {
     title: "Veyron Settings";
     preferred-width: 980px;
     preferred-height: 640px;
-    min-width: 720px;
+    min-width: 520px;
     min-height: 420px;
 
     in property <Theme> theme: {
@@ -278,7 +283,7 @@ export component App inherits Window {
 
         // Sidebar
         Rectangle {
-            width: 240px;
+            width: 196px;
             border-radius: 28px;
             background: root.theme.surface;
             VerticalLayout {

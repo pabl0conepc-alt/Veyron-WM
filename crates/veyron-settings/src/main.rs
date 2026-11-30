@@ -57,12 +57,25 @@ impl Lang {
     }
 }
 
-fn config_path() -> PathBuf {
+/// The value after `--name` (or `-short`) on the command line.
+fn argument(name: &str, short: &str) -> Option<String> {
     std::env::args()
-        .skip_while(|argument| argument != "--config" && argument != "-c")
+        .skip_while(|argument| argument != name && argument != short)
         .nth(1)
+}
+
+fn config_path() -> PathBuf {
+    argument("--config", "-c")
         .map(PathBuf::from)
         .unwrap_or_else(veyron_core::Config::default_path)
+}
+
+/// `--page <id>` opens the app on that page (`appearance`, `windows`,
+/// `behavior`, `input`, `shortcuts`, `startup`).
+fn start_page() -> i32 {
+    argument("--page", "-p")
+        .and_then(|id| PAGES.iter().position(|page| page.id == id))
+        .unwrap_or(0) as i32
 }
 
 /// The rows of `page` as the interface shows them.
@@ -283,6 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<Vec<_>>(),
     )));
     app.set_config_path(path.display().to_string().into());
+    app.set_current_page(start_page());
     app.set_reset_label(lang.pick(("Reset to default", "Voltar ao padrão")).into());
     app.set_add_label(lang.pick(("Add", "Adicionar")).into());
     app.set_reset_all_label(lang.pick(("Restore defaults", "Restaurar padrões")).into());
