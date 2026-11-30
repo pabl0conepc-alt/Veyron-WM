@@ -222,6 +222,8 @@ pub struct Effects {
     pub theme_changed: bool,
     /// Open the preferred terminal emulator.
     pub spawn_terminal: bool,
+    /// Open the app launcher, or close it when it is open.
+    pub toggle_launcher: bool,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
 }
@@ -1308,6 +1310,7 @@ impl Wm {
             Action::ReloadConfig => effects.reload_config = true,
             Action::Spawn { command } => effects.spawn.push(command),
             Action::Terminal => effects.spawn_terminal = true,
+            Action::Launcher => effects.toggle_launcher = true,
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();
                 workspace.focused_floating = None;

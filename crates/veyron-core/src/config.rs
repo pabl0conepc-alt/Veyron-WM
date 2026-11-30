@@ -200,6 +200,22 @@ pub struct Behavior {
     /// Three- and four-finger touchpad swipes move between columns and
     /// workspaces in a standalone session; other gestures reach clients.
     pub touchpad_gestures: bool,
+    /// Action run when the super key is pressed and released on its own
+    /// (nothing else typed, clicked or scrolled meanwhile). Empty: none.
+    pub super_tap: String,
+    /// App launcher command. Empty: the first installed of fuzzel (in the
+    /// theme's colours), wofi, rofi and bemenu.
+    pub launcher: String,
+}
+
+impl Behavior {
+    /// The action of a lone super tap, if one is configured.
+    pub fn super_tap_action(&self) -> Option<Action> {
+        let text = self.super_tap.trim();
+        (!text.is_empty())
+            .then(|| Action::parse(text).ok())
+            .flatten()
+    }
 }
 
 impl Default for Behavior {
@@ -212,6 +228,8 @@ impl Default for Behavior {
             remove_empty_workspaces: true,
             xwayland: true,
             touchpad_gestures: true,
+            super_tap: "launcher".to_string(),
+            launcher: String::new(),
         }
     }
 }
@@ -464,6 +482,10 @@ impl Config {
                 "behavior.cursor_hide_after is in seconds, at most 3600, got {}",
                 behavior.cursor_hide_after
             )));
+        }
+        if !behavior.super_tap.trim().is_empty() {
+            Action::parse(behavior.super_tap.trim())
+                .map_err(|error| ConfigError::Invalid(format!("behavior.super_tap: {error}")))?;
         }
         let hot_corners = raw.hot_corners.unwrap_or_default().validate()?;
         let input = raw.input.unwrap_or_default();
@@ -851,6 +873,16 @@ mod tests {
 
     #[test]
     fn focus_follows_mouse_is_off_by_default_and_can_be_enabled() {
+        assert_eq!(
+            Config::default().behavior.super_tap_action(),
+            Some(Action::Launcher),
+            "a super tap opens the launcher by default"
+        );
+        let off = Config::from_toml_str("[behavior]\nsuper_tap = \"\"\n").expect("empty");
+        assert_eq!(off.behavior.super_tap_action(), None);
+        let error = Config::from_toml_str("[behavior]\nsuper_tap = \"fly away\"\n")
+            .expect_err("unknown action");
+        assert!(error.to_string().contains("super_tap"), "{error}");
         assert!(!Config::default().behavior.focus_follows_mouse);
         let config = Config::from_toml_str("[behavior]\nfocus_follows_mouse = true\n")
             .expect("valid configuration");

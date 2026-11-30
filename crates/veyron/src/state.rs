@@ -505,6 +505,13 @@ pub struct Veyron {
     /// `wlr-screencopy` copies waiting for the next rendered frame.
     #[cfg(feature = "screencopy")]
     screencopy: Vec<screencopy::PendingCopy>,
+    /// Super is held and nothing else happened since it went down: its
+    /// release is a tap (`behavior.super_tap`).
+    super_armed: bool,
+    /// The keyboard filter saw a super tap; run its action after the event.
+    super_tapped: bool,
+    /// The running app launcher, so a second tap closes it.
+    launcher: Option<std::process::Child>,
     /// Set when the compositor should exit.
     pub exit: bool,
 }
@@ -777,6 +784,9 @@ impl Veyron {
             #[cfg(feature = "screencopy")]
             screencopy: Vec::new(),
             exit: false,
+            super_armed: false,
+            super_tapped: false,
+            launcher: None,
         };
 
         state.output.create_global::<Self>(&dh);
@@ -1167,6 +1177,16 @@ impl Veyron {
             serial,
             time,
             |data, modifiers, keysym| {
+                // A super tap: super pressed alone and released with nothing
+                // typed in between. Any other key disarms it.
+                let raw = keysym.modified_sym().raw();
+                let is_super = raw == xkb::keysyms::KEY_Super_L || raw == xkb::keysyms::KEY_Super_R;
+                if key_state == KeyState::Pressed {
+                    data.super_armed =
+                        is_super && !modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+                } else if is_super && std::mem::take(&mut data.super_armed) {
+                    data.super_tapped = true;
+                }
                 // Only presses trigger bindings; releases are always forwarded
                 // so clients see matching key-up events.
                 if key_state != KeyState::Pressed {
@@ -1200,6 +1220,11 @@ impl Veyron {
             },
         );
 
+        if std::mem::take(&mut self.super_tapped) && !self.lock.is_locked() {
+            if let Some(action) = self.wm.config().behavior.super_tap_action() {
+                self.apply_action(action);
+            }
+        }
         match action {
             Some(KeyAction::Action(action)) => self.apply_action(action),
             Some(KeyAction::SwitchVt(vt)) => {
@@ -1271,6 +1296,8 @@ impl Veyron {
     }
 
     fn on_pointer_button<B: InputBackend>(&mut self, event: &B::PointerButtonEvent) {
+        // super+click (a drag, a resize) is not a super tap.
+        self.super_armed = false;
         if self.lock.is_locked() {
             let serial = SERIAL_COUNTER.next_serial();
             let pointer = self.pointer.clone();
@@ -1610,6 +1637,8 @@ impl Veyron {
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        // super+wheel (zoom) is not a super tap.
+        self.super_armed = false;
         let mut taken = false;
         if !self.lock.is_locked() {
             for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -1660,6 +1689,36 @@ impl Veyron {
         pointer.frame(self);
     }
 
+    /// Open the app launcher, or close it if it is still open.
+    fn toggle_launcher(&mut self) {
+        if let Some(mut child) = self.launcher.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+        let configured = self.wm.config().behavior.launcher.trim().to_string();
+        let mut command = if !configured.is_empty() {
+            // `exec` so the launcher itself is the child a second tap closes.
+            let mut command = child_command("sh");
+            command.arg("-c").arg(format!("exec {configured}"));
+            command
+        } else if let Some(command) = default_launcher(&self.palette) {
+            command
+        } else {
+            tracing::warn!(
+                "no app launcher found: install fuzzel (or wofi, rofi, bemenu), \
+                 or set behavior.launcher"
+            );
+            return;
+        };
+        match command.spawn() {
+            Ok(child) => self.launcher = Some(child),
+            Err(error) => tracing::error!(%error, "could not start the app launcher"),
+        }
+    }
+
     /// Dispatch an action and carry out its effects.
     pub fn apply_action(&mut self, action: Action) {
         let effects = self.wm.dispatch(action);
@@ -1688,6 +1747,10 @@ impl Veyron {
 
         for command in &effects.spawn {
             spawn(command);
+        }
+
+        if effects.toggle_launcher {
+            self.toggle_launcher();
         }
 
         if effects.spawn_terminal {
@@ -3079,6 +3142,62 @@ pub(crate) fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::proces
         command.envs(vars.iter().map(|(key, value)| (key, value)));
     }
     command
+}
+
+/// The first installed app launcher, ready to run: fuzzel in the theme's
+/// colours, otherwise wofi, rofi or bemenu showing desktop applications.
+fn default_launcher(palette: &Palette) -> Option<std::process::Command> {
+    if on_path("fuzzel") {
+        let colour = |role: &str, alpha: &str| {
+            let hex = palette
+                .roles
+                .get(role)
+                .map(|hex| hex.trim_start_matches('#').to_string())
+                .unwrap_or_else(|| "888888".to_string());
+            format!("{hex}{alpha}")
+        };
+        let mut command = child_command("fuzzel");
+        command
+            .arg(format!(
+                "--background-color={}",
+                colour("surface_container", "f2")
+            ))
+            .arg(format!("--text-color={}", colour("on_surface", "ff")))
+            .arg(format!("--prompt-color={}", colour("primary", "ff")))
+            .arg(format!("--input-color={}", colour("on_surface", "ff")))
+            .arg(format!("--match-color={}", colour("primary", "ff")))
+            .arg(format!(
+                "--selection-color={}",
+                colour("secondary_container", "ff")
+            ))
+            .arg(format!(
+                "--selection-text-color={}",
+                colour("on_secondary_container", "ff")
+            ))
+            .arg(format!(
+                "--selection-match-color={}",
+                colour("primary", "ff")
+            ))
+            .arg(format!("--border-color={}", colour("primary", "ff")))
+            .arg("--border-width=2")
+            .arg("--border-radius=14")
+            .arg("--lines=10")
+            .arg("--width=36");
+        return Some(command);
+    }
+    let fallbacks: [(&str, &[&str]); 3] = [
+        ("wofi", &["--show", "drun"]),
+        ("rofi", &["-show", "drun"]),
+        ("bemenu-run", &[]),
+    ];
+    fallbacks
+        .iter()
+        .find(|(program, _)| on_path(program))
+        .map(|(program, args)| {
+            let mut command = child_command(program);
+            command.args(*args);
+            command
+        })
 }
 
 /// Run a shell command, returning the child's process id.
