@@ -61,13 +61,15 @@ jobs:
 
       - name: Build and pack
         run: |
-          cargo build --release --locked --bin veyron --bin veyronctl
+          cargo build --release --locked --bin veyron --bin veyronctl --bin veyron-settings
           mkdir dist
-          strip target/release/veyron target/release/veyronctl
+          strip target/release/veyron target/release/veyronctl target/release/veyron-settings
+          target/release/veyron-settings --version
           cp LICENSE target/release/LICENSE
+          cp packaging/veyron-settings.desktop target/release/veyron-settings.desktop
           tar -C target/release --owner=0 --group=0 \
             -czf "dist/veyron-wm-linux-${{ matrix.arch }}.tar.gz" \
-            veyron veyronctl LICENSE
+            veyron veyronctl veyron-settings veyron-settings.desktop LICENSE
 
       # Lite edition: standalone DRM session only, no veyronctl.
       - name: Test lite edition

@@ -341,6 +341,7 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+alt+t", "theme design next"),
     // Window arrangement: the infinite canvas, or one of the automatic
     // layouts (`super+alt+0` is the pointer-driven tree, the default).
+    ("super+s", "spawn veyron-settings"),
     ("super+alt+i", "infinite"),
     ("super+alt+1", "layout spiral"),
     ("super+alt+2", "layout dwindle"),

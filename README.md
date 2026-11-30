@@ -441,7 +441,8 @@ keyboard_variant = "abnt2"
 
 ### Settings app
 
-`veyron-settings` edits `veyron.toml` from a window: appearance and theme,
+`veyron-settings` (`super+s`, or "Veyron Settings" in the launcher) edits
+`veyron.toml` from a window: appearance and theme,
 window arrangement and gaps, behaviour (launcher, super tap, focus, gestures,
 XWayland) and keyboard, mouse and touchpad. It speaks Portuguese or English
 from your locale and wears Veyron's own Material You colours.
@@ -451,9 +452,8 @@ keeping your comments; Veyron applies it in a moment (`super+r` in the lite
 edition). The ↺ button next to a setting removes it from the file, so the
 default applies again. `veyron-settings --config <path>` edits another file.
 
-```sh
-cargo run --release -p veyron-settings
-```
+It ships with the full edition (release archive, Arch and Debian packages);
+from a checkout, `cargo run --release -p veyron-settings`.
 
 ### Launching apps
 

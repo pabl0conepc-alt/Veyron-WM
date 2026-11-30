@@ -267,7 +267,30 @@ fn icon(name: &str) -> &'static str {
     }
 }
 
+const HELP: &str = "\
+Veyron Settings: edit the VEYRON WM configuration in a window
+
+Usage: veyron-settings [OPTIONS]
+
+Options:
+  -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)
+  -p, --page <ID>       Open on a page: appearance, windows, behavior, input,
+                        shortcuts, startup
+  -h, --help            Print this help
+  -V, --version         Print the version
+";
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Answered without opening a window, so scripts and packaging checks
+    // work without a display.
+    if std::env::args().any(|argument| argument == "-h" || argument == "--help") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    if std::env::args().any(|argument| argument == "-V" || argument == "--version") {
+        println!("veyron-settings {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let lang = Lang::detect();
     let path = config_path();
     let store = Rc::new(RefCell::new(Store::load(&path)?));

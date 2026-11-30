@@ -76,6 +76,9 @@ veyron="$home/.local/bin/veyron"
 ctl="$home/.local/bin/veyronctl"
 "$veyron" --version
 "$veyron" --check-config --config "$home/.config/veyron/veyron.toml"
+"$home/.local/bin/veyron-settings" --version
+grep -q "^Exec=$home/.local/bin/veyron-settings\$" \
+    "$home/.local/share/applications/veyron-settings.desktop"
 
 # smoke NAME VAR=VALUE: start the nested compositor on one kind of host.
 smoke() {
