@@ -1,0 +1,36 @@
+[package]
+name = "veyron-settings"
+description = "Settings app for VEYRON WM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "veyron-settings"
+path = "src/main.rs"
+
+[dependencies]
+# Material You, so the app shows (and wears) the real scheme of any seed.
+veyron-core = { workspace = true, features = ["material-you"] }
+# Same version the toml crate already pulls in, so nothing is built twice.
+toml_edit = "0.22"
+# Wayland only (no X11) and the software renderer: the lightest Slint build.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit-wayland",
+    "renderer-software",
+] }
+
+# Slint's font lookup links fontconfig through pkg-config by default, which
+# needs the -dev package wherever the workspace builds (CI containers, Nix,
+# makepkg). fontique's `fontconfig-dlopen` loads the library at run time
+# instead; every desktop has it.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints]
+workspace = true

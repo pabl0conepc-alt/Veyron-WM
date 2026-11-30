@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron"]
+members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron", "crates/veyron-settings"]
 
 [workspace.package]
 version = "0.3.0"
