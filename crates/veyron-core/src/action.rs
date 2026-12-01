@@ -302,6 +302,8 @@ pub enum Action {
     Launcher,
     /// Open or fold Veyron's menu (the dot in the top-left corner).
     ToggleMenu,
+    /// Enter or leave the menu's edit mode (opening the menu).
+    EditMenu,
     /// Change the wallpaper to a picture (with the wave), for this session.
     SetWallpaper { path: String },
     /// Show an on-screen notification (`notify Title | optional description`).
@@ -572,6 +574,7 @@ impl Action {
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
             "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
+            "menu-edit" | "edit-menu" => without_argument(rest, Action::EditMenu),
             "notify" => {
                 let (title, body) = match rest.split_once('|') {
                     Some((title, body)) => (title.trim(), Some(body.trim())),
@@ -697,6 +700,7 @@ impl fmt::Display for Action {
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::ToggleMenu => f.write_str("menu"),
+            Action::EditMenu => f.write_str("menu-edit"),
             Action::SetWallpaper { path } => write!(f, "wallpaper {path}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
@@ -733,6 +737,7 @@ mod tests {
             Action::ToggleInfinite,
             Action::Launcher,
             Action::ToggleMenu,
+            Action::EditMenu,
             Action::SetWallpaper {
                 path: "~/Imagens/Wallpapers/mar.jpg".to_string(),
             },
