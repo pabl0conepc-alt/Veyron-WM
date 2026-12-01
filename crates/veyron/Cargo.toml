@@ -35,6 +35,7 @@ default = [
     "xwayland",
     "screencopy",
     "foreign-toplevel",
+    "wallpaper",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -62,6 +63,9 @@ rich-logging = [
     "tracing-subscriber/ansi",
     "tracing-subscriber/tracing-log",
 ]
+# Decode PNG, JPEG and WebP wallpapers and save the picker's choice to the
+# config file. Without it the background is the plain colour.
+wallpaper = ["dep:image", "dep:toml_edit"]
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]
@@ -77,6 +81,9 @@ serde_json = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 xcursor.workspace = true
+# Same versions the settings app already pulls in, so nothing is built twice.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+toml_edit = { version = "0.22", optional = true }
 
 [lints]
 workspace = true

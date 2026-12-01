@@ -544,6 +544,30 @@ float = true       # the open bars drift up and down a little
 It is drawn by the compositor itself, so it works the same in the lite
 edition. Notifications start below the dot.
 
+### Wallpaper
+
+Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the
+screen. While the menu is open, a picker sits at the bottom centre: a row of
+thumbnails that scrolls sideways with the wheel or by dragging. Click one and
+the new picture sweeps in as a wave from the top-right corner to the
+bottom-left one. The choice is written to `[wallpaper] image` in the config
+file, keeping everything else in it.
+
+```toml
+[wallpaper]
+image = "~/Imagens/Wallpapers/mar.jpg"
+# folders the picker lists; empty means ~/Imagens/Wallpapers,
+# ~/Pictures/Wallpapers, ~/.local/share/wallpapers, /usr/share/backgrounds
+# and /usr/share/wallpapers (KDE packages count once)
+folders = []
+```
+
+`veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it
+for the session. Pictures are decoded on worker threads; thumbnails are cached
+in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still
+draws above Veyron's. The lite edition has no wallpaper support and keeps the
+plain `appearance.background` colour.
+
 ### Arranging windows
 
 Each workspace is either tiled automatically or an infinite canvas:

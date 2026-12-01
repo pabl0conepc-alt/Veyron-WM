@@ -302,6 +302,8 @@ pub enum Action {
     Launcher,
     /// Open or fold Veyron's menu (the dot in the top-left corner).
     ToggleMenu,
+    /// Change the wallpaper to a picture (with the wave), for this session.
+    SetWallpaper { path: String },
     /// Show an on-screen notification (`notify Title | optional description`).
     Notify { title: String, body: Option<String> },
     /// Run a shell command.
@@ -583,6 +585,14 @@ impl Action {
                     body: body.filter(|body| !body.is_empty()).map(str::to_string),
                 })
             }
+            "wallpaper" | "set-wallpaper" => {
+                if rest.is_empty() {
+                    return Err(ActionParseError::new("wallpaper needs a picture"));
+                }
+                Ok(Action::SetWallpaper {
+                    path: rest.to_string(),
+                })
+            }
             "spawn" | "exec" => {
                 if rest.is_empty() {
                     return Err(ActionParseError::new("spawn needs a command"));
@@ -687,6 +697,7 @@ impl fmt::Display for Action {
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::ToggleMenu => f.write_str("menu"),
+            Action::SetWallpaper { path } => write!(f, "wallpaper {path}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
             Action::Notify {
@@ -722,6 +733,9 @@ mod tests {
             Action::ToggleInfinite,
             Action::Launcher,
             Action::ToggleMenu,
+            Action::SetWallpaper {
+                path: "~/Imagens/Wallpapers/mar.jpg".to_string(),
+            },
             Action::Notify {
                 title: "Hello".to_string(),
                 body: None,

@@ -2023,6 +2023,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4702,9 +4703,11 @@ name = "veyron"
 version = "0.3.0"
 dependencies = [
  "calloop 0.14.5",
+ "image",
  "serde",
  "serde_json",
  "smithay",
+ "toml_edit 0.22.27",
  "tracing",
  "tracing-subscriber",
  "veyron-core",
