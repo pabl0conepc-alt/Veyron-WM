@@ -34,6 +34,7 @@ default = [
     "rich-logging",
     "xwayland",
     "screencopy",
+    "foreign-toplevel",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -45,6 +46,9 @@ ipc = ["dep:veyron-ipc", "dep:serde_json", "overview", "session"]
 fancy-decorations = []
 # X11 applications through xwayland-satellite (started when installed).
 xwayland = []
+# wlr-foreign-toplevel-management: open windows for taskbars and docks
+# (waybar's wlr/taskbar).
+foreign-toplevel = []
 # wlr-screencopy: screenshots (grim) and screen sharing through
 # xdg-desktop-portal-wlr.
 screencopy = []

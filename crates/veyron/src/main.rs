@@ -280,9 +280,8 @@ fn run_headless(args: Args, config: Config) -> Result<(), Box<dyn Error>> {
         )
     })?;
     let wayland_display = socket_source.socket_name().to_os_string();
-    let mut child_env = vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())];
-    let _xwayland = start_xwayland(&config, &wayland_display, &mut child_env);
-    state::set_child_env(child_env);
+    // No XWayland here: headless runs are tests and CI, without X11 apps.
+    state::set_child_env(vec![("WAYLAND_DISPLAY".into(), wayland_display.clone())]);
 
     let mut event_loop: EventLoop<Veyron> = EventLoop::try_new()?;
     let mut state = Veyron::new_headless(

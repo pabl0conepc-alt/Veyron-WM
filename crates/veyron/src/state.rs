@@ -120,6 +120,8 @@ use crate::{
 
 #[cfg(feature = "ipc")]
 mod control;
+#[cfg(feature = "foreign-toplevel")]
+mod foreign_toplevel;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 
@@ -506,6 +508,9 @@ pub struct Veyron {
     #[cfg(feature = "ipc")]
     theme_unpublished: bool,
     needs_redraw: bool,
+    /// Taskbars (`wlr-foreign-toplevel-management`) and what they were told.
+    #[cfg(feature = "foreign-toplevel")]
+    foreign_toplevels: foreign_toplevel::ForeignToplevels,
     /// `wlr-screencopy` copies waiting for the next rendered frame.
     #[cfg(feature = "screencopy")]
     screencopy: Vec<screencopy::PendingCopy>,
@@ -689,6 +694,11 @@ impl Veyron {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
+        #[cfg(feature = "foreign-toplevel")]
+        dh.create_global::<Self, smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1, ()>(
+            foreign_toplevel::VERSION,
+            (),
+        );
         #[cfg(feature = "screencopy")]
         dh.create_global::<Self, smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, ()>(
             screencopy::VERSION,
@@ -793,6 +803,8 @@ impl Veyron {
             needs_redraw: true,
             #[cfg(feature = "screencopy")]
             screencopy: Vec::new(),
+            #[cfg(feature = "foreign-toplevel")]
+            foreign_toplevels: Default::default(),
             exit: false,
             super_armed: false,
             super_tapped: false,
@@ -868,6 +880,8 @@ impl Veyron {
         if self.cursor_hide_in() == Some(Duration::ZERO) {
             self.set_cursor_hidden(true);
         }
+        #[cfg(feature = "foreign-toplevel")]
+        self.refresh_foreign_toplevels();
         #[cfg(feature = "ipc")]
         self.publish_events();
         Ok(())
