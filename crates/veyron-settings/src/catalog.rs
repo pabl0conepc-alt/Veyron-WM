@@ -313,6 +313,28 @@ pub const PAGES: &[Page] = &[
                 help: ("Seconds; 0 never hides it.", "Segundos; 0 nunca esconde."),
             },
             Entry {
+                key: &["behavior", "notifications"],
+                kind: Kind::Toggle,
+                label: ("Notifications", "Notificações"),
+                help: (
+                    "Cards in the top-left corner when the colours, layout or canvas change.",
+                    "Avisos no canto superior esquerdo quando cores, layout ou canvas mudam.",
+                ),
+            },
+            Entry {
+                key: &["behavior", "notification_timeout"],
+                kind: Kind::Int {
+                    min: 1,
+                    max: 60,
+                    step: 1,
+                },
+                label: ("Notification time", "Tempo das notificações"),
+                help: (
+                    "Seconds before a notification rises and fades away.",
+                    "Segundos até a notificação subir e sumir.",
+                ),
+            },
+            Entry {
                 key: &["behavior", "touchpad_gestures"],
                 kind: Kind::Toggle,
                 label: ("Touchpad gestures", "Gestos do touchpad"),

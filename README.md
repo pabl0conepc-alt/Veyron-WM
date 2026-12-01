@@ -121,12 +121,19 @@ curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/inst
 | Layer shell (bars, launchers), clipboard, session lock, idle, dmabuf | yes | yes |
 | Nested window inside another desktop (`--nested`) | yes | no |
 | Headless mode (`--headless`) | yes | no |
-| Control socket and `veyronctl` (also overview, session recall, launcher) | yes | no |
-| Animations | yes | no, every change is instant |
+| Infinite canvas, zoom and pan, pointer tiling, every layout | yes | yes |
+| Resizing windows with the mouse and keyboard (floating and tiled) | yes | yes |
+| Notifications (top-left cards) and the `notify` action | yes | yes |
+| App launcher on a tap of `super` (fuzzel, wofi, rofi, bemenu) | yes | yes |
+| Pointer lock and confinement for games | yes | yes |
+| Control socket and `veyronctl` (also overview, session recall) | yes | no |
+| Settings app (`veyron-settings`, `super+s`) | shipped | not shipped; works if installed, `super+r` applies; otherwise `super+s` says it is missing |
+| X11 apps (xwayland-satellite) | yes | no |
+| Screenshots and screen sharing (wlr-screencopy), taskbars (foreign-toplevel) | yes | no |
+| Animations | yes | no, every change is instant (notifications still slide and fade) |
 | Material You schemes and colour files for bars/GTK | yes | fixed Material palette; `seed` only sets the accent |
 | Rounded corners and shadows (GLSL) | yes | square solid borders |
 | Hot corners, smart workspace placement | yes | no |
-
 | Configuration reload | on save (file polled every 2 s) and `super+r` | `super+r` only, so an idle session never wakes the CPU |
 | `RUST_LOG` | full EnvFilter syntax, colours | plain `target=level` list, no colours |
 
@@ -167,8 +174,10 @@ veyron
 | Switch workspace / send the window there | `super+1..5` / `super+shift+1..5` |
 | Alt-tab | `alt+tab` |
 | Float a window, then drag it | `super+space`, `super+left drag` |
-| Resize a floating window | `super+right drag` (grab near an edge or corner) |
-| Next design / dark-light / next colour | `super+alt+t` / `super+t` / `super+shift+t` |
+| Resize a window | `super+right drag`, or `super+shift+left drag` on a touchpad (the edges nearest to where you grab move); tiled windows push the border they share with their neighbours |
+| Resize from the keyboard | `super+alt+arrows` |
+| Infinite canvas on/off | `super+alt+i` |
+| Next design / dark-light / next colour | `super+alt+t` / `super+t` / `super+shift+t` (the window borders change colour; a notification says so) |
 | Quit | `super+shift+e` |
 
 All chords are listed under [Running](#running) and can be changed in the
@@ -275,8 +284,11 @@ What works:
   (`veyronctl`) with request/response, size limits and stale-socket handling,
   plus `veyronctl subscribe`: a pushed event stream (`workspace`, `focus`,
   `windows`, `layout`, `theme` changes with the new state) for bars and shells.
-- Pointer: `super` + left drag moves and `super` + right drag resizes floating
-  windows; client title bars can move/resize them (`xdg_toplevel.move/resize`),
+- Pointer: `super` + left drag moves floating windows; `super` + right drag
+  (or `super` + `shift` + left drag, for touchpads) resizes any window:
+  floating ones freely, tiled ones by moving the border they share with their
+  neighbours (split tree, scrolling column width, master ratio). Client title
+  bars and borders can move/resize them too (`xdg_toplevel.move/resize`),
   and F11 / video-player fullscreen requests are honoured.
 - Standalone session (`--drm`, the default without a host session): GBM
   swapchain on DRM/KMS with frames paced by vblank, hardware cursor plane,
@@ -467,6 +479,33 @@ waybar's `wlr/taskbar` and docks such as nwg-dock list the open windows;
 clicking one focuses it, switching to its workspace. Both need the full
 edition.
 
+### Notifications
+
+Veyron says what changed in small cards at the top-left corner of the screen:
+"O sistema mudou de cor" / "The system changed colour" after `super+t`,
+`super+shift+t` or `super+ctrl+t` (often only the focused window's border
+shows it), the window style after `super+alt+t`, the layout after
+`super+shift+l` or `super+alt+0..8`, the infinite canvas turned on (with its
+controls) or off, the profile, a configuration that was applied or rejected
+(with the parser's message, so a typo never fails silently), and a key that
+starts a program that is not installed. The text follows your locale
+(Portuguese or English).
+
+Each card has an × to close it. After a few seconds it rises while it fades
+away and the cards below move up; while the pointer rests on a card it
+stays. Both editions draw them with a small built-in font, without a
+notification daemon; desktop apps' notifications (`notify-send`) still go to
+mako, dunst or swaync if you run one.
+
+```toml
+[behavior]
+notifications = true         # false: only the `notify` action shows cards
+notification_timeout = 4     # seconds (1-60); +2 s for cards with a description
+```
+
+A broken configuration file no longer keeps the session from starting:
+Veyron starts with the defaults and shows the error.
+
 ### Launching apps
 
 Tap `super` on its own (press and release it without typing, clicking or
@@ -499,7 +538,7 @@ Each workspace is either tiled automatically or an infinite canvas:
 | `super+alt+8` | scrolling columns (niri) |
 
 On the infinite canvas windows float wherever you put them, beyond the edges
-of the screen. A new window opens centred on the pointer; if a window is
+of the screen; a notification confirms it is on and lists its controls. A new window opens centred on the pointer; if a window is
 already there, it opens right beside it instead of on top. Turning the canvas
 on keeps the current arrangement; turning it off tiles everything again with
 the layout used before and resets the view.
@@ -582,7 +621,7 @@ Default keybindings (all configurable):
 | `super+left/right/up/down` | focus column / row |
 | `super+shift+left/right/up/down` | move window into a column / swap rows |
 | `super+minus` / `super+equal` | shrink / grow the focused column |
-| `super+alt+arrow` | resize the focused floating window by 32 logical pixels |
+| `super+alt+arrow` | resize the focused window by 32 logical pixels (a tiled one takes the space from its neighbour) |
 | `super+alt+shift+arrow` | move the focused floating window by 32 logical pixels |
 | `super+c` | center the focused column |
 | `super+f` | toggle fullscreen |
@@ -775,6 +814,7 @@ Window-management extras borrowed from other compositors:
 | `pin` | `super+o` | float the window and keep it on every workspace (Hyprland `pin`, COSMIC sticky) |
 | `mark <name>` / `focus-mark <name>` / `unmark [name]` | | name a window and jump back to it from anywhere (sway/i3 marks) |
 | `workspace next\|prev` | `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | wheel chords: `wheel_up`, `wheel_down`, `wheel_left`, `wheel_right` with any modifiers |
+| `notify <title> [\| description]` | | show a notification card, e.g. `veyronctl notify "Backup done \| 3 files"` |
 
 More behaviour from other compositors, all off by default:
 
@@ -871,8 +911,9 @@ Switching a design at runtime drops the per-field overrides so the style shows
 as designed. If the GPU driver rejects the shaders, Veyron logs a warning and
 falls back to square solid borders.
 
-Floating windows can also be dragged with `super` + left button and resized
-with `super` + right button. Keys are
+Floating windows can also be dragged with `super` + left button; any window
+is resized with `super` + right button (or `super` + `shift` + left button).
+Keys are
 matched by their unshifted symbol, so `super+shift+1` means the `1` key on any
 layout.
 

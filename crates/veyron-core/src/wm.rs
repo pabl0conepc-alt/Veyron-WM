@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     action::{Action, Direction, ResizeAxis},
     config::Config,
-    geometry::{Insets, Point, Rect, Size},
+    geometry::{Insets, Point, Rect, ResizeEdges, Size},
     groups::{GroupId, GroupSet},
     layout::{default_floating_size, viewport_for, LayoutConfig, Placement, ScrollLayout},
     rules::WindowPolicy,
@@ -226,6 +226,8 @@ pub struct Effects {
     pub toggle_launcher: bool,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
+    /// Show a notification: title and optional description.
+    pub notify: Option<(String, Option<String>)>,
 }
 
 impl Effects {
@@ -1309,6 +1311,7 @@ impl Wm {
             Action::Quit => effects.quit = true,
             Action::ReloadConfig => effects.reload_config = true,
             Action::Spawn { command } => effects.spawn.push(command),
+            Action::Notify { title, body } => effects.notify = Some((title, body)),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
             Action::Focus { direction } => {
@@ -1347,7 +1350,8 @@ impl Wm {
                 effects.focus_changed = effects.layout_changed;
             }
             Action::Resize { axis, delta } => {
-                effects.layout_changed = self.resize_focused_floating(axis, delta);
+                effects.layout_changed = self.resize_focused_floating(axis, delta)
+                    || self.resize_focused_tiled(axis, delta);
             }
             Action::CenterColumn => {
                 let workspace = self.active_workspace_mut();
@@ -2092,6 +2096,12 @@ impl Wm {
     fn prune_groups(&mut self) {
         let alive: std::collections::HashSet<WindowId> = self.windows.keys().copied().collect();
         self.groups.prune(&alive);
+    }
+
+    /// Layout selected for the active workspace of the active output.
+    pub fn active_layout_mode(&self) -> LayoutKind {
+        let output = &self.outputs[self.active_output];
+        output.workspaces[output.active].layout_mode
     }
 
     fn active_workspace_mut(&mut self) -> &mut Workspace {
@@ -2855,6 +2865,208 @@ impl Wm {
         changed
     }
 
+    /// Whether `id` is a tiled window whose size can be changed by hand:
+    /// the split tree, scrolling columns and the master layouts. Grid,
+    /// monocle and the other automatic layouts have no adjustable sizes.
+    pub fn can_resize_tiled(&self, id: WindowId) -> bool {
+        if self.floats(id) || self.is_window_fullscreen(id) {
+            return false;
+        }
+        let Some((output, workspace, false)) = self.locate(id) else {
+            return false;
+        };
+        let workspace = &self.outputs[output].workspaces[workspace];
+        matches!(
+            workspace.effective_layout(),
+            LayoutKind::Tree
+                | LayoutKind::Scroll
+                | LayoutKind::MasterStack
+                | LayoutKind::CenterTile
+                | LayoutKind::Deck
+        ) && workspace.layout.window_count() > 1
+            || workspace.effective_layout() == LayoutKind::Scroll
+    }
+
+    /// Drag `edges` of tiled window `id` to `pointer` (canvas coordinates):
+    /// `super` + right drag on a tiled window. In the split tree the borders
+    /// shared with the neighbours move; scrolling columns change width; the
+    /// master layouts move the master/stack border. Returns whether the
+    /// layout changed.
+    pub fn resize_tiled_to(&mut self, id: WindowId, edges: ResizeEdges, pointer: Point) -> bool {
+        if !self.can_resize_tiled(id) {
+            return false;
+        }
+        let Some((output_index, workspace_index, _)) = self.locate(id) else {
+            return false;
+        };
+        let viewport = self.viewport_of(output_index);
+        let Some(rect) = self.tiled_rect_of(output_index, workspace_index, id) else {
+            return false;
+        };
+        let config = self.config.layout.clone();
+        let workspace = &mut self.outputs[output_index].workspaces[workspace_index];
+        let gap = smart_gap(&config, workspace.layout.window_count());
+        let changed = match workspace.effective_layout() {
+            LayoutKind::Tree => {
+                use crate::bsp::Border;
+                let mut changed = false;
+                for (wanted, border, position) in [
+                    (edges.left, Border::Left, pointer.x),
+                    (edges.right, Border::Right, pointer.x),
+                    (edges.top, Border::Top, pointer.y),
+                    (edges.bottom, Border::Bottom, pointer.y),
+                ] {
+                    if wanted {
+                        changed |= workspace
+                            .tree
+                            .move_border(id, border, position, viewport, gap);
+                    }
+                }
+                changed
+            }
+            LayoutKind::Scroll => {
+                let width = if edges.left {
+                    rect.right() - pointer.x
+                } else if edges.right {
+                    pointer.x - rect.x
+                } else {
+                    return false;
+                };
+                workspace.layout.set_column_width(id, width, gap)
+            }
+            LayoutKind::MasterStack | LayoutKind::Deck | LayoutKind::CenterTile => {
+                if !(edges.left || edges.right) {
+                    return false;
+                }
+                let usable = f64::from((viewport.w - gap).max(2));
+                let ratio = if workspace.effective_layout() == LayoutKind::CenterTile {
+                    let centre = f64::from(viewport.x) + f64::from(viewport.w) / 2.0;
+                    2.0 * (f64::from(pointer.x) - centre).abs() / usable
+                } else {
+                    f64::from(pointer.x - viewport.x - gap / 2) / usable
+                };
+                self.set_master_ratio(ratio)
+            }
+            _ => false,
+        };
+        if changed {
+            self.refresh_tiled_rects();
+        }
+        changed
+    }
+
+    /// `resize width|height <px>` on a tiled window: grow or shrink it by
+    /// `delta` logical pixels, taking the space from its neighbours.
+    fn resize_focused_tiled(&mut self, axis: ResizeAxis, delta: i32) -> bool {
+        let Some(id) = self.focused_window() else {
+            return false;
+        };
+        if delta == 0 || !self.can_resize_tiled(id) {
+            return false;
+        }
+        let Some((output_index, workspace_index, _)) = self.locate(id) else {
+            return false;
+        };
+        let Some(rect) = self.tiled_rect_of(output_index, workspace_index, id) else {
+            return false;
+        };
+        let layout = self.outputs[output_index].workspaces[workspace_index].effective_layout();
+        let gap = smart_gap(
+            &self.config.layout,
+            self.outputs[output_index].workspaces[workspace_index]
+                .layout
+                .window_count(),
+        );
+        // Grow the far edge first (right, bottom); a window already on that
+        // edge of the screen grows the other way.
+        let half = gap - gap / 2;
+        let (far, near) = match axis {
+            ResizeAxis::Width => (
+                (
+                    ResizeEdges {
+                        right: true,
+                        ..ResizeEdges::default()
+                    },
+                    Point::new(rect.right() + delta + gap / 2, rect.y),
+                ),
+                (
+                    ResizeEdges {
+                        left: true,
+                        ..ResizeEdges::default()
+                    },
+                    Point::new(rect.x - delta - half, rect.y),
+                ),
+            ),
+            ResizeAxis::Height => (
+                (
+                    ResizeEdges {
+                        bottom: true,
+                        ..ResizeEdges::default()
+                    },
+                    Point::new(rect.x, rect.bottom() + delta + gap / 2),
+                ),
+                (
+                    ResizeEdges {
+                        top: true,
+                        ..ResizeEdges::default()
+                    },
+                    Point::new(rect.x, rect.y - delta - half),
+                ),
+            ),
+        };
+        match layout {
+            LayoutKind::Scroll => {
+                axis == ResizeAxis::Width
+                    && self.outputs[output_index].workspaces[workspace_index]
+                        .layout
+                        .set_column_width(id, rect.w + delta, gap)
+            }
+            LayoutKind::MasterStack | LayoutKind::Deck | LayoutKind::CenterTile => {
+                if axis != ResizeAxis::Width {
+                    return false;
+                }
+                let is_master = self.outputs[output_index].workspaces[workspace_index]
+                    .layout
+                    .order()
+                    .first()
+                    == Some(&id);
+                let usable = f64::from((self.viewport_of(output_index).w - gap).max(2));
+                let scale = if layout == LayoutKind::CenterTile {
+                    2.0
+                } else {
+                    1.0
+                };
+                let step = scale * f64::from(delta) / usable;
+                let ratio = self.config.layout.master_ratio + if is_master { step } else { -step };
+                self.set_master_ratio(ratio)
+            }
+            _ => self.resize_tiled_to(id, far.0, far.1) || self.resize_tiled_to(id, near.0, near.1),
+        }
+    }
+
+    /// Set `[layout] master_ratio` for this session (a reload restores the
+    /// configured value). Returns whether it changed.
+    fn set_master_ratio(&mut self, ratio: f64) -> bool {
+        let ratio = ratio.clamp(0.1, 0.9);
+        if (ratio - self.config.layout.master_ratio).abs() < 1e-4 {
+            return false;
+        }
+        self.config.layout.master_ratio = ratio;
+        true
+    }
+
+    /// Current tiled rectangle of `id` on the given workspace.
+    fn tiled_rect_of(
+        &self,
+        output_index: usize,
+        workspace_index: usize,
+        id: WindowId,
+    ) -> Option<Rect> {
+        self.build_snapshot(output_index, workspace_index)
+            .placement_of(id)
+            .map(|placement| placement.rect)
+    }
+
     /// Smallest size an interactive resize gives a floating window.
     pub fn min_floating_size(&self, id: WindowId) -> Size {
         self.windows
@@ -3490,8 +3702,8 @@ mod tests {
     }
 
     #[test]
-    fn resize_action_does_not_change_a_tiled_window() {
-        let mut wm = wm();
+    fn resize_action_leaves_a_lone_tree_window_alone() {
+        let mut wm = layout_wm(LayoutKind::Tree);
         let id = wm.create_window(NewWindow::default());
         let original = wm
             .snapshot()
@@ -3511,6 +3723,72 @@ mod tests {
                 .map(|placement| placement.rect),
             Some(original)
         );
+    }
+
+    #[test]
+    fn resize_action_moves_the_border_between_tree_windows() {
+        let mut wm = layout_wm(LayoutKind::Tree);
+        let ids = open(&mut wm, 2);
+        let rect = |wm: &Wm, id| wm.snapshot().placement_of(id).expect("placed").rect;
+        let (left, right) = (rect(&wm, ids[0]), rect(&wm, ids[1]));
+        assert_eq!(left.y, right.y, "side by side");
+
+        // The focused window is the new one, on the right: it grows left.
+        assert!(
+            wm.dispatch(Action::Resize {
+                axis: ResizeAxis::Width,
+                delta: 40,
+            })
+            .layout_changed
+        );
+        assert_eq!(rect(&wm, ids[1]).w, right.w + 40);
+        assert_eq!(rect(&wm, ids[1]).right(), right.right());
+        assert_eq!(rect(&wm, ids[0]).w, left.w - 40);
+
+        // A pointer drag puts the border where the pointer is.
+        let border = left.x + 300;
+        let edges = ResizeEdges {
+            right: true,
+            ..ResizeEdges::default()
+        };
+        assert!(wm.can_resize_tiled(ids[0]));
+        assert!(wm.resize_tiled_to(ids[0], edges, Point::new(border, left.y + 10)));
+        let gap = wm.config().layout.gap;
+        assert_eq!(rect(&wm, ids[0]).right(), border - gap / 2);
+        assert_eq!(rect(&wm, ids[1]).x, border - gap / 2 + gap);
+    }
+
+    #[test]
+    fn resize_action_changes_column_and_master_widths() {
+        let mut wm = layout_wm(LayoutKind::Scroll);
+        let id = wm.create_window(NewWindow::default());
+        let before = wm.snapshot().placement_of(id).expect("placed").rect;
+        assert!(
+            wm.dispatch(Action::Resize {
+                axis: ResizeAxis::Width,
+                delta: -64,
+            })
+            .layout_changed
+        );
+        let after = wm.snapshot().placement_of(id).expect("placed").rect;
+        assert!(
+            (after.w - (before.w - 64)).abs() <= 1,
+            "{before:?} -> {after:?}"
+        );
+
+        let mut wm = layout_wm(LayoutKind::MasterStack);
+        let ids = open(&mut wm, 2);
+        let ratio = wm.config().layout.master_ratio;
+        assert!(wm.focus_window(ids[0]));
+        assert!(
+            wm.dispatch(Action::Resize {
+                axis: ResizeAxis::Width,
+                delta: 64,
+            })
+            .layout_changed
+        );
+        assert!(wm.config().layout.master_ratio > ratio);
+        assert!(!wm.can_resize_tiled(WindowId(9999)));
     }
 
     #[test]

@@ -300,6 +300,8 @@ pub enum Action {
     /// Open or close the app launcher (`behavior.launcher`), by default on a
     /// tap of the super key.
     Launcher,
+    /// Show an on-screen notification (`notify Title | optional description`).
+    Notify { title: String, body: Option<String> },
     /// Run a shell command.
     Spawn { command: String },
     /// Reload the configuration file.
@@ -565,6 +567,19 @@ impl Action {
             }),
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
+            "notify" => {
+                let (title, body) = match rest.split_once('|') {
+                    Some((title, body)) => (title.trim(), Some(body.trim())),
+                    None => (rest, None),
+                };
+                if title.is_empty() {
+                    return Err(ActionParseError::new("notify needs a title"));
+                }
+                Ok(Action::Notify {
+                    title: title.to_string(),
+                    body: body.filter(|body| !body.is_empty()).map(str::to_string),
+                })
+            }
             "spawn" | "exec" => {
                 if rest.is_empty() {
                     return Err(ActionParseError::new("spawn needs a command"));
@@ -669,6 +684,11 @@ impl fmt::Display for Action {
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::Terminal => f.write_str("terminal"),
+            Action::Notify { title, body: None } => write!(f, "notify {title}"),
+            Action::Notify {
+                title,
+                body: Some(body),
+            } => write!(f, "notify {title} | {body}"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
             Action::Quit => f.write_str("quit"),
@@ -697,6 +717,14 @@ mod tests {
             Action::Zoom { op: ZoomOp::Reset },
             Action::ToggleInfinite,
             Action::Launcher,
+            Action::Notify {
+                title: "Hello".to_string(),
+                body: None,
+            },
+            Action::Notify {
+                title: "Build finished".to_string(),
+                body: Some("3 warnings".to_string()),
+            },
             Action::CanvasPan { dx: 40, dy: -20 },
             Action::Focus {
                 direction: Direction::Left,

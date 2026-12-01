@@ -5,6 +5,42 @@ and `KNOWN_ISSUES.md`. States follow the master prompt: IMPLEMENTED requires
 runtime validation, which no feature has yet in a visible nested session, so
 code that compiles and passes tests is at most PARTIAL or UNVERIFIED.
 
+## Lite/Full parity, tiled resize and notifications (branch `fix/lite-full-parity`, 2026-12-01)
+
+From the bug report of 2026-11-30 (`VEYRON_REGISTRO_BUGS_E_TRANSCRICAO.md`):
+
+- **`super+alt+i` "did nothing"**: the installed full edition was the
+  `veyron-wm-git 0.1.0.r7.gbacedb3` package, older than the infinite canvas
+  (`veyron --version` printed 0.1.0). The code and binding were fine; the
+  binary was stale. The lite binary in `/usr/local/bin/veyron-lite` was a
+  0.3.0 build from before the launcher, settings and pointer-lock merges.
+- **Resizing in the lite edition**: not lite-specific. The default layout is
+  the pointer tree, and `super` + right drag and `resize` only worked on
+  floating windows, so tiled windows could not be resized at all. Now the
+  split tree keeps a ratio per split (`bsp::SplitTree::move_border`),
+  `Wm::resize_tiled_to` drags the borders a tiled window shares with its
+  neighbours (tree), the column width (scroll) or the master ratio
+  (master-stack, center-tile, deck); `resize width|height` falls back to it,
+  `super` + `shift` + left drag resizes too (touchpads), and a client
+  resizing a tiled window from its own border is honoured.
+- **Notifications** (`crates/veyron/src/notify.rs`): top-left cards with a
+  title, optional description and a close button; they slide in, rise while
+  fading out after `behavior.notification_timeout` (4 s, +2 s with a
+  description) and stay while hovered. Theme changes say "O sistema mudou de
+  cor"; also design, layout, infinite canvas (with its controls), profile,
+  configuration applied/rejected, missing program, no terminal, no launcher.
+  `notify <title> | <description>` action. Drawn by the compositor from a
+  35 KB Noto Sans atlas, so the lite edition has them too. A broken
+  configuration at startup now starts with the defaults and shows the error.
+- Screenshots (wlr-screencopy) include the notification cards.
+
+Checked: fmt, clippy `-D warnings` for both editions; full tests (215 core
+unit, 21 headless incl. a new tiled-resize test with real clients, 19
+compositor unit) and lite tests pass. Seen on screen in a nested session
+captured with grim: cards stack newest first in the top-left corner, light
+and dark themes, the × button, expiry; `resize width 120` moved the border
+between two kitty windows.
+
 ## One-line installer (branch `claude/curl-installer`, 2026-11-22)
 
 - `install.sh` works piped from curl: banner, detected system, plan, a menu

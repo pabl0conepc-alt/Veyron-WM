@@ -31,6 +31,7 @@ mod decoration;
 mod drm;
 #[cfg(feature = "ipc")]
 mod ipc;
+mod notify;
 mod state;
 #[cfg(feature = "xwayland")]
 mod xwayland;
@@ -242,7 +243,16 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     init_tracing();
 
-    let config = Config::load_or_default(&args.config)?;
+    // A broken file must not leave the user without a desktop: start with
+    // the defaults and say what is wrong in a notification.
+    let config = match Config::load_or_default(&args.config) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::error!(%error, path = %args.config.display(), "invalid configuration, using the defaults");
+            state::report_startup_config_error(error.to_string());
+            Config::default()
+        }
+    };
     if !args.config.exists() {
         tracing::info!(
             path = %args.config.display(),
