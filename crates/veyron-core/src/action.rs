@@ -300,6 +300,8 @@ pub enum Action {
     /// Open or close the app launcher (`behavior.launcher`), by default on a
     /// tap of the super key.
     Launcher,
+    /// Open or fold Veyron's menu (the dot in the top-left corner).
+    ToggleMenu,
     /// Show an on-screen notification (`notify Title | optional description`).
     Notify { title: String, body: Option<String> },
     /// Run a shell command.
@@ -567,6 +569,7 @@ impl Action {
             }),
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
+            "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
             "notify" => {
                 let (title, body) = match rest.split_once('|') {
                     Some((title, body)) => (title.trim(), Some(body.trim())),
@@ -683,6 +686,7 @@ impl fmt::Display for Action {
             Action::Zoom { op } => write!(f, "zoom {op}"),
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
+            Action::ToggleMenu => f.write_str("menu"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
             Action::Notify {
@@ -717,6 +721,7 @@ mod tests {
             Action::Zoom { op: ZoomOp::Reset },
             Action::ToggleInfinite,
             Action::Launcher,
+            Action::ToggleMenu,
             Action::Notify {
                 title: "Hello".to_string(),
                 body: None,

@@ -520,6 +520,30 @@ super_tap = "launcher"            # any action; "" turns the tap off
 launcher = "wofi --show drun"     # your own launcher; "" picks one
 ```
 
+### The menu
+
+A small dot sits in the top-left corner. Click it (or run the `menu` action)
+and the menu grows out of it into three bars along the top of the screen:
+
+- left: the system (host, kernel, uptime) and the latest notifications;
+- centre: the dashboard (clock and date, processor, memory, battery, load),
+  refreshed every two seconds while open;
+- right: power: lock, suspend, restart, shut down and leave Veyron.
+  Restarting, shutting down and leaving ask for a second click.
+
+The dot is elastic: hold it and drag, and it stretches towards the pointer up
+to a limit; let go and it springs back with a little jelly bounce. Open bars
+float gently. A click anywhere else folds the menu back into the dot.
+
+```toml
+[menu]
+mode = "compact"   # the dot (default); "normal" keeps the bars open; "off"
+float = true       # the open bars drift up and down a little
+```
+
+It is drawn by the compositor itself, so it works the same in the lite
+edition. Notifications start below the dot.
+
 ### Arranging windows
 
 Each workspace is either tiled automatically or an infinite canvas:

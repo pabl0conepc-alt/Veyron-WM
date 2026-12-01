@@ -224,6 +224,8 @@ pub struct Effects {
     pub spawn_terminal: bool,
     /// Open the app launcher, or close it when it is open.
     pub toggle_launcher: bool,
+    /// Open or fold Veyron's menu.
+    pub toggle_menu: bool,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
     /// Show a notification: title and optional description.
@@ -1314,6 +1316,7 @@ impl Wm {
             Action::Notify { title, body } => effects.notify = Some((title, body)),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
+            Action::ToggleMenu => effects.toggle_menu = true,
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();
                 workspace.focused_floating = None;
