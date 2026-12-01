@@ -546,14 +546,15 @@ the layout used before and resets the view.
 The Fn key cannot be bound: laptops handle it in the keyboard firmware and
 never send it to the system, so no compositor sees it.
 
-The view of the windows is a camera you move with the mouse, as on
-driftwm:
+On the infinite canvas the view is a camera you move with the mouse, as on
+driftwm. Tiled workspaces always show the plain view: zooming does nothing
+there, and leaving the canvas resets the camera.
 
 | Do this | To |
 |---|---|
-| `super+wheel` (anywhere), or the wheel over the empty background of the infinite canvas | zoom in and out at the pointer (the spot under it stays put) |
-| drag the empty background of the infinite canvas with the left button | pan the view |
-| two fingers on a touchpad over the infinite canvas's background | pan the view |
+| `super+wheel`, or the wheel over the empty background | zoom in and out at the pointer (the spot under it stays put) |
+| drag the empty background with the left button | pan the view |
+| two fingers on a touchpad over the background | pan the view |
 | pinch with three fingers | zoom at the pointer |
 | `super+shift+equal` / `super+shift+minus` | zoom in / out at the pointer |
 | `super+0` | back to the plain view |
@@ -639,7 +640,7 @@ Default keybindings (all configurable):
 | `super+m` | maximize / restore the focused window |
 | `super+o` | pin the focused window to every workspace |
 | `super+ctrl+wheel_down` / `super+ctrl+wheel_up` | next / previous workspace |
-| `super+wheel` | zoom at the pointer |
+| `super+wheel` | zoom at the pointer (infinite canvas) |
 | `super+r` | reload the configuration |
 | `super+shift+e` | quit |
 

@@ -1080,6 +1080,7 @@ impl Veyron {
                 if self.wm.config().behavior.touchpad_gestures
                     && !self.lock.is_locked()
                     && event.fingers() >= 3
+                    && self.canvas_active()
                 {
                     self.pinch_zoom = Some(self.camera.zoom());
                     return;
@@ -2016,10 +2017,17 @@ impl Veyron {
     fn apply_effects(&mut self, effects: Effects) {
         if let Some(op) = effects.zoom {
             // The point under the pointer stays where it is, like driftwm.
+            // The camera belongs to the infinite canvas; tiled workspaces
+            // always show the plain view.
             let zoom = self.camera.zoom();
             match op {
-                ZoomOp::In => self.set_zoom(zoom * ZOOM_STEP, self.pointer_location),
-                ZoomOp::Out => self.set_zoom(zoom / ZOOM_STEP, self.pointer_location),
+                ZoomOp::In if self.canvas_active() => {
+                    self.set_zoom(zoom * ZOOM_STEP, self.pointer_location);
+                }
+                ZoomOp::Out if self.canvas_active() => {
+                    self.set_zoom(zoom / ZOOM_STEP, self.pointer_location);
+                }
+                ZoomOp::In | ZoomOp::Out => {}
                 ZoomOp::Reset => {
                     if self.camera.reset() {
                         self.view_changed();
@@ -2095,9 +2103,21 @@ impl Veyron {
             self.needs_redraw = true;
         }
 
+        // Leaving the infinite canvas (turning it off, or going to a tiled
+        // workspace) brings the plain view back.
+        if !self.canvas_active() && self.camera.reset() {
+            self.view_changed();
+        }
+
         if effects.quit {
             self.exit = true;
         }
+    }
+
+    /// Whether the active workspace is an infinite canvas, the only place
+    /// where the camera zooms and pans.
+    fn canvas_active(&self) -> bool {
+        self.wm.snapshot().layout.is_floating()
     }
 
     /// Report the identity a client announced for its toplevel to the core, so
@@ -2631,7 +2651,7 @@ impl Veyron {
     /// zoom or drag: in a tiled layout the "background" is just gaps and
     /// margins, where a stray scroll would zoom the whole screen away.
     fn on_empty_canvas(&self) -> bool {
-        self.wm.snapshot().layout.is_floating()
+        self.canvas_active()
             && self.space.element_under(self.canvas_pointer()).is_none()
             && self
                 .layer_surface_under(self.pointer_location, self.layers_above_windows())
