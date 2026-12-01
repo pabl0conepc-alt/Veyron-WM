@@ -242,6 +242,37 @@ impl Default for Behavior {
     }
 }
 
+/// How Veyron's own menu is shown (`[menu]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuMode {
+    /// A small dot in the top-left corner; clicking it opens the menu.
+    #[default]
+    Compact,
+    /// The menu's bars stay open along the top of the screen.
+    Normal,
+    /// No menu.
+    Off,
+}
+
+/// `[menu]`: Veyron's menu (the dot, the dashboard and its bars).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MenuConfig {
+    pub mode: MenuMode,
+    /// The open bars float up and down a little.
+    pub float: bool,
+}
+
+impl Default for MenuConfig {
+    fn default() -> Self {
+        Self {
+            mode: MenuMode::Compact,
+            float: true,
+        }
+    }
+}
+
 /// Fully validated compositor configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -253,6 +284,7 @@ pub struct Config {
     pub behavior: Behavior,
     /// Keyboard layout and repeat, pointer and touchpad settings.
     pub input: InputConfig,
+    pub menu: MenuConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -379,6 +411,7 @@ impl Default for Config {
             motion: MotionConfig::default(),
             behavior: Behavior::default(),
             input: InputConfig::default(),
+            menu: MenuConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -507,6 +540,7 @@ impl Config {
             motion,
             behavior,
             input,
+            menu: raw.menu.unwrap_or_default(),
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -578,6 +612,7 @@ impl Config {
             motion: &'a MotionConfig,
             behavior: &'a Behavior,
             input: &'a InputConfig,
+            menu: &'a MenuConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -593,6 +628,7 @@ impl Config {
             motion: &self.motion,
             behavior: &self.behavior,
             input: &self.input,
+            menu: &self.menu,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -628,6 +664,7 @@ struct RawConfig {
     motion: Option<MotionConfig>,
     behavior: Option<Behavior>,
     input: Option<InputConfig>,
+    menu: Option<MenuConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -822,6 +859,19 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn the_menu_section_parses_with_defaults() {
+        assert_eq!(Config::default().menu.mode, MenuMode::Compact);
+        let config = Config::from_toml_str("[menu]\nmode = \"normal\"\nfloat = false\n")
+            .expect("valid menu section");
+        assert_eq!(config.menu.mode, MenuMode::Normal);
+        assert!(!config.menu.float);
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trips");
+        assert_eq!(reparsed.menu, config.menu);
+        assert!(Config::from_toml_str("[menu]\nmode = \"huge\"\n").is_err());
     }
 
     #[test]

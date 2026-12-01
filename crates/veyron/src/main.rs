@@ -33,6 +33,7 @@ mod drm;
 mod ipc;
 mod notify;
 mod state;
+mod ui;
 #[cfg(feature = "xwayland")]
 mod xwayland;
 

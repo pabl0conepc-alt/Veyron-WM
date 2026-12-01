@@ -123,6 +123,7 @@ use crate::{
 mod control;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
+mod menu;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 
@@ -547,6 +548,10 @@ pub struct Veyron {
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
     notifications: Notifications,
+    /// Veyron's menu: the dot and the bars it opens into.
+    menu: menu::Menu,
+    /// The button the menu took, so its release goes to the menu too.
+    menu_button: Option<u32>,
     /// Button whose press hit a notification: its release is swallowed too.
     notification_button: Option<u32>,
     /// Set when the compositor should exit.
@@ -838,6 +843,8 @@ impl Veyron {
             super_tapped: false,
             launcher: None,
             notifications: Notifications::default(),
+            menu: menu::Menu::default(),
+            menu_button: None,
             notification_button: None,
         };
 
@@ -866,6 +873,11 @@ impl Veyron {
         for command in startup {
             spawn(&command);
         }
+
+        state.menu.configure(state.wm.config().menu);
+        state.menu.restyle(&state.palette);
+        let size = state.output_logical_size();
+        state.menu.set_output(size.w, size.h);
 
         Ok(state)
     }
@@ -896,6 +908,9 @@ impl Veyron {
         if !self.notifications.is_empty()
             && self.notifications.tick(now, self.notification_origin())
         {
+            self.needs_redraw = true;
+        }
+        if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
         }
 
@@ -938,6 +953,12 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.notifications.next_wake(Instant::now())) {
             (Some(wait), Some(card)) => Some(wait.min(card)),
             (wait, card) => wait.or(card),
+        };
+        // The menu wakes the loop only while it moves (or floats, or its
+        // dashboard is due for a refresh).
+        let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
+            (Some(wait), Some(menu)) => Some(wait.min(menu)),
+            (wait, menu) => wait.or(menu),
         };
         if self.animations.values().any(RectAnimator::is_running) {
             Some(idle_wait.map_or(FRAME_INTERVAL, |wait| wait.min(FRAME_INTERVAL)))
@@ -1429,6 +1450,9 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        if !self.lock.is_locked() && self.menu.pointer_moved(location, self.last_motion) {
+            self.needs_redraw = true;
+        }
         if !self.lock.is_locked() {
             #[cfg(feature = "overview")]
             self.check_hot_corner(location);
@@ -1481,6 +1505,27 @@ impl Veyron {
         }
         // A press on a notification belongs to it (× closes it), and so does
         // the release of that button; windows below never see either.
+        // The menu first: its dot and bars sit above everything else.
+        if event.state() == ButtonState::Released && self.menu_button == Some(event.button_code()) {
+            self.menu_button = None;
+            if let Some(action) = self.menu.release(self.pointer_location, Instant::now()) {
+                self.run_menu_action(action);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        if event.state() == ButtonState::Pressed
+            && self.grab.is_none()
+            && self.pan_from.is_none()
+            && !self.lock.is_locked()
+        {
+            let pressed = self.menu.press(self.pointer_location, Instant::now());
+            self.needs_redraw = true;
+            if pressed == menu::Press::Taken {
+                self.menu_button = Some(event.button_code());
+                return;
+            }
+        }
         if event.state() == ButtonState::Released
             && self.notification_button == Some(event.button_code())
         {
@@ -1996,14 +2041,39 @@ impl Veyron {
 
     /// Show a notification even with `behavior.notifications` off (the
     /// `notify` action asks for one explicitly).
+    /// Carry out a power action picked in the menu.
+    fn run_menu_action(&mut self, action: menu::MenuAction) {
+        match action {
+            menu::MenuAction::Lock => {
+                if on_path("swaylock") {
+                    spawn("swaylock");
+                } else {
+                    spawn("loginctl lock-session");
+                }
+            }
+            menu::MenuAction::Suspend => {
+                spawn("systemctl suspend");
+            }
+            menu::MenuAction::Reboot => {
+                spawn("systemctl reboot");
+            }
+            menu::MenuAction::PowerOff => {
+                spawn("systemctl poweroff");
+            }
+            menu::MenuAction::Logout => self.exit = true,
+        }
+    }
+
     fn notify_always(&mut self, title: &str, body: Option<&str>) {
         if self.backend.is_headless() {
             tracing::info!(title, body, "notification");
             return;
         }
         let timeout = self.wm.config().behavior.notification_timeout;
+        let now = Instant::now();
         self.notifications
-            .push(title, body, &self.palette, timeout, Instant::now());
+            .push(title, body, &self.palette, timeout, now);
+        self.menu.note(title, now);
         self.needs_redraw = true;
     }
 
@@ -2011,7 +2081,13 @@ impl Veyron {
     /// notification stack starts.
     fn notification_origin(&self) -> Point<i32, Logical> {
         let viewport = self.wm.viewport();
-        Point::from((viewport.x, viewport.y))
+        // The menu's dot sits in the top-left corner; the stack starts below.
+        let below_dot = if self.menu.enabled() {
+            (menu::DOT_SPACE - viewport.y).max(0)
+        } else {
+            0
+        };
+        Point::from((viewport.x, viewport.y + below_dot))
     }
 
     fn apply_effects(&mut self, effects: Effects) {
@@ -2053,6 +2129,10 @@ impl Veyron {
 
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+        if effects.toggle_menu {
+            self.menu.toggle();
+            self.needs_redraw = true;
         }
 
         if let Some((title, body)) = &effects.notify {
@@ -2156,6 +2236,7 @@ impl Veyron {
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
         self.notifications.restyle(&self.palette);
+        self.menu.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
         {
@@ -2199,7 +2280,9 @@ impl Veyron {
             Ok(config) => {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
                 let input = config.input.clone();
+                let menu_config = config.menu;
                 self.wm.set_config(config);
+                self.menu.configure(menu_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
                 self.notify(Message::ConfigReloaded.text(), None);
@@ -2261,6 +2344,7 @@ impl Veyron {
     fn update_output(&mut self, mode: Mode) {
         self.wm
             .set_output_size(VSize::new(mode.size.w, mode.size.h));
+        self.menu.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
@@ -2761,12 +2845,13 @@ impl Veyron {
                             .map(ZoomElement::from)
                             .collect()
                     } else {
-                        let mut elements: Vec<ZoomElement> = self
-                            .notifications
-                            .elements(renderer, notification_origin, now)
-                            .into_iter()
-                            .map(|card| ZoomElement::from(SceneElement::from(card)))
-                            .collect();
+                        let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                        elements.extend(
+                            self.notifications
+                                .elements(renderer, notification_origin, now)
+                                .into_iter()
+                                .map(|card| ZoomElement::from(SceneElement::from(card))),
+                        );
                         elements.extend(scene_elements(
                             renderer,
                             &self.space,
@@ -2793,13 +2878,15 @@ impl Veyron {
                 #[cfg(feature = "screencopy")]
                 if !captures.is_empty() {
                     let renderer = backend.renderer();
-                    // Screenshots show the notifications, as the screen does.
-                    let mut elements: Vec<ZoomElement> = self
-                        .notifications
-                        .elements(renderer, notification_origin, now)
-                        .into_iter()
-                        .map(|card| ZoomElement::from(SceneElement::from(card)))
-                        .collect();
+                    // Screenshots show the menu and the notifications, as
+                    // the screen does.
+                    let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                    elements.extend(
+                        self.notifications
+                            .elements(renderer, notification_origin, now)
+                            .into_iter()
+                            .map(|card| ZoomElement::from(SceneElement::from(card))),
+                    );
                     elements.extend(scene_elements(
                         renderer,
                         &self.space,
@@ -2842,6 +2929,7 @@ impl Veyron {
                             .map(ZoomElement::from),
                     );
                 } else {
+                    elements.extend(self.menu.elements(drm.renderer(), now));
                     elements.extend(
                         self.notifications
                             .elements(drm.renderer(), notification_origin, now)
@@ -2890,6 +2978,7 @@ impl Veyron {
                             }
                         }
                     }
+                    capture.extend(self.menu.elements(drm.renderer(), now));
                     capture.extend(
                         self.notifications
                             .elements(drm.renderer(), notification_origin, now)
