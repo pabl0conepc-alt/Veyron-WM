@@ -187,6 +187,34 @@ impl SplitTree {
         });
     }
 
+    /// Whether `border` of `window` is shared with another window, so
+    /// [`SplitTree::move_border`] can move it.
+    pub fn has_border(&self, window: WindowId, border: Border) -> bool {
+        fn walk(node: &Node, window: WindowId, border: Border) -> Option<bool> {
+            match node {
+                Node::Leaf(id) => (*id == window).then_some(false),
+                Node::Split {
+                    horizontal,
+                    first,
+                    second,
+                    ..
+                } => [(false, first), (true, second)]
+                    .into_iter()
+                    .find_map(|(in_second, child)| {
+                        walk(child, window, border).map(|found| {
+                            found
+                                || (*horizontal == border.vertical_line()
+                                    && in_second != border.window_is_first())
+                        })
+                    }),
+            }
+        }
+        self.root
+            .as_ref()
+            .and_then(|root| walk(root, window, border))
+            .unwrap_or(false)
+    }
+
     /// Move `border` of `window` to `position` (an x coordinate for left and
     /// right borders, a y coordinate for top and bottom), so the window and
     /// its neighbours on that side share the space differently. The split
@@ -435,6 +463,11 @@ mod tests {
         assert_eq!(rect_of(&tree, 1).h, 600, "untouched");
 
         // Nothing on the left of window 1 or above window 2.
+        assert!(!tree.has_border(WindowId(1), Border::Left));
+        assert!(tree.has_border(WindowId(1), Border::Right));
+        assert!(tree.has_border(WindowId(3), Border::Left));
+        assert!(tree.has_border(WindowId(3), Border::Top));
+        assert!(!tree.has_border(WindowId(3), Border::Bottom));
         assert!(!tree.move_border(WindowId(1), Border::Left, 100, SCREEN, 0));
         assert!(!tree.move_border(WindowId(2), Border::Top, 100, SCREEN, 0));
 

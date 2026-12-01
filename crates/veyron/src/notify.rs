@@ -268,12 +268,6 @@ impl Notifications {
                 changed = true;
             }
         }
-        let before = self.cards.len();
-        self.cards.retain(|card| {
-            card.closing
-                .is_none_or(|since| now.saturating_duration_since(since) < EXIT)
-        });
-        changed |= self.cards.len() != before;
         // Ease every card towards its slot (y = 0 is the slot itself).
         for card in &mut self.cards {
             let dt = now.saturating_duration_since(card.last_tick).as_secs_f64();
@@ -286,6 +280,23 @@ impl Notifications {
                 changed = true;
             }
         }
+        // Finished cards leave; the ones below keep their place on screen and
+        // then glide up into the freed slot.
+        let mut freed = 0.0;
+        let mut kept = Vec::with_capacity(self.cards.len());
+        for mut card in std::mem::take(&mut self.cards) {
+            let done = card
+                .closing
+                .is_some_and(|since| now.saturating_duration_since(since) >= EXIT);
+            if done {
+                freed += f64::from(card.height + SPACING);
+                changed = true;
+            } else {
+                card.y += freed;
+                kept.push(card);
+            }
+        }
+        self.cards = kept;
         changed
     }
 
@@ -907,6 +918,20 @@ mod tests {
         notes.tick(mid, origin);
         let (_, location, alpha) = notes.layout(origin, mid)[0];
         assert!(location.y < top.y && alpha < 1.0 && alpha > 0.0);
+
+        // When the top card is gone the one below starts where it was and
+        // glides up.
+        let below_before = notes.layout(origin, mid)[1].1.y;
+        let gone = start + ENTER * 2 + EXIT + FRAME;
+        notes.tick(gone, origin);
+        assert_eq!(notes.cards.len(), 1);
+        let below_after = notes.layout(origin, gone)[0].1.y;
+        assert!(
+            (below_after - below_before).abs() < 1.0,
+            "{below_before} -> {below_after}"
+        );
+        notes.tick(gone + Duration::from_secs(1), origin);
+        assert!(notes.layout(origin, gone + Duration::from_secs(1))[0].1.y < below_before);
 
         // After the timeout and the exit animation nothing is left.
         let later = start + Duration::from_secs(5);

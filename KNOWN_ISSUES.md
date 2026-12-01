@@ -18,9 +18,12 @@
   passing CI coverage. The visible nested title indicator and navigation still
   need validation in the target Plasma session.
 - Floating windows can be moved (`super` + left drag) and resized (`super` +
-  right drag) with the pointer, and clients can start the same grabs from
-  their own title bars (`xdg_toplevel.move/resize`). Tiled windows ignore
-  pointer grabs (use the `width`/`height`/`resize` actions). Menus take the
+  right drag, or `super` + `shift` + left drag) with the pointer, and clients
+  can start the same grabs from their own title bars (`xdg_toplevel.move/resize`).
+  Tiled windows are resized the same way against their neighbours (split
+  tree, column width, master ratio) but cannot be moved by dragging; the
+  pointer path of tiled resizing was checked through the core and the
+  keyboard/IPC path on screen, not with a real mouse drag. Menus take the
   keyboard and pointer through `xdg_popup.grab` (keyboard handover is tested
   headlessly); drag-and-drop is not wired, and the pointer side of the grabs
   has not been runtime-tested (the harness cannot inject pointer input).
@@ -46,8 +49,8 @@
   and tested in the core, and reach the compositor through the snapshot, but
   they have not been exercised in a nested session.
 - Pointer tiling (`tree`) moves focus and windows in list order, not by
-  direction across the split tree, and has no resize of a split yet; splits
-  are always half and half.
+  direction across the split tree. Split borders can be moved (pointer and
+  `resize`); the ratios are not saved by session recall.
 - Canvas zoom scales client buffers, so zoomed-in text is blurry, and
   zoomed windows lose the shader decorations (rounded corners, shadows).
   Pointer input while zoomed was checked by reasoning and code paths, not

@@ -2876,15 +2876,55 @@ impl Wm {
             return false;
         };
         let workspace = &self.outputs[output].workspaces[workspace];
-        matches!(
-            workspace.effective_layout(),
+        match workspace.effective_layout() {
+            // A lone column can still be made narrower or wider.
+            LayoutKind::Scroll => true,
             LayoutKind::Tree
-                | LayoutKind::Scroll
-                | LayoutKind::MasterStack
-                | LayoutKind::CenterTile
-                | LayoutKind::Deck
-        ) && workspace.layout.window_count() > 1
-            || workspace.effective_layout() == LayoutKind::Scroll
+            | LayoutKind::MasterStack
+            | LayoutKind::CenterTile
+            | LayoutKind::Deck => workspace.layout.window_count() > 1,
+            _ => false,
+        }
+    }
+
+    /// The edges a pointer resize of tiled window `id` should drag, given
+    /// the `edges` nearest to where it was grabbed: in the split tree an edge
+    /// on the side of the screen, with no neighbour, is swapped for the
+    /// opposite one, so grabbing near the outer edge still resizes.
+    pub fn tiled_resize_edges(&self, id: WindowId, edges: ResizeEdges) -> ResizeEdges {
+        use crate::bsp::Border;
+        let Some((output, workspace, false)) = self.locate(id) else {
+            return edges;
+        };
+        let workspace = &self.outputs[output].workspaces[workspace];
+        if workspace.effective_layout() != LayoutKind::Tree {
+            return edges;
+        }
+        let tree = &workspace.tree;
+        let mut result = edges;
+        let pairs = [
+            (edges.left, edges.right, Border::Left, Border::Right, true),
+            (edges.top, edges.bottom, Border::Top, Border::Bottom, false),
+        ];
+        for (near, far, near_border, far_border, horizontal) in pairs {
+            let (near, far) = match (near, far) {
+                (true, false) if !tree.has_border(id, near_border) => {
+                    (false, tree.has_border(id, far_border))
+                }
+                (false, true) if !tree.has_border(id, far_border) => {
+                    (tree.has_border(id, near_border), false)
+                }
+                other => other,
+            };
+            if horizontal {
+                result.left = near;
+                result.right = far;
+            } else {
+                result.top = near;
+                result.bottom = far;
+            }
+        }
+        result
     }
 
     /// Drag `edges` of tiled window `id` to `pointer` (canvas coordinates):
@@ -3752,6 +3792,13 @@ mod tests {
             ..ResizeEdges::default()
         };
         assert!(wm.can_resize_tiled(ids[0]));
+        // The left window has no neighbour on its left: a grab there drags
+        // its right border instead.
+        let left_edge = ResizeEdges {
+            left: true,
+            ..ResizeEdges::default()
+        };
+        assert_eq!(wm.tiled_resize_edges(ids[0], left_edge), edges);
         assert!(wm.resize_tiled_to(ids[0], edges, Point::new(border, left.y + 10)));
         let gap = wm.config().layout.gap;
         assert_eq!(rect(&wm, ids[0]).right(), border - gap / 2);

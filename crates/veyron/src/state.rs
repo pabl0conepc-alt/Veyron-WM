@@ -1607,6 +1607,7 @@ impl Veyron {
                 .unwrap_or_default()
         });
         if let Some(edges) = edges.filter(|_| self.wm.can_resize_tiled(id)) {
+            let edges = self.wm.tiled_resize_edges(id, edges);
             if self.wm.focus_window(id) {
                 self.sync_focus();
             }
