@@ -126,6 +126,7 @@ mod foreign_toplevel;
 mod menu;
 #[cfg(feature = "screencopy")]
 mod screencopy;
+mod wallpaper;
 
 /// Where frames go and input comes from.
 pub enum Backend {
@@ -550,6 +551,10 @@ pub struct Veyron {
     notifications: Notifications,
     /// Veyron's menu: the dot and the bars it opens into.
     menu: menu::Menu,
+    /// The wallpaper, its picker and the wave between pictures.
+    wallpaper: wallpaper::Wallpaper,
+    /// The button the wallpaper picker took.
+    wallpaper_button: Option<u32>,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
     /// Button whose press hit a notification: its release is swallowed too.
@@ -844,6 +849,8 @@ impl Veyron {
             launcher: None,
             notifications: Notifications::default(),
             menu: menu::Menu::default(),
+            wallpaper: wallpaper::Wallpaper::default(),
+            wallpaper_button: None,
             menu_button: None,
             notification_button: None,
         };
@@ -878,6 +885,10 @@ impl Veyron {
         state.menu.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
+        state.wallpaper.set_output(size.w, size.h);
+        state.wallpaper.restyle(&state.palette);
+        let wallpaper = state.wm.config().wallpaper.clone();
+        state.wallpaper.configure(&wallpaper);
 
         Ok(state)
     }
@@ -912,6 +923,21 @@ impl Veyron {
         }
         if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
+        }
+        // The wallpaper picker comes and goes with the menu.
+        self.wallpaper
+            .set_picker(self.menu.is_open() && !self.lock.is_locked());
+        if self.wallpaper.tick(now) {
+            self.needs_redraw = true;
+        }
+        if let Some(error) = self.wallpaper.take_error() {
+            tracing::warn!(%error, "wallpaper");
+            let title = if crate::notify::portuguese() {
+                "Não deu para abrir o papel de parede"
+            } else {
+                "Could not open the wallpaper"
+            };
+            self.notify(title, Some(&error));
         }
 
         // A standalone session draws at most one frame per vblank: while a
@@ -959,6 +985,10 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
             (Some(wait), Some(menu)) => Some(wait.min(menu)),
             (wait, menu) => wait.or(menu),
+        };
+        let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
+            (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
+            (wait, wallpaper) => wait.or(wallpaper),
         };
         if self.animations.values().any(RectAnimator::is_running) {
             Some(idle_wait.map_or(FRAME_INTERVAL, |wait| wait.min(FRAME_INTERVAL)))
@@ -1453,6 +1483,9 @@ impl Veyron {
         if !self.lock.is_locked() && self.menu.pointer_moved(location, self.last_motion) {
             self.needs_redraw = true;
         }
+        if !self.lock.is_locked() && self.wallpaper.pointer_moved(location) {
+            self.needs_redraw = true;
+        }
         if !self.lock.is_locked() {
             #[cfg(feature = "overview")]
             self.check_hot_corner(location);
@@ -1505,7 +1538,28 @@ impl Veyron {
         }
         // A press on a notification belongs to it (× closes it), and so does
         // the release of that button; windows below never see either.
-        // The menu first: its dot and bars sit above everything else.
+        // The menu and the wallpaper picker first: they sit above
+        // everything else.
+        if event.state() == ButtonState::Released
+            && self.wallpaper_button == Some(event.button_code())
+        {
+            self.wallpaper_button = None;
+            if let Some(path) = self.wallpaper.release(self.pointer_location) {
+                self.save_wallpaper(&path);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        if event.state() == ButtonState::Pressed
+            && self.grab.is_none()
+            && self.pan_from.is_none()
+            && !self.lock.is_locked()
+            && self.wallpaper.press(self.pointer_location)
+        {
+            self.wallpaper_button = Some(event.button_code());
+            self.needs_redraw = true;
+            return;
+        }
         if event.state() == ButtonState::Released && self.menu_button == Some(event.button_code()) {
             self.menu_button = None;
             if let Some(action) = self.menu.release(self.pointer_location, Instant::now()) {
@@ -1897,6 +1951,24 @@ impl Veyron {
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
         // super+wheel (zoom) is not a super tap.
         self.super_armed = false;
+        if !self.lock.is_locked() {
+            let notches = event
+                .amount_v120(Axis::Vertical)
+                .or(event.amount_v120(Axis::Horizontal))
+                .map_or(0.0, |v120| v120 / 120.0);
+            let pixels = event
+                .amount(Axis::Vertical)
+                .filter(|amount| *amount != 0.0)
+                .or(event.amount(Axis::Horizontal))
+                .unwrap_or(0.0);
+            if self
+                .wallpaper
+                .scroll(self.pointer_location, notches, pixels)
+            {
+                self.needs_redraw = true;
+                return;
+            }
+        }
         let mut taken = false;
         if !self.lock.is_locked() {
             for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -2041,6 +2113,33 @@ impl Veyron {
 
     /// Show a notification even with `behavior.notifications` off (the
     /// `notify` action asks for one explicitly).
+    /// Remember the picture picked in the wallpaper picker: written to
+    /// `[wallpaper] image` in the config file, keeping everything else.
+    #[cfg(feature = "wallpaper")]
+    fn save_wallpaper(&mut self, path: &std::path::Path) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "config not saved: it does not parse");
+                return;
+            }
+        };
+        if !doc.contains_table("wallpaper") {
+            doc["wallpaper"] = toml_edit::table();
+        }
+        doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
+        if let Some(dir) = self.config_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(&self.config_path, doc.to_string()) {
+            tracing::warn!(%error, path = %self.config_path.display(), "wallpaper not saved");
+        }
+    }
+
+    #[cfg(not(feature = "wallpaper"))]
+    fn save_wallpaper(&mut self, _path: &std::path::Path) {}
+
     /// Carry out a power action picked in the menu.
     fn run_menu_action(&mut self, action: menu::MenuAction) {
         match action {
@@ -2129,6 +2228,17 @@ impl Veyron {
 
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+        if let Some(path) = effects.wallpaper.clone() {
+            let path = veyron_core::WallpaperConfig {
+                image: path,
+                ..Default::default()
+            }
+            .image_path();
+            if let Some(path) = path {
+                self.wallpaper.select(path);
+                self.needs_redraw = true;
+            }
         }
         if effects.toggle_menu {
             self.menu.toggle();
@@ -2237,6 +2347,7 @@ impl Veyron {
         self.palette = theme.palette();
         self.notifications.restyle(&self.palette);
         self.menu.restyle(&self.palette);
+        self.wallpaper.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
         {
@@ -2281,8 +2392,10 @@ impl Veyron {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
                 let input = config.input.clone();
                 let menu_config = config.menu;
+                let wallpaper_config = config.wallpaper.clone();
                 self.wm.set_config(config);
                 self.menu.configure(menu_config);
+                self.wallpaper.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
                 self.notify(Message::ConfigReloaded.text(), None);
@@ -2345,6 +2458,7 @@ impl Veyron {
         self.wm
             .set_output_size(VSize::new(mode.size.w, mode.size.h));
         self.menu.set_output(mode.size.w, mode.size.h);
+        self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
@@ -2846,6 +2960,7 @@ impl Veyron {
                             .collect()
                     } else {
                         let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                        elements.extend(self.wallpaper.picker_elements(renderer));
                         elements.extend(
                             self.notifications
                                 .elements(renderer, notification_origin, now)
@@ -2861,6 +2976,7 @@ impl Veyron {
                             &mut self.chrome,
                             style,
                         ));
+                        elements.extend(self.wallpaper.background_elements(renderer, now));
                         elements
                     };
                     let rendered = self.damage_tracker.render_output(
@@ -2881,6 +2997,7 @@ impl Veyron {
                     // Screenshots show the menu and the notifications, as
                     // the screen does.
                     let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                    elements.extend(self.wallpaper.picker_elements(renderer));
                     elements.extend(
                         self.notifications
                             .elements(renderer, notification_origin, now)
@@ -2896,6 +3013,7 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    elements.extend(self.wallpaper.background_elements(renderer, now));
                     screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
             }
@@ -2930,6 +3048,7 @@ impl Veyron {
                     );
                 } else {
                     elements.extend(self.menu.elements(drm.renderer(), now));
+                    elements.extend(self.wallpaper.picker_elements(drm.renderer()));
                     elements.extend(
                         self.notifications
                             .elements(drm.renderer(), notification_origin, now)
@@ -2945,6 +3064,7 @@ impl Veyron {
                         &mut self.chrome,
                         style,
                     ));
+                    elements.extend(self.wallpaper.background_elements(drm.renderer(), now));
                 }
                 // A failed frame (for example while the session is being
                 // switched away) is not fatal: the next change redraws.
@@ -2979,6 +3099,7 @@ impl Veyron {
                         }
                     }
                     capture.extend(self.menu.elements(drm.renderer(), now));
+                    capture.extend(self.wallpaper.picker_elements(drm.renderer()));
                     capture.extend(
                         self.notifications
                             .elements(drm.renderer(), notification_origin, now)
@@ -2994,6 +3115,7 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    capture.extend(self.wallpaper.background_elements(drm.renderer(), now));
                     screencopy::fulfil(drm.renderer(), output_size, &capture, background, captures);
                 }
             }
@@ -3059,6 +3181,7 @@ render_elements! {
     Decoration=PixelShaderElement,
     Solid=SolidColorRenderElement,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Wallpaper=wallpaper::Strip,
 }
 
 render_elements! {

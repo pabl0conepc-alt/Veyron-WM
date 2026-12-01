@@ -251,6 +251,11 @@ impl Menu {
         }
     }
 
+    /// Whether the menu is open (or opening).
+    pub fn is_open(&self) -> bool {
+        self.enabled() && self.open
+    }
+
     pub fn enabled(&self) -> bool {
         self.config.mode != MenuMode::Off
     }

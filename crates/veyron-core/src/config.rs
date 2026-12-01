@@ -273,6 +273,67 @@ impl Default for MenuConfig {
     }
 }
 
+/// `[wallpaper]`: the picture Veyron draws behind the windows, and where the
+/// wallpaper picker looks for pictures.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallpaperConfig {
+    /// The picture (PNG, JPEG or WebP; `~/` is the home directory). Empty:
+    /// the plain `appearance.background` colour.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image: String,
+    /// Folders the picker lists. Empty: `~/Imagens/Wallpapers`,
+    /// `~/Pictures/Wallpapers`, `~/.local/share/wallpapers`,
+    /// `/usr/share/backgrounds` and `/usr/share/wallpapers`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+}
+
+impl WallpaperConfig {
+    /// The picture's path with `~/` expanded, if one is set.
+    pub fn image_path(&self) -> Option<PathBuf> {
+        (!self.image.trim().is_empty()).then(|| expand_home(self.image.trim()))
+    }
+
+    /// The folders the picker lists, with `~/` expanded.
+    pub fn folder_paths(&self) -> Vec<PathBuf> {
+        if !self.folders.is_empty() {
+            return self
+                .folders
+                .iter()
+                .map(|folder| expand_home(folder))
+                .collect();
+        }
+        let mut folders = Vec::new();
+        if let Some(pictures) = std::env::var_os("XDG_PICTURES_DIR").filter(|dir| !dir.is_empty()) {
+            folders.push(PathBuf::from(pictures).join("Wallpapers"));
+        }
+        for folder in [
+            "~/Imagens/Wallpapers",
+            "~/Pictures/Wallpapers",
+            "~/.local/share/wallpapers",
+            "/usr/share/backgrounds",
+            "/usr/share/wallpapers",
+        ] {
+            let path = expand_home(folder);
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
+        folders
+    }
+}
+
+/// `~/` is the home directory.
+fn expand_home(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(path)
+}
+
 /// Fully validated compositor configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -285,6 +346,7 @@ pub struct Config {
     /// Keyboard layout and repeat, pointer and touchpad settings.
     pub input: InputConfig,
     pub menu: MenuConfig,
+    pub wallpaper: WallpaperConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -412,6 +474,7 @@ impl Default for Config {
             behavior: Behavior::default(),
             input: InputConfig::default(),
             menu: MenuConfig::default(),
+            wallpaper: WallpaperConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -541,6 +604,7 @@ impl Config {
             behavior,
             input,
             menu: raw.menu.unwrap_or_default(),
+            wallpaper: raw.wallpaper.unwrap_or_default(),
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -613,6 +677,7 @@ impl Config {
             behavior: &'a Behavior,
             input: &'a InputConfig,
             menu: &'a MenuConfig,
+            wallpaper: &'a WallpaperConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -629,6 +694,7 @@ impl Config {
             behavior: &self.behavior,
             input: &self.input,
             menu: &self.menu,
+            wallpaper: &self.wallpaper,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -665,6 +731,7 @@ struct RawConfig {
     behavior: Option<Behavior>,
     input: Option<InputConfig>,
     menu: Option<MenuConfig>,
+    wallpaper: Option<WallpaperConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -859,6 +926,28 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn the_wallpaper_section_parses_and_round_trips() {
+        assert_eq!(Config::default().wallpaper.image_path(), None);
+        assert!(!Config::default().wallpaper.folder_paths().is_empty());
+        let config = Config::from_toml_str(
+            "[wallpaper]\nimage = \"/usr/share/wallpapers/Next/a.png\"\nfolders = [\"/srv/walls\"]\n",
+        )
+        .expect("valid wallpaper section");
+        assert_eq!(
+            config.wallpaper.image_path(),
+            Some(PathBuf::from("/usr/share/wallpapers/Next/a.png"))
+        );
+        assert_eq!(
+            config.wallpaper.folder_paths(),
+            vec![PathBuf::from("/srv/walls")]
+        );
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.wallpaper, config.wallpaper);
+        assert!(Config::from_toml_str("[wallpaper]\nfit = \"cover\"\n").is_err());
     }
 
     #[test]
