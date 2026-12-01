@@ -51,6 +51,7 @@ jobs:
       - name: Build package
         run: |
           cargo install cargo-deb --locked
+          cargo build --release --locked -p veyron-settings
           cargo deb -p veyron --locked
           ls -l target/debian/
 
@@ -104,6 +105,7 @@ jobs:
           set -eu
           veyron --help >/dev/null
           veyronctl --help >/dev/null
+          veyron-settings --version
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           socket="$XDG_RUNTIME_DIR/veyron-ci.sock"
           veyron --headless --socket "$socket" > veyron.log 2>&1 &

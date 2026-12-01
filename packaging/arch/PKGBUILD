@@ -22,13 +22,16 @@ license=('MIT')
 # libwayland-client, libxkbcommon and libEGL are loaded with dlopen at runtime,
 # so they are runtime dependencies even though the binary does not link them.
 # The standalone session links libinput, libudev, libgbm, libseat and libdrm.
+# veyron-settings opens fontconfig with dlopen as well.
 depends=('glibc' 'libffi' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland'
-         'libinput' 'systemd-libs' 'mesa' 'seatd' 'libdrm')
+         'libinput' 'systemd-libs' 'mesa' 'seatd' 'libdrm' 'fontconfig')
 makedepends=('cargo' 'git' 'pkgconf')
 optdepends=('libxkbcommon-x11: run nested in an X11 session'
             'libx11: run nested in an X11 session'
             'libxcursor: run nested in an X11 session'
-            'libxi: run nested in an X11 session')
+            'libxi: run nested in an X11 session'
+            'xwayland-satellite: run X11 applications'
+            'fuzzel: app launcher on a tap of the super key')
 provides=('veyron-wm')
 conflicts=('veyron-wm')
 source=("${_repo}::git+${url}.git")
@@ -77,6 +80,9 @@ package() {
   cd "${_repo}"
   install -Dm755 target/release/veyron "${pkgdir}/usr/bin/veyron"
   install -Dm755 target/release/veyronctl "${pkgdir}/usr/bin/veyronctl"
+  install -Dm755 target/release/veyron-settings "${pkgdir}/usr/bin/veyron-settings"
+  install -Dm644 packaging/veyron-settings.desktop \
+    "${pkgdir}/usr/share/applications/veyron-settings.desktop"
   install -Dm644 packaging/veyron.desktop "${pkgdir}/usr/share/wayland-sessions/veyron.desktop"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
   # MIT requires shipping the copyright notice.
