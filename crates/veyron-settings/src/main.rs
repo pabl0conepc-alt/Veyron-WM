@@ -263,6 +263,7 @@ fn icon(name: &str) -> &'static str {
         "keyboard" => "⌨",
         "keys" => "⌘",
         "rocket" => "▶",
+        "menu" => "◉",
         _ => "•",
     }
 }
@@ -275,10 +276,32 @@ Usage: veyron-settings [OPTIONS]
 Options:
   -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)
   -p, --page <ID>       Open on a page: appearance, windows, behavior, input,
-                        shortcuts, startup
+                        menu, shortcuts, startup
   -h, --help            Print this help
   -V, --version         Print the version
 ";
+
+/// The page `--page <ID>` asks for (an id from the catalog, or a page
+/// title in either language), if any.
+fn start_page(args: &[String]) -> Option<usize> {
+    let wanted = args
+        .iter()
+        .skip_while(|argument| *argument != "--page" && *argument != "-p")
+        .nth(1)?
+        .to_lowercase();
+    let alias = match wanted.as_str() {
+        "theme" | "look" => "appearance",
+        "keyboard" | "mouse" => "input",
+        "bindings" | "keys" => "shortcuts",
+        "wallpaper" | "dashboard" => "menu",
+        other => other,
+    };
+    PAGES.iter().position(|page| {
+        page.id == alias
+            || page.title.0.to_lowercase() == wanted
+            || page.title.1.to_lowercase() == wanted
+    })
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Answered without opening a window, so scripts and packaging checks
@@ -305,6 +328,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect::<Vec<_>>(),
     )));
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(page) = start_page(&args) {
+        app.set_current_page(page as i32);
+    }
     app.set_config_path(path.display().to_string().into());
     app.set_reset_label(lang.pick(("Reset to default", "Voltar ao padrão")).into());
     app.set_add_label(lang.pick(("Add", "Adicionar")).into());
@@ -457,4 +484,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     app.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter()
+            .map(|argument| (*argument).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_page_option_picks_pages_by_id_alias_or_title() {
+        let id = |page: &str| PAGES.iter().position(|p| p.id == page);
+        assert_eq!(
+            start_page(&args(&["veyron-settings", "--page", "menu"])),
+            id("menu")
+        );
+        assert_eq!(
+            start_page(&args(&["veyron-settings", "-p", "wallpaper"])),
+            id("menu")
+        );
+        assert_eq!(
+            start_page(&args(&["veyron-settings", "-p", "theme"])),
+            id("appearance")
+        );
+        assert_eq!(
+            start_page(&args(&["veyron-settings", "-p", "Atalhos"])),
+            id("shortcuts")
+        );
+        assert_eq!(
+            start_page(&args(&["veyron-settings", "-p", "nonsense"])),
+            None
+        );
+        assert_eq!(start_page(&args(&["veyron-settings"])), None);
+    }
 }
