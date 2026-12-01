@@ -256,12 +256,16 @@ pub enum MenuMode {
 }
 
 /// `[menu]`: Veyron's menu (the dot, the dashboard and its bars).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MenuConfig {
     pub mode: MenuMode,
     /// The open bars float up and down a little.
     pub float: bool,
+    /// Widgets of your own (`[[menu.widgets]]`): a command whose output the
+    /// menu shows. The edit mode places them in bars.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<CustomWidget>,
 }
 
 impl Default for MenuConfig {
@@ -269,8 +273,26 @@ impl Default for MenuConfig {
         Self {
             mode: MenuMode::Compact,
             float: true,
+            widgets: Vec::new(),
         }
     }
+}
+
+/// `[[menu.widgets]]`: a widget showing the first lines a command prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomWidget {
+    /// Title shown above the output; also the widget's name in the layout.
+    pub name: String,
+    /// Run with `sh -c` while the menu is open.
+    pub command: String,
+    /// Seconds between runs.
+    #[serde(default = "default_widget_every")]
+    pub every: u64,
+}
+
+fn default_widget_every() -> u64 {
+    30
 }
 
 /// `[wallpaper]`: the picture Veyron draws behind the windows, and where the
@@ -961,6 +983,15 @@ mod tests {
             .expect("round trips");
         assert_eq!(reparsed.menu, config.menu);
         assert!(Config::from_toml_str("[menu]\nmode = \"huge\"\n").is_err());
+        let custom = Config::from_toml_str(
+            "[[menu.widgets]]\nname = \"Clima\"\ncommand = \"curl -s wttr.in?format=3\"\n",
+        )
+        .expect("custom widget");
+        assert_eq!(custom.menu.widgets[0].name, "Clima");
+        assert_eq!(custom.menu.widgets[0].every, 30);
+        let reparsed = Config::from_toml_str(&custom.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.menu, custom.menu);
     }
 
     #[test]

@@ -226,6 +226,8 @@ pub struct Effects {
     pub toggle_launcher: bool,
     /// Open or fold Veyron's menu.
     pub toggle_menu: bool,
+    /// Enter or leave the menu's edit mode.
+    pub edit_menu: bool,
     /// Show this picture as the wallpaper.
     pub wallpaper: Option<String>,
     /// Zoom the view; the compositor owns the zoom level.
@@ -1319,6 +1321,7 @@ impl Wm {
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
             Action::ToggleMenu => effects.toggle_menu = true,
+            Action::EditMenu => effects.edit_menu = true,
             Action::SetWallpaper { path } => effects.wallpaper = Some(path),
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();

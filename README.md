@@ -544,6 +544,33 @@ float = true       # the open bars drift up and down a little
 It is drawn by the compositor itself, so it works the same in the lite
 edition. Notifications start below the dot.
 
+#### Editing the menu
+
+Click **Edit menu** (bottom left while the menu is open), hold the dot for
+half a second, or run the `menu-edit` action. In the edit mode:
+
+- drag a bar by its edge to move it: it docks to the screen's edges and
+  centre and to other bars (aligned, or beside them with a gap);
+- drop a bar on another one and the two swap places;
+- drag the bottom-right corner to resize a bar; `×` removes it (its widgets
+  go back to the tray);
+- drag a widget to another bar, into empty space for a bar of its own, or
+  onto the toolbar to put it away; widgets in the tray (`+ Name`) are dragged
+  into bars the same way;
+- **New bar** adds an empty bar, **Reset** goes back to the default three,
+  **Done** (or clicking the dot) leaves the edit mode.
+
+The layout is saved to `~/.local/state/veyron/menu-layout.toml`. Widgets of
+your own show the first lines a command prints, refreshed while the menu is
+open:
+
+```toml
+[[menu.widgets]]
+name = "Disco"
+command = "df -h / | tail -1 | awk '{print $3 \" de \" $2}'"
+every = 10   # seconds between runs (default 30)
+```
+
 ### Wallpaper
 
 Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the

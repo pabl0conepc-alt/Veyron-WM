@@ -124,6 +124,7 @@ mod control;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
 mod menu;
+mod menu_layout;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
@@ -881,7 +882,8 @@ impl Veyron {
             spawn(&command);
         }
 
-        state.menu.configure(state.wm.config().menu);
+        state.menu.configure(state.wm.config().menu.clone());
+        state.menu.load_layout();
         state.menu.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
@@ -2244,6 +2246,10 @@ impl Veyron {
             self.menu.toggle();
             self.needs_redraw = true;
         }
+        if effects.edit_menu {
+            self.menu.toggle_edit();
+            self.needs_redraw = true;
+        }
 
         if let Some((title, body)) = &effects.notify {
             self.notify_always(title, body.as_deref());
@@ -2391,7 +2397,7 @@ impl Veyron {
             Ok(config) => {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
                 let input = config.input.clone();
-                let menu_config = config.menu;
+                let menu_config = config.menu.clone();
                 let wallpaper_config = config.wallpaper.clone();
                 self.wm.set_config(config);
                 self.menu.configure(menu_config);
