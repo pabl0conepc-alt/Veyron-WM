@@ -576,6 +576,26 @@ impl ScrollLayout {
         true
     }
 
+    /// Make the column holding `window` `width` logical pixels wide (the gap
+    /// `gap` not included), within the configured column ratio bounds.
+    /// Used by pointer and keyboard resizing of tiled windows.
+    pub fn set_column_width(&mut self, window: WindowId, width: i32, gap: i32) -> bool {
+        let Some(position) = self.position_of(window) else {
+            return false;
+        };
+        if self.viewport.w <= 0 {
+            return false;
+        }
+        let (min, max) = self.ratio_bounds();
+        let current = self.columns[position.column].ratio;
+        let updated = ((width + gap.max(0)) as f64 / self.viewport.w as f64).clamp(min, max);
+        if (updated - current).abs() < 1e-6 {
+            return false;
+        }
+        self.columns[position.column].ratio = updated;
+        true
+    }
+
     /// Shift the viewport by `delta` pixels along the strip.
     pub fn scroll_by(&mut self, delta: f64) -> bool {
         let before = self.scroll;

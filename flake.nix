@@ -42,6 +42,8 @@
         # MIT requires shipping the copyright notice.
         postInstall = ''
           install -Dm644 LICENSE "$out/share/licenses/veyron-wm/LICENSE"
+          install -Dm644 crates/veyron/assets/OFL-NotoSans.txt \
+            "$out/share/licenses/veyron-wm/OFL-NotoSans.txt"
         '';
 
         # The default cargo install hook installs both binaries (`veyron`,

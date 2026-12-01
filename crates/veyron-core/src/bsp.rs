@@ -7,6 +7,10 @@
 //! window takes the half the pointer is on. Closing a window gives its space
 //! to its sibling.
 //!
+//! Each split remembers where its border sits (`ratio`), so a window can be
+//! made bigger or smaller with `super` + right drag or `resize` bindings
+//! ([`SplitTree::move_border`]).
+//!
 //! The workspace's window list stays the source of truth; [`SplitTree::sync`]
 //! brings the tree in line after any change made elsewhere (moves between
 //! workspaces, layout switches).
@@ -14,9 +18,36 @@
 use crate::{
     geometry::{Point, Rect},
     layout::Placement,
-    tiling::split,
+    tiling::split_at,
     window::WindowId,
 };
+
+/// Smallest share of a split either side keeps when a border is dragged.
+const MIN_RATIO: f64 = 0.05;
+/// Smallest length, in logical pixels, either side keeps.
+const MIN_SIDE: i32 = 64;
+
+/// Border of a window that [`SplitTree::move_border`] moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Border {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Border {
+    /// Whether the border separates windows side by side.
+    fn vertical_line(self) -> bool {
+        matches!(self, Border::Left | Border::Right)
+    }
+
+    /// Whether the window sits in the first half of the split that owns
+    /// this border (the border is its right or bottom edge).
+    fn window_is_first(self) -> bool {
+        matches!(self, Border::Right | Border::Bottom)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Node {
@@ -24,6 +55,8 @@ enum Node {
     Split {
         /// `true`: side by side; `false`: one above the other.
         horizontal: bool,
+        /// Share of the split's length taken by `first` (0.5 by default).
+        ratio: f64,
         first: Box<Node>,
         second: Box<Node>,
     },
@@ -75,10 +108,11 @@ impl SplitTree {
                 }),
                 Node::Split {
                     horizontal,
+                    ratio,
                     first,
                     second,
                 } => {
-                    let (a, b) = split(rect, gap, *horizontal);
+                    let (a, b) = split_at(rect, gap, *horizontal, *ratio);
                     walk(first, a, gap, out);
                     walk(second, b, gap, out);
                 }
@@ -146,10 +180,140 @@ impl SplitTree {
             };
             Node::Split {
                 horizontal,
+                ratio: 0.5,
                 first: Box::new(first),
                 second: Box::new(second),
             }
         });
+    }
+
+    /// Whether `border` of `window` is shared with another window, so
+    /// [`SplitTree::move_border`] can move it.
+    pub fn has_border(&self, window: WindowId, border: Border) -> bool {
+        fn walk(node: &Node, window: WindowId, border: Border) -> Option<bool> {
+            match node {
+                Node::Leaf(id) => (*id == window).then_some(false),
+                Node::Split {
+                    horizontal,
+                    first,
+                    second,
+                    ..
+                } => [(false, first), (true, second)]
+                    .into_iter()
+                    .find_map(|(in_second, child)| {
+                        walk(child, window, border).map(|found| {
+                            found
+                                || (*horizontal == border.vertical_line()
+                                    && in_second != border.window_is_first())
+                        })
+                    }),
+            }
+        }
+        self.root
+            .as_ref()
+            .and_then(|root| walk(root, window, border))
+            .unwrap_or(false)
+    }
+
+    /// Move `border` of `window` to `position` (an x coordinate for left and
+    /// right borders, a y coordinate for top and bottom), so the window and
+    /// its neighbours on that side share the space differently. The split
+    /// moved is the innermost one with the window on the right side of it.
+    /// Returns whether anything changed; a border on the edge of the
+    /// viewport (nothing on that side) cannot move.
+    pub fn move_border(
+        &mut self,
+        window: WindowId,
+        border: Border,
+        position: i32,
+        viewport: Rect,
+        gap: i32,
+    ) -> bool {
+        /// Walk down to `window`, remembering the innermost matching split
+        /// as the path of `first`/`second` turns and its rectangle.
+        fn find(
+            node: &Node,
+            rect: Rect,
+            gap: i32,
+            window: WindowId,
+            border: Border,
+            path: &mut Vec<bool>,
+            best: &mut Option<(Vec<bool>, Rect)>,
+        ) -> bool {
+            match node {
+                Node::Leaf(id) => *id == window,
+                Node::Split {
+                    horizontal,
+                    ratio,
+                    first,
+                    second,
+                } => {
+                    let (a, b) = split_at(rect, gap, *horizontal, *ratio);
+                    for (in_second, child, child_rect) in [(false, first, a), (true, second, b)] {
+                        path.push(in_second);
+                        let found = find(child, child_rect, gap, window, border, path, best);
+                        path.pop();
+                        if found {
+                            if *horizontal == border.vertical_line()
+                                && in_second != border.window_is_first()
+                                && best.is_none()
+                            {
+                                *best = Some((path.clone(), rect));
+                            }
+                            return true;
+                        }
+                    }
+                    false
+                }
+            }
+        }
+
+        let gap = gap.max(0);
+        let Some(root) = self.root.as_mut() else {
+            return false;
+        };
+        let mut best = None;
+        if viewport.is_empty()
+            || !find(
+                root,
+                viewport,
+                gap,
+                window,
+                border,
+                &mut Vec::new(),
+                &mut best,
+            )
+        {
+            return false;
+        }
+        let Some((path, rect)) = best else {
+            return false;
+        };
+        let mut node = root;
+        for in_second in path {
+            let Node::Split { first, second, .. } = node else {
+                return false;
+            };
+            node = if in_second { second } else { first };
+        }
+        let Node::Split { ratio, .. } = node else {
+            return false;
+        };
+        let (start, length) = if border.vertical_line() {
+            (rect.x, rect.w)
+        } else {
+            (rect.y, rect.h)
+        };
+        let usable = (length - gap.min(length.saturating_sub(2))).max(2);
+        // The border is the middle of the gap between the two halves.
+        let first = position - start - gap / 2;
+        let min = (MIN_SIDE as f64 / usable as f64).clamp(MIN_RATIO, 0.5);
+        let updated = (first as f64 / usable as f64).clamp(min, 1.0 - min);
+        if (updated - *ratio).abs() < 1e-6 {
+            return false;
+        }
+        *ratio = updated;
+        true
     }
 
     /// Remove `window`; its sibling takes the freed space.
@@ -163,6 +327,7 @@ impl SplitTree {
                 Node::Leaf(id) => Some(Node::Leaf(id)),
                 Node::Split {
                     horizontal,
+                    ratio,
                     first,
                     second,
                 } => match (
@@ -171,6 +336,7 @@ impl SplitTree {
                 ) {
                     (Some(first), Some(second)) => Some(Node::Split {
                         horizontal,
+                        ratio,
                         first: Box::new(first),
                         second: Box::new(second),
                     }),
@@ -271,6 +437,62 @@ mod tests {
         // Bottom-right corner of window 1: right half of it.
         tree.insert(WindowId(4), Some(Point::new(990, 590)), None, SCREEN, 0);
         assert_eq!(rect_of(&tree, 4), Rect::new(750, 300, 250, 300));
+    }
+
+    #[test]
+    fn dragging_a_border_resizes_the_windows_on_both_sides() {
+        let mut tree = SplitTree::default();
+        tree.insert(WindowId(1), None, None, SCREEN, 0);
+        tree.insert(WindowId(2), None, Some(WindowId(1)), SCREEN, 0);
+        // 1 | 2 side by side; 2 split into 2 over 3.
+        tree.insert(WindowId(3), None, Some(WindowId(2)), SCREEN, 0);
+
+        // Right border of window 1 to x = 700.
+        assert!(tree.move_border(WindowId(1), Border::Right, 700, SCREEN, 0));
+        assert_eq!(rect_of(&tree, 1), Rect::new(0, 0, 700, 600));
+        assert_eq!(rect_of(&tree, 2).x, 700);
+        assert_eq!(rect_of(&tree, 2).w, 300);
+        // The same border seen from window 2 (its left one).
+        assert!(tree.move_border(WindowId(2), Border::Left, 400, SCREEN, 0));
+        assert_eq!(rect_of(&tree, 1).w, 400);
+        assert_eq!(rect_of(&tree, 3).w, 600);
+        // Bottom border of 2 moves the inner split only.
+        assert!(tree.move_border(WindowId(2), Border::Bottom, 450, SCREEN, 0));
+        assert_eq!(rect_of(&tree, 2).h, 450);
+        assert_eq!(rect_of(&tree, 3), Rect::new(400, 450, 600, 150));
+        assert_eq!(rect_of(&tree, 1).h, 600, "untouched");
+
+        // Nothing on the left of window 1 or above window 2.
+        assert!(!tree.has_border(WindowId(1), Border::Left));
+        assert!(tree.has_border(WindowId(1), Border::Right));
+        assert!(tree.has_border(WindowId(3), Border::Left));
+        assert!(tree.has_border(WindowId(3), Border::Top));
+        assert!(!tree.has_border(WindowId(3), Border::Bottom));
+        assert!(!tree.move_border(WindowId(1), Border::Left, 100, SCREEN, 0));
+        assert!(!tree.move_border(WindowId(2), Border::Top, 100, SCREEN, 0));
+
+        // A drag past the edge keeps a minimum size on both sides.
+        tree.move_border(WindowId(1), Border::Right, -500, SCREEN, 0);
+        assert!(rect_of(&tree, 1).w >= MIN_SIDE);
+        tree.move_border(WindowId(1), Border::Right, 5000, SCREEN, 0);
+        assert!(rect_of(&tree, 2).w >= MIN_SIDE);
+    }
+
+    #[test]
+    fn closing_a_window_keeps_the_other_borders_where_they_were() {
+        let mut tree = SplitTree::default();
+        for id in 1..=3 {
+            tree.insert(
+                WindowId(id),
+                None,
+                Some(WindowId(id.saturating_sub(1))),
+                SCREEN,
+                0,
+            );
+        }
+        assert!(tree.move_border(WindowId(1), Border::Right, 300, SCREEN, 0));
+        assert!(tree.remove(WindowId(3)));
+        assert_eq!(rect_of(&tree, 1).w, 300);
     }
 
     #[test]

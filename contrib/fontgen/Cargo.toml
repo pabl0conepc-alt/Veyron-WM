@@ -1,0 +1,18 @@
+# Regenerates crates/veyron/assets/notify-font.bin, the small glyph atlas the
+# compositor draws notification text with. Not part of the workspace and not
+# needed to build Veyron:
+#
+#   cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- \
+#       /usr/share/fonts/noto/NotoSans-Regular.ttf \
+#       /usr/share/fonts/noto/NotoSans-Bold.ttf \
+#       crates/veyron/assets/notify-font.bin
+[package]
+name = "veyron-fontgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fontdue = "0.9"
+
+[workspace]

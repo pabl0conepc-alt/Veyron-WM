@@ -491,10 +491,23 @@ fn spans(start: i32, length: i32, count: usize, gap: i32) -> Vec<(i32, i32)> {
 /// Both halves keep at least one pixel, so degenerate viewports cannot produce
 /// empty windows or a stuck recursion.
 pub(crate) fn split(rect: Rect, gap: i32, horizontal: bool) -> (Rect, Rect) {
+    split_at(rect, gap, horizontal, 0.5)
+}
+
+/// Split `rect` in two with `gap` between the halves; the first one takes
+/// `ratio` of the usable length (clamped so each side keeps at least 1 px).
+pub(crate) fn split_at(rect: Rect, gap: i32, horizontal: bool, ratio: f64) -> (Rect, Rect) {
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
     if horizontal {
         let gap = gap.min(rect.w.saturating_sub(2)).max(0);
         let usable = (rect.w - gap).max(2);
-        let first_width = (usable / 2).max(1).min(usable - 1);
+        let first_width = ((usable as f64 * ratio + 1e-6) as i32)
+            .max(1)
+            .min(usable - 1);
         let second_width = usable - first_width;
         (
             Rect::new(rect.x, rect.y, first_width, rect.h),
@@ -503,7 +516,9 @@ pub(crate) fn split(rect: Rect, gap: i32, horizontal: bool) -> (Rect, Rect) {
     } else {
         let gap = gap.min(rect.h.saturating_sub(2)).max(0);
         let usable = (rect.h - gap).max(2);
-        let first_height = (usable / 2).max(1).min(usable - 1);
+        let first_height = ((usable as f64 * ratio + 1e-6) as i32)
+            .max(1)
+            .min(usable - 1);
         let second_height = usable - first_height;
         (
             Rect::new(rect.x, rect.y, rect.w, first_height),

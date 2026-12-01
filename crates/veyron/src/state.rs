@@ -107,15 +107,16 @@ use veyron_core::{
     Corner,
 };
 use veyron_core::{
-    workspace_slide, Action, Config, Design, Effects, InputConfig, Modifiers, NewWindow, Palette,
-    Point as VPoint, Rect, RectAnimator, ResizeEdges, Size as VSize, Snapshot, WindowId, Wm,
-    WorkspacePosition, ZoomOp,
+    workspace_slide, Action, Config, Design, Effects, InputConfig, LayoutKind, Modifiers,
+    NewWindow, Palette, Point as VPoint, Rect, RectAnimator, ResizeEdges, Size as VSize, Snapshot,
+    ThemeOp, WindowId, Wm, WorkspacePosition, ZoomOp,
 };
 
 use crate::{
     cursor::{CursorElements, Cursors},
     decoration::{Decoration, DecorationParams, RoundedSurface, Shaders},
     drm::{DrmBackend, OutputSpec},
+    notify::{Message, Notifications},
 };
 
 #[cfg(feature = "ipc")]
@@ -327,12 +328,21 @@ enum GrabKind {
         origin: Point<f64, Logical>,
         min: VSize,
     },
+    /// A tiled window: `edges` (the borders shared with its neighbours)
+    /// follow the pointer and the layout gives the space to or takes it from
+    /// the windows next to it.
+    TiledResize {
+        window: WindowId,
+        edges: ResizeEdges,
+    },
 }
 
 impl GrabKind {
     fn window(&self) -> WindowId {
         match *self {
-            GrabKind::Move { window, .. } | GrabKind::Resize { window, .. } => window,
+            GrabKind::Move { window, .. }
+            | GrabKind::Resize { window, .. }
+            | GrabKind::TiledResize { window, .. } => window,
         }
     }
 
@@ -355,6 +365,11 @@ impl GrabKind {
                     start.resized(edges, delta.x.round() as i32, delta.y.round() as i32, min);
                 wm.resize_floating_to(window, rect)
             }
+            GrabKind::TiledResize { window, edges } => wm.resize_tiled_to(
+                window,
+                edges,
+                VPoint::new(pointer.x.round() as i32, pointer.y.round() as i32),
+            ),
         }
     }
 }
@@ -382,6 +397,15 @@ impl ClientData for ClientState {
 }
 
 /// The compositor.
+/// Error from the configuration file at startup; Veyron started with the
+/// defaults and shows it as a notification once the session is up.
+static STARTUP_CONFIG_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Remember a startup configuration error for [`Veyron`] to show.
+pub fn report_startup_config_error(error: String) {
+    let _ = STARTUP_CONFIG_ERROR.set(error);
+}
+
 pub struct Veyron {
     start: Instant,
     config_path: PathBuf,
@@ -521,6 +545,10 @@ pub struct Veyron {
     super_tapped: bool,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
+    /// Veyron's own notification cards (top-left corner).
+    notifications: Notifications,
+    /// Button whose press hit a notification: its release is swallowed too.
+    notification_button: Option<u32>,
     /// Set when the compositor should exit.
     pub exit: bool,
 }
@@ -809,10 +837,15 @@ impl Veyron {
             super_armed: false,
             super_tapped: false,
             launcher: None,
+            notifications: Notifications::default(),
+            notification_button: None,
         };
 
         state.output.create_global::<Self>(&dh);
         state.refresh_theme();
+        if let Some(error) = STARTUP_CONFIG_ERROR.get() {
+            state.notify_always(Message::ConfigError.text(), Some(error));
+        }
 
         // A standalone session is the user's desktop: D-Bus activated
         // services (portals, notification daemons) must find it too, and
@@ -860,6 +893,11 @@ impl Veyron {
         if animating {
             self.needs_redraw = true;
         }
+        if !self.notifications.is_empty()
+            && self.notifications.tick(now, self.notification_origin())
+        {
+            self.needs_redraw = true;
+        }
 
         // A standalone session draws at most one frame per vblank: while a
         // page flip is pending the redraw waits, and the vblank wakes the loop.
@@ -894,6 +932,12 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.cursor_hide_in()) {
             (Some(wait), Some(hide)) => Some(wait.min(hide)),
             (wait, hide) => wait.or(hide),
+        };
+        // Notifications wake the loop only while they move, and once when
+        // their time is up.
+        let idle_wait = match (idle_wait, self.notifications.next_wake(Instant::now())) {
+            (Some(wait), Some(card)) => Some(wait.min(card)),
+            (wait, card) => wait.or(card),
         };
         if self.animations.values().any(RectAnimator::is_running) {
             Some(idle_wait.map_or(FRAME_INTERVAL, |wait| wait.min(FRAME_INTERVAL)))
@@ -1036,6 +1080,7 @@ impl Veyron {
                 if self.wm.config().behavior.touchpad_gestures
                     && !self.lock.is_locked()
                     && event.fingers() >= 3
+                    && self.canvas_active()
                 {
                     self.pinch_zoom = Some(self.camera.zoom());
                     return;
@@ -1375,6 +1420,15 @@ impl Veyron {
         if self.cursor_hidden {
             self.set_cursor_hidden(false);
         }
+        if !self.notifications.is_empty() {
+            let origin = self.notification_origin();
+            if self
+                .notifications
+                .pointer_moved(location, origin, &self.palette, self.last_motion)
+            {
+                self.needs_redraw = true;
+            }
+        }
         if !self.lock.is_locked() {
             #[cfg(feature = "overview")]
             self.check_hot_corner(location);
@@ -1424,6 +1478,26 @@ impl Veyron {
             );
             pointer.frame(self);
             return;
+        }
+        // A press on a notification belongs to it (× closes it), and so does
+        // the release of that button; windows below never see either.
+        if event.state() == ButtonState::Released
+            && self.notification_button == Some(event.button_code())
+        {
+            self.notification_button = None;
+            return;
+        }
+        if event.state() == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
+            let origin = self.notification_origin();
+            if self
+                .notifications
+                .press(self.pointer_location, origin, Instant::now())
+                .is_some()
+            {
+                self.notification_button = Some(event.button_code());
+                self.needs_redraw = true;
+                return;
+            }
         }
         // Only the button that started a grab ends it. A `super` grab began with
         // a press the client never saw, so its release is swallowed too; other
@@ -1505,14 +1579,17 @@ impl Veyron {
     }
 
     /// Start moving (`super` + left button) or resizing (`super` + right
-    /// button) the floating window under the pointer. Tiled windows are left
-    /// to the layout, so the press is forwarded to them as usual.
+    /// button, or `super` + `shift` + left button for touchpads, where a
+    /// right-button drag is awkward) the window under the pointer. Floating
+    /// windows move and resize freely; a tiled window is resized against its
+    /// neighbours. Other presses are forwarded to the client as usual.
     fn begin_super_grab(&mut self, button: u32) -> Option<PointerGrab> {
-        if !self.keyboard.modifier_state().logo {
+        let modifiers = self.keyboard.modifier_state();
+        if !modifiers.logo {
             return None;
         }
         let resize = match button {
-            BTN_LEFT => false,
+            BTN_LEFT => modifiers.shift,
             BTN_RIGHT => true,
             _ => return None,
         };
@@ -1530,6 +1607,18 @@ impl Veyron {
             rect.map(|rect| ResizeEdges::nearest(rect, pointer))
                 .unwrap_or_default()
         });
+        if let Some(edges) = edges.filter(|_| self.wm.can_resize_tiled(id)) {
+            let edges = self.wm.tiled_resize_edges(id, edges);
+            if self.wm.focus_window(id) {
+                self.sync_focus();
+            }
+            self.needs_redraw = true;
+            return Some(PointerGrab {
+                kind: GrabKind::TiledResize { window: id, edges },
+                button,
+                from_client: false,
+            });
+        }
         self.start_grab(id, edges, button, false)
     }
 
@@ -1594,6 +1683,18 @@ impl Veyron {
         let Some(id) = self.toplevel_id(surface) else {
             return;
         };
+        // A tiled window dragged by its own border resizes against its
+        // neighbours, like `super` + right drag.
+        if let Some(edges) = edges.filter(|edges| !edges.is_empty()) {
+            if self.wm.can_resize_tiled(id) {
+                self.grab = Some(PointerGrab {
+                    kind: GrabKind::TiledResize { window: id, edges },
+                    button,
+                    from_client: true,
+                });
+                return;
+            }
+        }
         self.grab = self.start_grab(id, edges, button, true);
     }
 
@@ -1823,6 +1924,10 @@ impl Veyron {
                 "no app launcher found: install fuzzel (or wofi, rofi, bemenu), \
                  or set behavior.launcher"
             );
+            self.notify(
+                Message::NoLauncher.text(),
+                Some(Message::NoLauncherHelp.text()),
+            );
             return;
         };
         match command.spawn() {
@@ -1833,17 +1938,96 @@ impl Veyron {
 
     /// Dispatch an action and carry out its effects.
     pub fn apply_action(&mut self, action: Action) {
-        let effects = self.wm.dispatch(action);
+        let layout_before = self.wm.active_layout_mode();
+        let profile_before = self.wm.active_profile().map(str::to_string);
+        let effects = self.wm.dispatch(action.clone());
+        let theme_changed = effects.theme_changed;
         self.apply_effects(effects);
+        self.announce(&action, theme_changed, layout_before, profile_before);
+    }
+
+    /// Tell the user what an action changed when it is not obvious on
+    /// screen: the colours (often only the focused window's border shows
+    /// it), the layout, the infinite canvas, the profile.
+    fn announce(
+        &mut self,
+        action: &Action,
+        theme_changed: bool,
+        layout_before: LayoutKind,
+        profile_before: Option<String>,
+    ) {
+        let layout = self.wm.active_layout_mode();
+        match action {
+            Action::Theme { op } if theme_changed => {
+                let message = match op {
+                    ThemeOp::Design { .. } | ThemeOp::NextDesign => Message::DesignChanged,
+                    _ => Message::ColorsChanged,
+                };
+                self.notify(message.text(), None);
+            }
+            Action::ToggleInfinite if layout != layout_before => {
+                if layout.is_floating() {
+                    self.notify(Message::CanvasOn.text(), Some(Message::CanvasOnHelp.text()));
+                } else {
+                    self.notify(Message::CanvasOff.text(), None);
+                }
+            }
+            Action::Layout { .. } | Action::LayoutNext if layout != layout_before => {
+                let title = format!("{}: {}", Message::Layout.text(), layout.as_str());
+                self.notify(&title, None);
+            }
+            Action::Profile { .. } | Action::ProfileNext | Action::ProfilePrev => {
+                let profile = self.wm.active_profile().map(str::to_string);
+                if let Some(name) = profile.filter(|name| Some(name) != profile_before.as_ref()) {
+                    let title = format!("{}: {name}", Message::Profile.text());
+                    self.notify(&title, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Show a notification unless `behavior.notifications` is off.
+    fn notify(&mut self, title: &str, body: Option<&str>) {
+        if self.wm.config().behavior.notifications {
+            self.notify_always(title, body);
+        }
+    }
+
+    /// Show a notification even with `behavior.notifications` off (the
+    /// `notify` action asks for one explicitly).
+    fn notify_always(&mut self, title: &str, body: Option<&str>) {
+        if self.backend.is_headless() {
+            tracing::info!(title, body, "notification");
+            return;
+        }
+        let timeout = self.wm.config().behavior.notification_timeout;
+        self.notifications
+            .push(title, body, &self.palette, timeout, Instant::now());
+        self.needs_redraw = true;
+    }
+
+    /// Top-left corner of the usable area of the output, where the
+    /// notification stack starts.
+    fn notification_origin(&self) -> Point<i32, Logical> {
+        let viewport = self.wm.viewport();
+        Point::from((viewport.x, viewport.y))
     }
 
     fn apply_effects(&mut self, effects: Effects) {
         if let Some(op) = effects.zoom {
             // The point under the pointer stays where it is, like driftwm.
+            // The camera belongs to the infinite canvas; tiled workspaces
+            // always show the plain view.
             let zoom = self.camera.zoom();
             match op {
-                ZoomOp::In => self.set_zoom(zoom * ZOOM_STEP, self.pointer_location),
-                ZoomOp::Out => self.set_zoom(zoom / ZOOM_STEP, self.pointer_location),
+                ZoomOp::In if self.canvas_active() => {
+                    self.set_zoom(zoom * ZOOM_STEP, self.pointer_location);
+                }
+                ZoomOp::Out if self.canvas_active() => {
+                    self.set_zoom(zoom / ZOOM_STEP, self.pointer_location);
+                }
+                ZoomOp::In | ZoomOp::Out => {}
                 ZoomOp::Reset => {
                     if self.camera.reset() {
                         self.view_changed();
@@ -1858,11 +2042,21 @@ impl Veyron {
         }
 
         for command in &effects.spawn {
+            if let Some(program) = missing_program(command) {
+                tracing::warn!(command, program, "program not found");
+                let title = format!("{}: {program}", Message::ProgramMissing.text());
+                self.notify(&title, Some(command));
+                continue;
+            }
             spawn(command);
         }
 
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+
+        if let Some((title, body)) = &effects.notify {
+            self.notify_always(title, body.as_deref());
         }
 
         if effects.spawn_terminal {
@@ -1871,9 +2065,15 @@ impl Veyron {
                 Some(terminal) => {
                     spawn(&terminal);
                 }
-                None => tracing::warn!(
-                    "no terminal found: set $TERMINAL or install foot, kitty or alacritty"
-                ),
+                None => {
+                    tracing::warn!(
+                        "no terminal found: set $TERMINAL or install foot, kitty or alacritty"
+                    );
+                    self.notify(
+                        Message::NoTerminal.text(),
+                        Some(Message::NoTerminalHelp.text()),
+                    );
+                }
             }
         }
 
@@ -1903,9 +2103,21 @@ impl Veyron {
             self.needs_redraw = true;
         }
 
+        // Leaving the infinite canvas (turning it off, or going to a tiled
+        // workspace) brings the plain view back.
+        if !self.canvas_active() && self.camera.reset() {
+            self.view_changed();
+        }
+
         if effects.quit {
             self.exit = true;
         }
+    }
+
+    /// Whether the active workspace is an infinite canvas, the only place
+    /// where the camera zooms and pans.
+    fn canvas_active(&self) -> bool {
+        self.wm.snapshot().layout.is_floating()
     }
 
     /// Report the identity a client announced for its toplevel to the core, so
@@ -1943,6 +2155,7 @@ impl Veyron {
         self.force_full_redraw();
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
+        self.notifications.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
         {
@@ -1989,9 +2202,12 @@ impl Veyron {
                 self.wm.set_config(config);
                 self.apply_input_config(input);
                 self.refresh_theme();
+                self.notify(Message::ConfigReloaded.text(), None);
             }
             Err(error) => {
                 tracing::error!(%error, path = %self.config_path.display(), "could not reload configuration");
+                // The previous configuration stays; say why the edit did not apply.
+                self.notify_always(Message::ConfigError.text(), Some(&error.to_string()));
             }
         }
         self.needs_redraw = true;
@@ -2430,8 +2646,13 @@ impl Veyron {
 
     /// Whether the pointer is over the bare background: no window, and no
     /// panel or overlay above the windows.
+    ///
+    /// Only an infinite canvas (a `floating` workspace) has a background to
+    /// zoom or drag: in a tiled layout the "background" is just gaps and
+    /// margins, where a stray scroll would zoom the whole screen away.
     fn on_empty_canvas(&self) -> bool {
-        self.space.element_under(self.canvas_pointer()).is_none()
+        self.canvas_active()
+            && self.space.element_under(self.canvas_pointer()).is_none()
             && self
                 .layer_surface_under(self.pointer_location, self.layers_above_windows())
                 .is_none()
@@ -2515,6 +2736,8 @@ impl Veyron {
             )
         });
         let style = Style { zoom, ..style };
+        let notification_origin = self.notification_origin();
+        let now = Instant::now();
         #[cfg(feature = "screencopy")]
         let capture_style = Style {
             zoom,
@@ -2538,7 +2761,13 @@ impl Veyron {
                             .map(ZoomElement::from)
                             .collect()
                     } else {
-                        scene_elements(
+                        let mut elements: Vec<ZoomElement> = self
+                            .notifications
+                            .elements(renderer, notification_origin, now)
+                            .into_iter()
+                            .map(|card| ZoomElement::from(SceneElement::from(card)))
+                            .collect();
+                        elements.extend(scene_elements(
                             renderer,
                             &self.space,
                             &self.output,
@@ -2546,7 +2775,8 @@ impl Veyron {
                             &snapshot,
                             &mut self.chrome,
                             style,
-                        )
+                        ));
+                        elements
                     };
                     let rendered = self.damage_tracker.render_output(
                         renderer,
@@ -2563,7 +2793,14 @@ impl Veyron {
                 #[cfg(feature = "screencopy")]
                 if !captures.is_empty() {
                     let renderer = backend.renderer();
-                    let elements = scene_elements(
+                    // Screenshots show the notifications, as the screen does.
+                    let mut elements: Vec<ZoomElement> = self
+                        .notifications
+                        .elements(renderer, notification_origin, now)
+                        .into_iter()
+                        .map(|card| ZoomElement::from(SceneElement::from(card)))
+                        .collect();
+                    elements.extend(scene_elements(
                         renderer,
                         &self.space,
                         &self.output,
@@ -2571,7 +2808,7 @@ impl Veyron {
                         &snapshot,
                         &mut self.chrome,
                         capture_style,
-                    );
+                    ));
                     screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
             }
@@ -2605,6 +2842,12 @@ impl Veyron {
                             .map(ZoomElement::from),
                     );
                 } else {
+                    elements.extend(
+                        self.notifications
+                            .elements(drm.renderer(), notification_origin, now)
+                            .into_iter()
+                            .map(|card| ZoomElement::from(SceneElement::from(card))),
+                    );
                     elements.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
@@ -2647,6 +2890,12 @@ impl Veyron {
                             }
                         }
                     }
+                    capture.extend(
+                        self.notifications
+                            .elements(drm.renderer(), notification_origin, now)
+                            .into_iter()
+                            .map(|card| ZoomElement::from(SceneElement::from(card))),
+                    );
                     capture.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
@@ -3313,6 +3562,27 @@ fn default_launcher(palette: &Palette) -> Option<std::process::Command> {
 }
 
 /// Run a shell command, returning the child's process id.
+/// The program a simple shell command runs, when it is not installed
+/// (`spawn veyron-settings` in an edition without the settings app). Commands
+/// using shell syntax beyond words and `VAR=value` prefixes are not checked.
+fn missing_program(command: &str) -> Option<String> {
+    if command.contains(|c: char| "|&;<>()$`\\\"'*?[]{}~".contains(c)) {
+        return None;
+    }
+    let program = command
+        .split_whitespace()
+        .find(|word| !(word.contains('=') && !word.starts_with('=')))?;
+    if matches!(program, "exec" | "env" | "command" | "nohup" | "setsid") {
+        return None;
+    }
+    let found = if program.contains('/') {
+        std::path::Path::new(program).is_file()
+    } else {
+        on_path(program)
+    };
+    (!found).then(|| program.to_string())
+}
+
 fn spawn(command: &str) -> Option<u32> {
     match child_command("sh").arg("-c").arg(command).spawn() {
         Ok(child) => {
@@ -3942,6 +4212,25 @@ smithay::delegate_output!(Veyron);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_programs_are_found_before_spawning() {
+        assert_eq!(
+            missing_program("veyron-no-such-program --page theme").as_deref(),
+            Some("veyron-no-such-program")
+        );
+        assert_eq!(
+            missing_program("FOO=1 veyron-no-such-program").as_deref(),
+            Some("veyron-no-such-program")
+        );
+        assert_eq!(missing_program("sh -c true"), None);
+        // Shell syntax is left to the shell.
+        assert_eq!(missing_program("veyron-no-such-program | cat"), None);
+        assert_eq!(
+            missing_program("/nonexistent/bin/tool").as_deref(),
+            Some("/nonexistent/bin/tool")
+        );
+    }
 
     #[test]
     fn wheel_notches_are_reported_in_v120_units() {

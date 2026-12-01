@@ -1454,6 +1454,32 @@ fn floating_geometry_changes_reach_the_client() {
 }
 
 #[test]
+fn tiled_windows_resize_against_their_neighbour_and_clients_follow() {
+    let harness = Harness::start("tiled-resize", 1280, 800);
+    harness.action("layout tree");
+    let mut left = Client::connect(&harness.wayland_socket);
+    let _left = left.create_toplevel("left");
+    let left_width = left.configure().width;
+    let mut right = Client::connect(&harness.wayland_socket);
+    let _right = right.create_toplevel("right");
+    let right_width = right.configure().width;
+    let left_width = left.wait_for_width_change(left_width).width;
+
+    // The focused (right) window grows by taking space from the left one.
+    harness.action("resize width 64");
+    let grown = right.wait_for_width_change(right_width).width;
+    let shrunk = left.wait_for_width_change(left_width).width;
+    assert_eq!(grown, right_width + 64);
+    assert_eq!(shrunk, left_width - 64);
+    let state = harness.state();
+    let widths: Vec<i32> = state.windows.iter().map(|window| window.rect[2]).collect();
+    assert!(
+        widths.contains(&grown) && widths.contains(&shrunk),
+        "{widths:?}"
+    );
+}
+
+#[test]
 fn editing_the_configuration_file_reloads_it_automatically() {
     let mut harness = Harness::start_with_config("config-watch", 800, 600, "[layout]\ngap = 8\n");
     let gap =

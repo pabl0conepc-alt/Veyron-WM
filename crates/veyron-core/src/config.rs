@@ -206,6 +206,12 @@ pub struct Behavior {
     /// App launcher command. Empty: the first installed of fuzzel (in the
     /// theme's colours), wofi, rofi and bemenu.
     pub launcher: String,
+    /// Show Veyron's own notifications in the top-left corner (theme and
+    /// layout changes, the infinite canvas, configuration errors).
+    pub notifications: bool,
+    /// Seconds a notification stays before it rises and fades away
+    /// (1–60; one with a description stays two seconds longer).
+    pub notification_timeout: u32,
 }
 
 impl Behavior {
@@ -230,6 +236,8 @@ impl Default for Behavior {
             touchpad_gestures: true,
             super_tap: "launcher".to_string(),
             launcher: String::new(),
+            notifications: true,
+            notification_timeout: 4,
         }
     }
 }
