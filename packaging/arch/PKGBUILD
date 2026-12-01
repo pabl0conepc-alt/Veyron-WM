@@ -31,7 +31,9 @@ optdepends=('libxkbcommon-x11: run nested in an X11 session'
             'libxcursor: run nested in an X11 session'
             'libxi: run nested in an X11 session'
             'xwayland-satellite: run X11 applications'
-            'fuzzel: app launcher on a tap of the super key')
+            'fuzzel: app launcher on a tap of the super key'
+            'xdg-desktop-portal-wlr: screen sharing and screenshots through portals')
+backup=('etc/xdg/xdg-desktop-portal-wlr/Veyron')
 provides=('veyron-wm')
 conflicts=('veyron-wm')
 source=("${_repo}::git+${url}.git")
@@ -83,6 +85,10 @@ package() {
   install -Dm755 target/release/veyron-settings "${pkgdir}/usr/bin/veyron-settings"
   install -Dm644 packaging/veyron-settings.desktop \
     "${pkgdir}/usr/share/applications/veyron-settings.desktop"
+  install -Dm644 packaging/veyron-portals.conf \
+    "${pkgdir}/usr/share/xdg-desktop-portal/veyron-portals.conf"
+  install -Dm644 packaging/xdpw-veyron.conf \
+    "${pkgdir}/etc/xdg/xdg-desktop-portal-wlr/Veyron"
   install -Dm644 packaging/veyron.desktop "${pkgdir}/usr/share/wayland-sessions/veyron.desktop"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
   # MIT requires shipping the copyright notice.

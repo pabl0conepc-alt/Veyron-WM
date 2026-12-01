@@ -110,6 +110,8 @@ assets = [
     # Built by `cargo build --release -p veyron-settings` before `cargo deb`.
     ["target/release/veyron-settings", "usr/bin/", "755"],
     ["../../packaging/veyron-settings.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/veyron-portals.conf", "usr/share/xdg-desktop-portal/", "644"],
+    ["../../packaging/xdpw-veyron.conf", "etc/xdg/xdg-desktop-portal-wlr/Veyron", "644"],
     ["../../packaging/veyron.desktop", "usr/share/wayland-sessions/", "644"],
     ["../../README.md", "usr/share/doc/veyron-wm/README.md", "644"],
 ]
