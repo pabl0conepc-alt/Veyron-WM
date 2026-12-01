@@ -551,9 +551,9 @@ driftwm:
 
 | Do this | To |
 |---|---|
-| `super+wheel`, or the wheel over the empty background | zoom in and out at the pointer (the spot under it stays put) |
-| drag the empty background with the left button | pan the view |
-| two fingers on a touchpad over the background | pan the view |
+| `super+wheel` (anywhere), or the wheel over the empty background of the infinite canvas | zoom in and out at the pointer (the spot under it stays put) |
+| drag the empty background of the infinite canvas with the left button | pan the view |
+| two fingers on a touchpad over the infinite canvas's background | pan the view |
 | pinch with three fingers | zoom at the pointer |
 | `super+shift+equal` / `super+shift+minus` | zoom in / out at the pointer |
 | `super+0` | back to the plain view |

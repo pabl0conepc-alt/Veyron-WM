@@ -2626,8 +2626,13 @@ impl Veyron {
 
     /// Whether the pointer is over the bare background: no window, and no
     /// panel or overlay above the windows.
+    ///
+    /// Only an infinite canvas (a `floating` workspace) has a background to
+    /// zoom or drag: in a tiled layout the "background" is just gaps and
+    /// margins, where a stray scroll would zoom the whole screen away.
     fn on_empty_canvas(&self) -> bool {
-        self.space.element_under(self.canvas_pointer()).is_none()
+        self.wm.snapshot().layout.is_floating()
+            && self.space.element_under(self.canvas_pointer()).is_none()
             && self
                 .layer_surface_under(self.pointer_location, self.layers_above_windows())
                 .is_none()
