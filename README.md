@@ -589,6 +589,8 @@ image = "~/Imagens/Wallpapers/mar.jpg"
 folders = []
 ```
 
+The settings app has a **Menu and wallpaper** page (`veyron-settings --page
+menu`) for the menu mode, the floating bars and the picture.
 `veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it
 for the session. Pictures are decoded on worker threads; thumbnails are cached
 in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still

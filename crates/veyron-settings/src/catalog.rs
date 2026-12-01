@@ -82,6 +82,12 @@ const DESIGNS: &[(&str, &str, &str)] = &[
     ("minimal", "Minimal", "Minimalista"),
 ];
 
+const MENU_MODES: &[(&str, &str, &str)] = &[
+    ("compact", "Compact (the dot)", "Compacto (a bolinha)"),
+    ("normal", "Normal (bars open)", "Normal (barras abertas)"),
+    ("off", "Off", "Desligado"),
+];
+
 const LAYOUTS: &[(&str, &str, &str)] = &[
     (
         "tree",
@@ -446,6 +452,41 @@ pub const PAGES: &[Page] = &[
                     "Desligar touchpad ao digitar",
                 ),
                 help: ("Avoid accidental touches.", "Evita toques acidentais."),
+            },
+        ],
+    },
+    Page {
+        special: Special::None,
+        id: "menu",
+        icon: "menu",
+        title: ("Menu and wallpaper", "Menu e papel de parede"),
+        entries: &[
+            Entry {
+                key: &["menu", "mode"],
+                kind: Kind::Choice(MENU_MODES),
+                label: ("Menu", "Menu"),
+                help: (
+                    "Compact shows a dot in the top-left corner that opens the bars; normal keeps them open.",
+                    "Compacto mostra uma bolinha no canto superior esquerdo que abre as barras; normal as deixa abertas.",
+                ),
+            },
+            Entry {
+                key: &["menu", "float"],
+                kind: Kind::Toggle,
+                label: ("Floating bars", "Barras flutuando"),
+                help: (
+                    "The open bars drift up and down a little.",
+                    "As barras abertas balançam de leve para cima e para baixo.",
+                ),
+            },
+            Entry {
+                key: &["wallpaper", "image"],
+                kind: Kind::Text,
+                label: ("Wallpaper", "Papel de parede"),
+                help: (
+                    "PNG, JPEG or WebP file; empty uses the background colour. The menu's picker sets it too.",
+                    "Arquivo PNG, JPEG ou WebP; vazio usa a cor de fundo. O seletor do menu também define.",
+                ),
             },
         ],
     },

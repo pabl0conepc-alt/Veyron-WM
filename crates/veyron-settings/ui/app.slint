@@ -350,6 +350,7 @@ export component App inherits Window {
             if root.page-mode != 0: ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
+                    alignment: start;
                     spacing: 8px;
                     padding-right: 12px;
                     for pair[index] in root.pairs: PairRow {
@@ -366,6 +367,7 @@ export component App inherits Window {
             if root.page-mode == 0: ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
+                    alignment: start;
                     spacing: 10px;
                     padding-right: 12px;
                     for row[index] in root.rows: SettingCard {

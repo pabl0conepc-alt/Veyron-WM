@@ -302,7 +302,6 @@ fn default_widget_every() -> u64 {
 pub struct WallpaperConfig {
     /// The picture (PNG, JPEG or WebP; `~/` is the home directory). Empty:
     /// the plain `appearance.background` colour.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
     /// Folders the picker lists. Empty: `~/Imagens/Wallpapers`,
     /// `~/Pictures/Wallpapers`, `~/.local/share/wallpapers`,
