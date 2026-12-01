@@ -50,6 +50,10 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel,
     xdg_wm_base::{self, XdgWmBase},
 };
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
@@ -248,6 +252,18 @@ struct ClientState {
     /// Mime types of the current clipboard selection, as `wl_data_device`
     /// last announced it (`None`: no selection was announced yet).
     selection: Option<Vec<String>>,
+    /// Taskbar view (`wlr-foreign-toplevel-management`): handle, title,
+    /// activated, closed.
+    bar: Vec<BarEntry>,
+}
+
+/// One window as a taskbar client sees it.
+#[derive(Debug)]
+struct BarEntry {
+    handle: ZwlrForeignToplevelHandleV1,
+    title: String,
+    activated: bool,
+    closed: bool,
 }
 
 /// A minimal but genuine Wayland client.
@@ -983,6 +999,58 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
     }
 }
 
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
+            state.bar.push(BarEntry {
+                handle: toplevel,
+                title: String::new(),
+                activated: false,
+                closed: false,
+            });
+        }
+    }
+
+    event_created_child!(ClientState, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        handle: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(entry) = state.bar.iter_mut().find(|entry| entry.handle == *handle) else {
+            return;
+        };
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => entry.title = title,
+            zwlr_foreign_toplevel_handle_v1::Event::State { state: bytes } => {
+                let activated = zwlr_foreign_toplevel_handle_v1::State::Activated as u32;
+                entry.activated = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|chunk| u32::from_ne_bytes(*chunk) == activated);
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Closed => entry.closed = true,
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -1494,6 +1562,82 @@ fn subscribers_hear_about_workspace_window_and_theme_changes() {
     assert!(next().changes.contains(&veyron_ipc::Change::Theme));
 
     harness.shutdown();
+}
+
+#[test]
+#[cfg(feature = "foreign-toplevel")]
+fn a_taskbar_lists_activates_and_loses_windows() {
+    let harness = Harness::start("taskbar", 1280, 800);
+    let mut first = Client::connect(&harness.wayland_socket);
+    let _first_toplevel = first.create_toplevel("first");
+    let mut second = Client::connect(&harness.wayland_socket);
+    let second_toplevel = second.create_toplevel("second");
+    second.wait_for_activated(true);
+
+    let mut bar = Client::connect(&harness.wayland_socket);
+    let _manager = bar
+        .globals
+        .bind::<ZwlrForeignToplevelManagerV1, ClientState, ()>(&bar.qh, 1..=3, ())
+        .expect("zwlr_foreign_toplevel_manager_v1");
+    bar.roundtrip();
+    bar.roundtrip();
+    let mut titles: Vec<&str> = bar.state.bar.iter().map(|e| e.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["first", "second"], "the bar lists every window");
+    let active: Vec<&str> = bar
+        .state
+        .bar
+        .iter()
+        .filter(|e| e.activated)
+        .map(|e| e.title.as_str())
+        .collect();
+    assert_eq!(active, ["second"]);
+
+    // Clicking "first" in the bar focuses it in the compositor.
+    let first_handle = bar
+        .state
+        .bar
+        .iter()
+        .find(|e| e.title == "first")
+        .map(|e| e.handle.clone())
+        .expect("first in the bar");
+    first_handle.activate(&bar.seat);
+    bar.roundtrip();
+    first.wait_for_activated(true);
+    let state = harness.state();
+    assert_eq!(state.focused, Some(state.windows[0].id));
+    // The compositor's loop runs between round trips; wait for the update.
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while !bar
+        .state
+        .bar
+        .iter()
+        .any(|e| e.title == "first" && e.activated)
+    {
+        assert!(Instant::now() < deadline, "the bar never saw the new focus");
+        std::thread::sleep(Duration::from_millis(5));
+        bar.roundtrip();
+    }
+
+    // A window that goes away is closed in the bar.
+    second_toplevel.toplevel.destroy();
+    second_toplevel.xdg_surface.destroy();
+    second_toplevel.surface.destroy();
+    second.roundtrip();
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while !bar
+        .state
+        .bar
+        .iter()
+        .any(|e| e.title == "second" && e.closed)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the bar never heard the window close"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        bar.roundtrip();
+    }
 }
 
 #[test]

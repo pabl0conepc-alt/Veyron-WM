@@ -26,8 +26,10 @@ pkgbase = veyron-wm-git
 	optdepends = libxi: run nested in an X11 session
 	optdepends = xwayland-satellite: run X11 applications
 	optdepends = fuzzel: app launcher on a tap of the super key
+	optdepends = xdg-desktop-portal-wlr: screen sharing and screenshots through portals
 	provides = veyron-wm
 	conflicts = veyron-wm
+	backup = etc/xdg/xdg-desktop-portal-wlr/Veyron
 	source = veyron-wm::git+https://github.com/pabl0conepc-alt/Veyron-WM.git
 	sha256sums = SKIP
 

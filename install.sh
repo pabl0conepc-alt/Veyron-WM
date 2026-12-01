@@ -697,7 +697,8 @@ prepare_source() {
     else
         cp "$TARGET/release/veyron" "$TARGET/release/veyronctl" \
             "$TARGET/release/veyron-settings" "$STAGE/"
-        cp "$SRC/packaging/veyron-settings.desktop" "$STAGE/"
+        cp "$SRC/packaging/veyron-settings.desktop" "$SRC/packaging/veyron-portals.conf" \
+            "$SRC/packaging/xdpw-veyron.conf" "$STAGE/"
     fi
 }
 
@@ -715,7 +716,7 @@ verify_binary() {
     sha256sum -c wanted.sha256 || return 1
     # Only what the archive has: older releases ship no veyron-settings.
     members=''
-    for name in $BINARIES veyron-settings.desktop; do
+    for name in $BINARIES veyron-settings.desktop veyron-portals.conf xdpw-veyron.conf; do
         if tar -tzf "$ASSET" | grep -qx "$name"; then members="$members $name"; fi
     done
     # shellcheck disable=SC2086 # members is a list of plain names
@@ -744,6 +745,17 @@ place_binaries() {
         mkdir -p "$APPS" || return 1
         sed "s|^Exec=.*|Exec=$BIN/veyron-settings|" "$STAGE/veyron-settings.desktop" \
             >"$APPS/veyron-settings.desktop" || return 1
+    fi
+    # Screen sharing through xdg-desktop-portal-wlr; a user's own portal
+    # configuration is never replaced.
+    portal_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+    if [ -e "$STAGE/veyron-portals.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal/veyron-portals.conf" ]; then
+        mkdir -p "$portal_dir/xdg-desktop-portal" || return 1
+        cp "$STAGE/veyron-portals.conf" "$portal_dir/xdg-desktop-portal/" || return 1
+    fi
+    if [ -e "$STAGE/xdpw-veyron.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal-wlr/Veyron" ]; then
+        mkdir -p "$portal_dir/xdg-desktop-portal-wlr" || return 1
+        cp "$STAGE/xdpw-veyron.conf" "$portal_dir/xdg-desktop-portal-wlr/Veyron" || return 1
     fi
 }
 

@@ -455,6 +455,18 @@ default applies again. `veyron-settings --config <path>` edits another file.
 It ships with the full edition (release archive, Arch and Debian packages);
 from a checkout, `cargo run --release -p veyron-settings`.
 
+### Screen sharing and taskbars
+
+Screen sharing (OBS, Discord, browsers) and portal screenshots go through
+`xdg-desktop-portal-wlr` (`pacman -S xdg-desktop-portal-wlr`): the packages
+and `install.sh` add the portal configuration that routes a Veyron session to
+it, capturing the screen without asking which output (Veyron drives one) at
+up to 30 fps. `grim` works directly.
+
+waybar's `wlr/taskbar` and docks such as nwg-dock list the open windows;
+clicking one focuses it, switching to its workspace. Both need the full
+edition.
+
 ### Launching apps
 
 Tap `super` on its own (press and release it without typing, clicking or

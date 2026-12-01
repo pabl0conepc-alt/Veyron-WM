@@ -67,9 +67,11 @@ jobs:
           target/release/veyron-settings --version
           cp LICENSE target/release/LICENSE
           cp packaging/veyron-settings.desktop target/release/veyron-settings.desktop
+          cp packaging/veyron-portals.conf packaging/xdpw-veyron.conf target/release/
           tar -C target/release --owner=0 --group=0 \
             -czf "dist/veyron-wm-linux-${{ matrix.arch }}.tar.gz" \
-            veyron veyronctl veyron-settings veyron-settings.desktop LICENSE
+            veyron veyronctl veyron-settings veyron-settings.desktop \
+            veyron-portals.conf xdpw-veyron.conf LICENSE
 
       # Lite edition: standalone DRM session only, no veyronctl.
       - name: Test lite edition
