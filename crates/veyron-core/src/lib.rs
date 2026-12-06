@@ -49,7 +49,7 @@ pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomO
 pub use camera::Camera;
 pub use config::{
     Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode, Modifiers,
-    WallpaperConfig, WorkspacePreset,
+    OrbConfig, OrbItem, WallpaperConfig, WorkspacePreset,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

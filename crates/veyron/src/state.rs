@@ -119,12 +119,33 @@ use crate::{
     notify::{Message, Notifications},
 };
 
+/// The menu's elements, front to back (in the full edition the sphere's
+/// first). A macro, so only the two fields are borrowed while the backend
+/// is.
+macro_rules! shell_elements {
+    ($state:ident, $renderer:expr, $now:expr) => {{
+        #[cfg(feature = "orb-shell")]
+        {
+            let renderer: &mut GlesRenderer = &mut *$renderer;
+            let mut elements: Vec<ZoomElement> = $state.orb.elements(renderer, $now);
+            elements.extend($state.menu.elements(renderer, $now));
+            elements
+        }
+        #[cfg(not(feature = "orb-shell"))]
+        {
+            $state.menu.elements(&mut *$renderer, $now)
+        }
+    }};
+}
+
 #[cfg(feature = "ipc")]
 mod control;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
 mod menu;
 mod menu_layout;
+#[cfg(feature = "orb-shell")]
+mod orb;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
@@ -546,6 +567,15 @@ pub struct Veyron {
     super_armed: bool,
     /// The keyboard filter saw a super tap; run its action after the event.
     super_tapped: bool,
+    /// Super and shift are held together and nothing else happened.
+    #[cfg(feature = "orb-shell")]
+    super_shift_armed: bool,
+    /// The keyboard filter saw a super+shift tap (`behavior.super_shift_tap`).
+    #[cfg(feature = "orb-shell")]
+    super_shift_tapped: bool,
+    /// The full edition's sphere, which hosts the menu.
+    #[cfg(feature = "orb-shell")]
+    orb: orb::Orb,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
@@ -847,6 +877,12 @@ impl Veyron {
             exit: false,
             super_armed: false,
             super_tapped: false,
+            #[cfg(feature = "orb-shell")]
+            super_shift_armed: false,
+            #[cfg(feature = "orb-shell")]
+            super_shift_tapped: false,
+            #[cfg(feature = "orb-shell")]
+            orb: orb::Orb::default(),
             launcher: None,
             notifications: Notifications::default(),
             menu: menu::Menu::default(),
@@ -882,11 +918,15 @@ impl Veyron {
             spawn(&command);
         }
 
-        state.menu.configure(state.wm.config().menu.clone());
+        state.configure_shell(state.wm.config().menu.clone());
         state.menu.load_layout();
         state.menu.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.orb.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.orb.set_output(size.w, size.h);
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
         let wallpaper = state.wm.config().wallpaper.clone();
@@ -922,6 +962,19 @@ impl Veyron {
             && self.notifications.tick(now, self.notification_origin())
         {
             self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        if !self.lock.is_locked() {
+            let fullscreen = {
+                let snapshot = self.wm.snapshot();
+                snapshot
+                    .focused
+                    .is_some_and(|id| snapshot.is_fullscreen(id))
+            };
+            self.orb.set_paused(fullscreen);
+            if self.orb.tick(now, &mut self.menu) {
+                self.needs_redraw = true;
+            }
         }
         if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
@@ -987,6 +1040,11 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
             (Some(wait), Some(menu)) => Some(wait.min(menu)),
             (wait, menu) => wait.or(menu),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.orb.next_wake(Instant::now())) {
+            (Some(wait), Some(orb)) => Some(wait.min(orb)),
+            (wait, orb) => wait.or(orb),
         };
         let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
@@ -1314,6 +1372,22 @@ impl Veyron {
                 } else if is_super && std::mem::take(&mut data.super_armed) {
                     data.super_tapped = true;
                 }
+                // A super+shift tap: both held, released with nothing else.
+                #[cfg(feature = "orb-shell")]
+                {
+                    let is_shift =
+                        raw == xkb::keysyms::KEY_Shift_L || raw == xkb::keysyms::KEY_Shift_R;
+                    if key_state == KeyState::Pressed {
+                        data.super_shift_armed = (is_super || is_shift)
+                            && modifiers.logo
+                            && modifiers.shift
+                            && !modifiers.ctrl
+                            && !modifiers.alt;
+                    } else if (is_super || is_shift) && std::mem::take(&mut data.super_shift_armed)
+                    {
+                        data.super_shift_tapped = true;
+                    }
+                }
                 // Only presses trigger bindings; releases are always forwarded
                 // so clients see matching key-up events.
                 if key_state != KeyState::Pressed {
@@ -1349,6 +1423,12 @@ impl Veyron {
 
         if std::mem::take(&mut self.super_tapped) && !self.lock.is_locked() {
             if let Some(action) = self.wm.config().behavior.super_tap_action() {
+                self.apply_action(action);
+            }
+        }
+        #[cfg(feature = "orb-shell")]
+        if std::mem::take(&mut self.super_shift_tapped) && !self.lock.is_locked() {
+            if let Some(action) = self.wm.config().behavior.super_shift_tap_action() {
                 self.apply_action(action);
             }
         }
@@ -1482,6 +1562,14 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        #[cfg(feature = "orb-shell")]
+        if !self.lock.is_locked()
+            && self
+                .orb
+                .pointer_moved(location, self.last_motion, &mut self.menu)
+        {
+            self.needs_redraw = true;
+        }
         if !self.lock.is_locked() && self.menu.pointer_moved(location, self.last_motion) {
             self.needs_redraw = true;
         }
@@ -1523,6 +1611,10 @@ impl Veyron {
     fn on_pointer_button<B: InputBackend>(&mut self, event: &B::PointerButtonEvent) {
         // super+click (a drag, a resize) is not a super tap.
         self.super_armed = false;
+        #[cfg(feature = "orb-shell")]
+        {
+            self.super_shift_armed = false;
+        }
         if self.lock.is_locked() {
             let serial = SERIAL_COUNTER.next_serial();
             let pointer = self.pointer.clone();
@@ -1562,6 +1654,20 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
+        #[cfg(feature = "orb-shell")]
+        if event.state() == ButtonState::Released
+            && self.menu_button == Some(event.button_code())
+            && self.orb.holding()
+        {
+            self.menu_button = None;
+            match self.orb.release(self.pointer_location, Instant::now()) {
+                Some(orb::OrbOutput::Power(action)) => self.run_menu_action(action),
+                Some(orb::OrbOutput::Action(action)) => self.apply_action(action),
+                None => {}
+            }
+            self.needs_redraw = true;
+            return;
+        }
         if event.state() == ButtonState::Released && self.menu_button == Some(event.button_code()) {
             self.menu_button = None;
             if let Some(action) = self.menu.release(self.pointer_location, Instant::now()) {
@@ -1575,6 +1681,12 @@ impl Veyron {
             && self.pan_from.is_none()
             && !self.lock.is_locked()
         {
+            #[cfg(feature = "orb-shell")]
+            if self.orb.press(self.pointer_location, Instant::now()) == orb::OrbPress::Taken {
+                self.menu_button = Some(event.button_code());
+                self.needs_redraw = true;
+                return;
+            }
             let pressed = self.menu.press(self.pointer_location, Instant::now());
             self.needs_redraw = true;
             if pressed == menu::Press::Taken {
@@ -1953,6 +2065,10 @@ impl Veyron {
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
         // super+wheel (zoom) is not a super tap.
         self.super_armed = false;
+        #[cfg(feature = "orb-shell")]
+        {
+            self.super_shift_armed = false;
+        }
         if !self.lock.is_locked() {
             let notches = event
                 .amount_v120(Axis::Vertical)
@@ -2142,6 +2258,18 @@ impl Veyron {
     #[cfg(not(feature = "wallpaper"))]
     fn save_wallpaper(&mut self, _path: &std::path::Path) {}
 
+    /// Apply `[menu]` to the menu (and, in the full edition, the sphere that
+    /// hosts it).
+    fn configure_shell(&mut self, config: veyron_core::MenuConfig) {
+        #[cfg(feature = "orb-shell")]
+        let config = self.orb.configure(&config);
+        self.menu.configure(config);
+        #[cfg(feature = "orb-shell")]
+        if !self.menu.is_open() {
+            self.orb.host_at_sphere(&mut self.menu);
+        }
+    }
+
     /// Carry out a power action picked in the menu.
     fn run_menu_action(&mut self, action: menu::MenuAction) {
         match action {
@@ -2162,6 +2290,10 @@ impl Veyron {
                 spawn("systemctl poweroff");
             }
             menu::MenuAction::Logout => self.exit = true,
+            #[cfg(feature = "orb-shell")]
+            menu::MenuAction::Hibernate => {
+                spawn("systemctl hibernate");
+            }
         }
     }
 
@@ -2183,8 +2315,12 @@ impl Veyron {
     fn notification_origin(&self) -> Point<i32, Logical> {
         let viewport = self.wm.viewport();
         // The menu's dot sits in the top-left corner; the stack starts below.
+        #[cfg(feature = "orb-shell")]
+        let space = self.orb.space();
+        #[cfg(not(feature = "orb-shell"))]
+        let space = menu::DOT_SPACE;
         let below_dot = if self.menu.enabled() {
-            (menu::DOT_SPACE - viewport.y).max(0)
+            (space - viewport.y).max(0)
         } else {
             0
         };
@@ -2243,11 +2379,21 @@ impl Veyron {
             }
         }
         if effects.toggle_menu {
+            #[cfg(feature = "orb-shell")]
+            self.orb.toggle_expanded(&mut self.menu);
+            #[cfg(not(feature = "orb-shell"))]
             self.menu.toggle();
             self.needs_redraw = true;
         }
         if effects.edit_menu {
+            #[cfg(feature = "orb-shell")]
+            self.orb.host_at_sphere(&mut self.menu);
             self.menu.toggle_edit();
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        if effects.orb_menu {
+            self.orb.toggle_second();
             self.needs_redraw = true;
         }
 
@@ -2353,6 +2499,8 @@ impl Veyron {
         self.palette = theme.palette();
         self.notifications.restyle(&self.palette);
         self.menu.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.orb.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
@@ -2400,7 +2548,7 @@ impl Veyron {
                 let menu_config = config.menu.clone();
                 let wallpaper_config = config.wallpaper.clone();
                 self.wm.set_config(config);
-                self.menu.configure(menu_config);
+                self.configure_shell(menu_config);
                 self.wallpaper.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
@@ -2464,6 +2612,8 @@ impl Veyron {
         self.wm
             .set_output_size(VSize::new(mode.size.w, mode.size.h));
         self.menu.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.orb.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -2965,7 +3115,7 @@ impl Veyron {
                             .map(ZoomElement::from)
                             .collect()
                     } else {
-                        let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                        let mut elements: Vec<ZoomElement> = shell_elements!(self, renderer, now);
                         elements.extend(self.wallpaper.picker_elements(renderer));
                         elements.extend(
                             self.notifications
@@ -3002,7 +3152,7 @@ impl Veyron {
                     let renderer = backend.renderer();
                     // Screenshots show the menu and the notifications, as
                     // the screen does.
-                    let mut elements: Vec<ZoomElement> = self.menu.elements(renderer, now);
+                    let mut elements: Vec<ZoomElement> = shell_elements!(self, renderer, now);
                     elements.extend(self.wallpaper.picker_elements(renderer));
                     elements.extend(
                         self.notifications
@@ -3053,7 +3203,7 @@ impl Veyron {
                             .map(ZoomElement::from),
                     );
                 } else {
-                    elements.extend(self.menu.elements(drm.renderer(), now));
+                    elements.extend(shell_elements!(self, drm.renderer(), now));
                     elements.extend(self.wallpaper.picker_elements(drm.renderer()));
                     elements.extend(
                         self.notifications
@@ -3104,7 +3254,7 @@ impl Veyron {
                             }
                         }
                     }
-                    capture.extend(self.menu.elements(drm.renderer(), now));
+                    capture.extend(shell_elements!(self, drm.renderer(), now));
                     capture.extend(self.wallpaper.picker_elements(drm.renderer()));
                     capture.extend(
                         self.notifications

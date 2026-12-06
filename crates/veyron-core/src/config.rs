@@ -203,6 +203,10 @@ pub struct Behavior {
     /// Action run when the super key is pressed and released on its own
     /// (nothing else typed, clicked or scrolled meanwhile). Empty: none.
     pub super_tap: String,
+    /// Action run when super and shift are pressed together and released
+    /// with nothing else typed (full edition only; the lite edition reads
+    /// and ignores it). Empty: none.
+    pub super_shift_tap: String,
     /// App launcher command. Empty: the first installed of fuzzel (in the
     /// theme's colours), wofi, rofi and bemenu.
     pub launcher: String,
@@ -222,6 +226,14 @@ impl Behavior {
             .then(|| Action::parse(text).ok())
             .flatten()
     }
+
+    /// The action of a lone super+shift tap, if one is configured.
+    pub fn super_shift_tap_action(&self) -> Option<Action> {
+        let text = self.super_shift_tap.trim();
+        (!text.is_empty())
+            .then(|| Action::parse(text).ok())
+            .flatten()
+    }
 }
 
 impl Default for Behavior {
@@ -235,6 +247,7 @@ impl Default for Behavior {
             xwayland: true,
             touchpad_gestures: true,
             super_tap: "launcher".to_string(),
+            super_shift_tap: "orb-menu".to_string(),
             launcher: String::new(),
             notifications: true,
             notification_timeout: 4,
@@ -266,6 +279,9 @@ pub struct MenuConfig {
     /// menu shows. The edit mode places them in bars.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub widgets: Vec<CustomWidget>,
+    /// `[menu.orb]`: the floating sphere of the full edition. The lite
+    /// edition reads and ignores it, so one file serves both.
+    pub orb: OrbConfig,
 }
 
 impl Default for MenuConfig {
@@ -274,7 +290,71 @@ impl Default for MenuConfig {
             mode: MenuMode::Compact,
             float: true,
             widgets: Vec::new(),
+            orb: OrbConfig::default(),
         }
+    }
+}
+
+/// `[menu.orb]`: the sphere in the top-left corner (full edition), the
+/// panels that grow out of it and the second menu it opens when clicked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrbConfig {
+    /// Radius of the sphere at rest, in pixels (8–40).
+    pub radius: f64,
+    /// The sphere sways and breathes gently.
+    pub sway: bool,
+    /// The second menu (a click on the sphere, or a super+shift tap):
+    /// `[[menu.orb.items]]` with a label and an action.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<OrbItem>,
+}
+
+impl Default for OrbConfig {
+    fn default() -> Self {
+        Self {
+            radius: 16.0,
+            sway: true,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl OrbConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !(8.0..=40.0).contains(&self.radius) {
+            return Err(format!(
+                "menu.orb.radius must be between 8 and 40, got {}",
+                self.radius
+            ));
+        }
+        if self.items.len() > 16 {
+            return Err("menu.orb.items holds at most 16 entries".to_string());
+        }
+        for item in &self.items {
+            if item.label.trim().is_empty() {
+                return Err("menu.orb.items: every entry needs a label".to_string());
+            }
+            Action::parse(item.action.trim())
+                .map_err(|error| format!("menu.orb.items '{}': {error}", item.label))?;
+        }
+        Ok(())
+    }
+}
+
+/// `[[menu.orb.items]]`: one entry of the sphere's second menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrbItem {
+    pub label: String,
+    /// Any action, as in `[bindings]`.
+    pub action: String,
+}
+
+impl OrbItem {
+    /// The entry's action (validated when the configuration was read).
+    pub fn parsed_action(&self) -> Option<Action> {
+        Action::parse(self.action.trim()).ok()
     }
 }
 
@@ -613,6 +693,13 @@ impl Config {
             Action::parse(behavior.super_tap.trim())
                 .map_err(|error| ConfigError::Invalid(format!("behavior.super_tap: {error}")))?;
         }
+        if !behavior.super_shift_tap.trim().is_empty() {
+            Action::parse(behavior.super_shift_tap.trim()).map_err(|error| {
+                ConfigError::Invalid(format!("behavior.super_shift_tap: {error}"))
+            })?;
+        }
+        let menu = raw.menu.unwrap_or_default();
+        menu.orb.validate().map_err(ConfigError::Invalid)?;
         let hot_corners = raw.hot_corners.unwrap_or_default().validate()?;
         let input = raw.input.unwrap_or_default();
         input.validate().map_err(ConfigError::Invalid)?;
@@ -624,7 +711,7 @@ impl Config {
             motion,
             behavior,
             input,
-            menu: raw.menu.unwrap_or_default(),
+            menu,
             wallpaper: raw.wallpaper.unwrap_or_default(),
             rules,
             bindings,
@@ -969,6 +1056,39 @@ mod tests {
             .expect("round trip");
         assert_eq!(reparsed.wallpaper, config.wallpaper);
         assert!(Config::from_toml_str("[wallpaper]\nfit = \"cover\"\n").is_err());
+    }
+
+    #[test]
+    fn the_orb_section_and_the_super_shift_tap_parse() {
+        let config = Config::default();
+        assert_eq!(config.menu.orb.radius, 16.0);
+        assert!(config.menu.orb.sway);
+        assert!(config.menu.orb.items.is_empty());
+        assert_eq!(
+            config.behavior.super_shift_tap_action(),
+            Some(Action::OrbMenu)
+        );
+        let custom = Config::from_toml_str(
+            "[menu.orb]\nradius = 22\nsway = false\n\n[[menu.orb.items]]\nlabel = \"Terminal\"\naction = \"terminal\"\n",
+        )
+        .expect("valid orb section");
+        assert_eq!(custom.menu.orb.radius, 22.0);
+        assert!(!custom.menu.orb.sway);
+        assert_eq!(
+            custom.menu.orb.items[0].parsed_action(),
+            Some(Action::Terminal)
+        );
+        let reparsed = Config::from_toml_str(&custom.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.menu.orb, custom.menu.orb);
+        assert!(Config::from_toml_str("[menu.orb]\nradius = 90\n").is_err());
+        assert!(Config::from_toml_str(
+            "[[menu.orb.items]]\nlabel = \"X\"\naction = \"fly away\"\n"
+        )
+        .is_err());
+        assert!(Config::from_toml_str("[behavior]\nsuper_shift_tap = \"nope nope\"\n").is_err());
+        let off = Config::from_toml_str("[behavior]\nsuper_shift_tap = \"\"\n").expect("empty");
+        assert_eq!(off.behavior.super_shift_tap_action(), None);
     }
 
     #[test]

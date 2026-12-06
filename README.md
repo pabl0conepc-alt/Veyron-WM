@@ -133,6 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/inst
 | Animations | yes | no, every change is instant (notifications still slide and fade) |
 | Material You schemes and colour files for bars/GTK | yes | fixed Material palette; `seed` only sets the accent |
 | Rounded corners and shadows (GLSL) | yes | square solid borders |
+| The sphere (desktop shell: swaying sphere, top pieces, second menu, power panel) | yes | no, the menu keeps the dot |
 | Hot corners, smart workspace placement | yes | no |
 | Configuration reload | on save (file polled every 2 s) and `super+r` | `super+r` only, so an idle session never wakes the CPU |
 | `RUST_LOG` | full EnvFilter syntax, colours | plain `target=level` list, no colours |
@@ -543,6 +544,41 @@ float = true       # the open bars drift up and down a little
 
 It is drawn by the compositor itself, so it works the same in the lite
 edition. Notifications start below the dot.
+
+#### The sphere (full edition)
+
+The full edition replaces the dot with a bigger sphere that sways and
+breathes gently in the top-left corner (it holds still while a window is in
+fullscreen). The lite edition keeps the dot described above.
+
+- **Compact** (`mode = "compact"`): only the sphere.
+- **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
+  pieces hang from the top edge, fused to it with concave corners: the
+  sphere's own on the left, the date in the centre and the clock on the
+  right. Hover the centre and the dashboard (the bars above, edit mode
+  included) comes down; move away and it folds back. Hover the clock and the
+  power panel unrolls from it: shut down, restart, hibernate and lock.
+  Restarting and shutting down ask for a second click.
+- **Click the sphere** (or tap `super+shift`: press both and release them
+  without typing anything else) for the second menu. It grows out of the
+  sphere and holds the entries you list; none are preset.
+- Hold the sphere still for half a second for the edit mode; drag it and it
+  stretches, then springs back.
+
+```toml
+[menu.orb]
+radius = 16      # 8–40 pixels
+sway = true      # the sphere sways and breathes
+
+[[menu.orb.items]]          # the second menu, in order
+label = "Terminal"
+action = "terminal"         # any action, as in [bindings]
+
+[behavior]
+super_shift_tap = "orb-menu"   # any action; "" turns the tap off
+```
+
+The lite edition reads these keys and ignores them, so one file serves both.
 
 #### Editing the menu
 
