@@ -260,6 +260,7 @@ impl Orb {
             if self.mode == MenuMode::Off {
                 self.second.open = false;
                 self.power.open = false;
+                self.confirm = None;
             }
         }
         let mut hosted = config.clone();
@@ -312,6 +313,9 @@ impl Orb {
         };
         if !self.expanded() {
             self.power.open = false;
+            // A pending confirmation must not survive the fold: the
+            // next click after re-opening has to ask again.
+            self.confirm = None;
             if self.dashboard {
                 self.dashboard = false;
                 menu.set_open(false);
@@ -1407,6 +1411,33 @@ mod tests {
             orb.release(hibernate, now),
             Some(OrbOutput::Power(MenuAction::Hibernate))
         );
+    }
+
+    #[test]
+    fn collapsing_the_shell_clears_a_pending_confirmation() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        orb.set_paused(true);
+        let now = settle(&mut orb, &mut menu, Instant::now());
+        let (cx, _, cw, _) = orb.clock_rect();
+        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        assert!(orb.power.open);
+        let now = settle(&mut orb, &mut menu, now);
+        let (px, _, _, _) = orb.power_rect();
+        let restart = Point::from((px + 60.0, f64::from(POWER_HEADER + ROW + ROW / 2)));
+        orb.pointer_moved(restart, now, &mut menu);
+        orb.press(restart, now);
+        assert_eq!(orb.release(restart, now), None, "first click asks");
+        // Fold the shell and open it again inside the confirmation
+        // window: one click must ask again, not restart.
+        orb.toggle_expanded(&mut menu);
+        orb.toggle_expanded(&mut menu);
+        let now = settle(&mut orb, &mut menu, now);
+        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        assert!(orb.power.open);
+        let now = settle(&mut orb, &mut menu, now);
+        orb.pointer_moved(restart, now, &mut menu);
+        orb.press(restart, now);
+        assert_eq!(orb.release(restart, now), None, "asks again after folding");
     }
 
     #[test]
