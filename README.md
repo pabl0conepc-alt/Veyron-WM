@@ -124,7 +124,7 @@ curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/inst
 | Infinite canvas, zoom and pan, pointer tiling, every layout | yes | yes |
 | Resizing windows with the mouse and keyboard (floating and tiled) | yes | yes |
 | Notifications (top-left cards) and the `notify` action | yes | yes |
-| App launcher on a tap of `super` (fuzzel, wofi, rofi, bemenu) | yes | yes |
+| App launcher on a tap of `super` | the sphere's own (or `behavior.launcher`) | fuzzel, wofi, rofi, bemenu |
 | Pointer lock and confinement for games | yes | yes |
 | Control socket and `veyronctl` (also overview, session recall) | yes | no |
 | Settings app (`veyron-settings`, `super+s`) | shipped | not shipped; works if installed, `super+r` applies; otherwise `super+s` says it is missing |
@@ -510,7 +510,9 @@ Veyron starts with the defaults and shows the error.
 ### Launching apps
 
 Tap `super` on its own (press and release it without typing, clicking or
-scrolling meanwhile) to open a small app launcher in the middle of the screen:
+scrolling meanwhile) to open the app launcher. The full edition unrolls its
+own out of the sphere (see below) unless `behavior.launcher` names one. The
+lite edition opens a small launcher in the middle of the screen:
 the system's apps with a search field. Tap again to close it. It is fuzzel in
 Veyron's theme colours when installed (`pacman -S fuzzel`), otherwise wofi,
 rofi or bemenu.
@@ -564,6 +566,15 @@ fullscreen). The lite edition keeps the dot described above.
   sphere and holds the entries you list; none are preset.
 - Hold the sphere still for half a second for the edit mode; drag it and it
   stretches, then springs back.
+- **Tap `super`** (with no `behavior.launcher` of your own), or rest the
+  pointer on the sphere's corner in the expanded state, and the app launcher
+  unrolls out of the sphere like a magic lamp: a tall panel down the left
+  side with the installed apps as icons (from your icon theme, PNG or SVG;
+  the initial when an app has none). Icons near the pointer grow and rise
+  out of the panel like a dock; the name shows beside the one under it. The
+  wheel scrolls the list. Click an app: its icon recoils, the panel rolls
+  back into the sphere and the app starts. A click elsewhere, or another
+  tap, closes it.
 
 ```toml
 [menu.orb]

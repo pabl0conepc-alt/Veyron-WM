@@ -11,12 +11,19 @@
 //!   power panel (shut down, restart, hibernate, lock).
 //! - A click on the sphere, or a tap of super+shift, opens the second menu:
 //!   the entries of `[[menu.orb.items]]`. Nothing is preset there.
+//! - A tap of super (with no `behavior.launcher` of your own), or the
+//!   pointer resting on the sphere's corner in the expanded state, unrolls
+//!   the app launcher out of the sphere ([`launcher`]).
 //! - Holding the sphere still enters the dashboard's edit mode, as the dot
 //!   of the lite edition does.
 //!
 //! Everything is drawn on the CPU with the built-in font, like the menu. The
 //! sway wakes the loop 25 times a second, and stops while a window is in
 //! fullscreen.
+
+mod icons;
+mod lamp;
+mod launcher;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,7 +40,7 @@ use smithay::{
 };
 use veyron_core::{
     motion::{Spring, SpringConfig},
-    Action, MenuConfig, MenuMode, OrbConfig, Palette,
+    Action, DesktopEntry, MenuConfig, MenuMode, OrbConfig, Palette,
 };
 
 use super::menu::{buffer_from, empty_buffer, local_time, Colors, Menu, MenuAction};
@@ -71,6 +78,8 @@ const PADDING: i32 = 14;
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
 /// A second click within this time confirms restart and shut down.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
+/// The pointer rests this long on the sphere's corner to open the launcher.
+const HOVER_OPEN: Duration = Duration::from_millis(300);
 
 /// Jelly: the sphere springs back after a stretch.
 const JELLY: SpringConfig = SpringConfig {
@@ -105,6 +114,8 @@ pub enum OrbPress {
 pub enum OrbOutput {
     Power(MenuAction),
     Action(Action),
+    /// Start this application (picked in the launcher).
+    Launch(DesktopEntry),
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +129,7 @@ enum Held {
     Second(Option<usize>),
     Power(Option<MenuAction>),
     Pill,
+    Launcher,
 }
 
 /// A panel that grows out of something and folds back into it.
@@ -207,6 +219,10 @@ pub struct Orb {
     menu_open: bool,
     dashboard_leave: Option<Instant>,
     power_leave: Option<Instant>,
+    launcher: launcher::Launcher,
+    /// Since when the pointer rests on the sphere's corner.
+    corner_since: Option<Instant>,
+    launcher_leave: Option<Instant>,
 }
 
 impl Default for Orb {
@@ -240,6 +256,9 @@ impl Default for Orb {
             menu_open: false,
             dashboard_leave: None,
             power_leave: None,
+            launcher: launcher::Launcher::default(),
+            corner_since: None,
+            launcher_leave: None,
         }
     }
 }
@@ -259,6 +278,7 @@ impl Orb {
             if self.mode == MenuMode::Off {
                 self.second.open = false;
                 self.power.open = false;
+                self.launcher.set_open(false, false, Instant::now());
             }
         }
         let mut hosted = config.clone();
@@ -278,6 +298,7 @@ impl Orb {
 
     pub fn restyle(&mut self, palette: &Palette) {
         self.palette = Some(palette.clone());
+        self.launcher.restyle(self.colors());
         self.sphere_dirty = true;
         self.second.dirty = true;
         self.power.dirty = true;
@@ -324,7 +345,27 @@ impl Orb {
             self.second.open = !self.second.open;
             self.second_hover = None;
             self.sphere_dirty = true;
+            if self.second.open {
+                self.launcher.set_open(false, false, Instant::now());
+            }
         }
+    }
+
+    /// The `launcher` action (a super tap): the app launcher.
+    pub fn toggle_launcher(&mut self, now: Instant) {
+        if self.enabled() {
+            self.launcher.toggle(now);
+            self.launcher_leave = None;
+            if self.launcher.is_open() {
+                self.second.open = false;
+                self.sphere_dirty = true;
+            }
+        }
+    }
+
+    /// The wheel over the launcher scrolls it. Returns whether it took it.
+    pub fn scroll(&mut self, point: Point<f64, Logical>, notches: f64, pixels: f64) -> bool {
+        self.enabled() && self.launcher.scroll(point, notches, pixels)
     }
 
     /// The `menu-edit` action: the dashboard grows out of the sphere.
@@ -476,6 +517,32 @@ impl Orb {
         }
         redraw |= self.second.step(dt);
         redraw |= self.power.step(dt);
+        let center = self.sphere_center(now);
+        let top = self.rest_center().y + self.config.radius + 12.0;
+        self.launcher.place(self.output, top, (center.x, center.y));
+        redraw |= self.launcher.tick(now, dt);
+        // The pointer resting on the sphere's corner opens the launcher;
+        // leaving one opened that way closes it.
+        if let Some(since) = self.corner_since {
+            if now.duration_since(since) >= HOVER_OPEN
+                && !self.launcher.is_open()
+                && !self.second.open
+                && self.held.is_none()
+            {
+                self.corner_since = None;
+                self.launcher.set_open(true, true, now);
+                redraw = true;
+            }
+        }
+        if let Some(at) = self.launcher_leave {
+            if now.duration_since(at) >= LEAVE_DELAY {
+                self.launcher_leave = None;
+                if self.launcher.by_hover && !self.launcher.holding() {
+                    self.launcher.set_open(false, false, now);
+                    redraw = true;
+                }
+            }
+        }
 
         let mut long_press = false;
         if let Some(Held::Sphere {
@@ -587,6 +654,9 @@ impl Orb {
         if self.springs_moving() || self.held.is_some() {
             return Some(FRAME);
         }
+        if let Some(wait) = self.launcher.next_wake() {
+            return Some(wait);
+        }
         let mut wait: Option<Duration> = None;
         let mut sooner = |candidate: Duration| {
             wait = Some(wait.map_or(candidate, |current| current.min(candidate)));
@@ -594,11 +664,14 @@ impl Orb {
         if self.sway_active() {
             sooner(SWAY_FRAME);
         }
-        for at in [self.dashboard_leave, self.power_leave]
+        for at in [self.dashboard_leave, self.power_leave, self.launcher_leave]
             .into_iter()
             .flatten()
         {
             sooner(LEAVE_DELAY.saturating_sub(now.duration_since(at)));
+        }
+        if let Some(since) = self.corner_since {
+            sooner(HOVER_OPEN.saturating_sub(now.duration_since(since)));
         }
         if self.confirm.is_some() {
             sooner(Duration::from_millis(500));
@@ -650,7 +723,25 @@ impl Orb {
             self.sphere_dirty = true;
             return true;
         }
-        let mut redraw = false;
+        let mut redraw = self.launcher.pointer_moved(point, now);
+
+        // The sphere's corner (expanded state): resting there opens the
+        // launcher.
+        let on_corner = self.pieces_down() && inside(point, self.left_rect());
+        if on_corner {
+            if self.corner_since.is_none() && !self.launcher.is_open() {
+                self.corner_since = Some(now);
+            }
+        } else {
+            self.corner_since = None;
+        }
+        if self.launcher.by_hover {
+            if on_corner || self.launcher.contains(point) {
+                self.launcher_leave = None;
+            } else if self.launcher_leave.is_none() {
+                self.launcher_leave = Some(now);
+            }
+        }
 
         let hover = self.second_row_at(point);
         if hover != self.second_hover {
@@ -708,7 +799,12 @@ impl Orb {
         if !self.enabled() {
             return OrbPress::Missed;
         }
+        if self.launcher.press(point, now) {
+            self.held = Some(Held::Launcher);
+            return OrbPress::Taken;
+        }
         if self.on_sphere(point, now) {
+            self.corner_since = None;
             self.held = Some(Held::Sphere {
                 start: point,
                 at: now,
@@ -733,10 +829,13 @@ impl Orb {
             self.held = Some(Held::Pill);
             return OrbPress::Taken;
         }
-        // A click elsewhere folds the second menu away.
+        // A click elsewhere folds the second menu and the launcher away.
         if self.second.open {
             self.second.open = false;
             self.sphere_dirty = true;
+        }
+        if self.launcher.is_open() {
+            self.launcher.set_open(false, false, now);
         }
         OrbPress::Missed
     }
@@ -794,6 +893,7 @@ impl Orb {
                 self.power.open = false;
                 Some(OrbOutput::Power(action))
             }
+            Held::Launcher => self.launcher.release(point, now).map(OrbOutput::Launch),
             Held::Second(None) | Held::Power(None) | Held::Pill => None,
         }
     }
@@ -804,42 +904,28 @@ impl Orb {
         if !self.enabled() {
             return elements;
         }
-        let mut place = |buffer: &MemoryRenderBuffer,
-                         location: Point<f64, Logical>,
-                         alpha: f32,
-                         origin: Point<f64, Logical>,
-                         scale: (f64, f64)| {
-            let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                location.to_physical(1.0),
-                buffer,
-                Some(alpha.clamp(0.0, 1.0)),
-                None,
-                None,
-                Kind::Unspecified,
-            ) else {
-                return;
-            };
-            let origin: Point<i32, Physical> = origin.to_physical_precise_round(1.0);
-            elements.push(ZoomElement::from(RelocateRenderElement::from_element(
-                RescaleRenderElement::from_element(
-                    SceneElement::from(element),
-                    origin,
-                    Scale::from(scale),
-                ),
-                (0, 0),
-                Relocate::Relative,
-            )));
-        };
-
         let center = self.sphere_center(now);
+
+        // The sphere, breathing around its centre.
+        let half = f64::from(self.sphere_side()) / 2.0;
+        push(
+            &mut elements,
+            renderer,
+            &self.sphere,
+            Point::from((center.x - half, center.y - half)),
+            1.0,
+            center,
+            (self.breathe(now), self.breathe(now)),
+        );
 
         // The second menu grows out of the sphere like a lamp's genie: it
         // widens first, then unrolls downwards.
         let p = self.second.progress();
         if p > 0.01 {
             let (x, y, _, _) = self.second_rect();
-            place(
+            push(
+                &mut elements,
+                renderer,
                 &self.second.buffer,
                 Point::from((x, y)),
                 p.min(1.0) as f32,
@@ -855,7 +941,9 @@ impl Orb {
         let p = self.power.progress();
         if p > 0.01 && self.expand_progress() > 0.01 {
             let (x, _, w, _) = self.power_rect();
-            place(
+            push(
+                &mut elements,
+                renderer,
                 &self.power.buffer,
                 Point::from((x - f64::from(FILLET), 0.0)),
                 p.min(1.0) as f32,
@@ -864,15 +952,8 @@ impl Orb {
             );
         }
 
-        // The sphere, breathing around its centre.
-        let half = f64::from(self.sphere_side()) / 2.0;
-        place(
-            &self.sphere,
-            Point::from((center.x - half, center.y - half)),
-            1.0,
-            center,
-            (self.breathe(now), self.breathe(now)),
-        );
+        // The launcher unrolls out of the sphere, behind it.
+        elements.extend(self.launcher.elements(renderer, now));
 
         // The three pieces slide down from the top edge.
         let e = self.expand_progress();
@@ -883,7 +964,9 @@ impl Orb {
             let covered = self.menu_open;
             let (cx, _, _, _) = self.center_rect();
             if !covered {
-                place(
+                push(
+                    &mut elements,
+                    renderer,
                     &self.center_pill,
                     Point::from((cx - f64::from(FILLET), drop(PILL_HEIGHT))),
                     e as f32,
@@ -893,7 +976,9 @@ impl Orb {
             }
             if !covered && self.power.progress() < 0.98 {
                 let (kx, _, _, _) = self.clock_rect();
-                place(
+                push(
+                    &mut elements,
+                    renderer,
                     &self.clock_pill,
                     Point::from((kx - f64::from(FILLET), drop(PILL_HEIGHT))),
                     e as f32,
@@ -901,7 +986,9 @@ impl Orb {
                     still,
                 );
             }
-            place(
+            push(
+                &mut elements,
+                renderer,
                 &self.left_pill,
                 Point::from((-f64::from(FILLET + RADIUS), drop(self.left_height()))),
                 e as f32,
@@ -1159,6 +1246,35 @@ impl Orb {
         );
         self.left_pill = buffer_from(&left);
     }
+}
+
+/// A picture at `location`, faded to `alpha` and scaled around `origin`.
+fn push(
+    elements: &mut Vec<ZoomElement>,
+    renderer: &mut GlesRenderer,
+    buffer: &MemoryRenderBuffer,
+    location: Point<f64, Logical>,
+    alpha: f32,
+    origin: Point<f64, Logical>,
+    scale: (f64, f64),
+) {
+    let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        location.to_physical(1.0),
+        buffer,
+        Some(alpha.clamp(0.0, 1.0)),
+        None,
+        None,
+        Kind::Unspecified,
+    ) else {
+        return;
+    };
+    let origin: Point<i32, Physical> = origin.to_physical_precise_round(1.0);
+    elements.push(ZoomElement::from(RelocateRenderElement::from_element(
+        RescaleRenderElement::from_element(SceneElement::from(element), origin, Scale::from(scale)),
+        (0, 0),
+        Relocate::Relative,
+    )));
 }
 
 fn second_header() -> i32 {

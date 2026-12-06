@@ -1663,6 +1663,12 @@ impl Veyron {
             match self.orb.release(self.pointer_location, Instant::now()) {
                 Some(orb::OrbOutput::Power(action)) => self.run_menu_action(action),
                 Some(orb::OrbOutput::Action(action)) => self.apply_action(action),
+                Some(orb::OrbOutput::Launch(entry)) => {
+                    if let Err(error) = crate::apps::start(&entry) {
+                        tracing::warn!(%error, app = %entry.app_id, "could not start the application");
+                        self.notify(&error, None);
+                    }
+                }
                 None => {}
             }
             self.needs_redraw = true;
@@ -2086,6 +2092,11 @@ impl Veyron {
                 self.needs_redraw = true;
                 return;
             }
+            #[cfg(feature = "orb-shell")]
+            if self.orb.scroll(self.pointer_location, notches, pixels) {
+                self.needs_redraw = true;
+                return;
+            }
         }
         let mut taken = false;
         if !self.lock.is_locked() {
@@ -2139,6 +2150,13 @@ impl Veyron {
 
     /// Open the app launcher, or close it if it is still open.
     fn toggle_launcher(&mut self) {
+        // The full edition: the sphere's own launcher, unless one is set.
+        #[cfg(feature = "orb-shell")]
+        if self.wm.config().behavior.launcher.trim().is_empty() && self.orb.enabled() {
+            self.orb.toggle_launcher(Instant::now());
+            self.needs_redraw = true;
+            return;
+        }
         if let Some(mut child) = self.launcher.take() {
             if matches!(child.try_wait(), Ok(None)) {
                 let _ = child.kill();

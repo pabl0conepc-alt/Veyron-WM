@@ -100,9 +100,23 @@ pub fn find(query: &str) -> Result<DesktopEntry, String> {
         .ok_or_else(|| format!("no installed application matches '{query}'"))
 }
 
+/// Every installed application, sorted by name.
+#[cfg(feature = "orb-shell")]
+pub fn installed() -> Vec<DesktopEntry> {
+    let mut entries = entries_in(&data_dirs());
+    entries.sort_by_key(|entry| entry.name.to_lowercase());
+    entries
+}
+
 /// Resolve and start `query`, returning the entry that was launched.
 pub fn launch(query: &str) -> Result<DesktopEntry, String> {
     let entry = find(query)?;
+    start(&entry)?;
+    Ok(entry)
+}
+
+/// Start an application from its entry.
+pub fn start(entry: &DesktopEntry) -> Result<(), String> {
     if entry.terminal {
         // Veyron does not assume a terminal emulator. A terminal application is
         // started by binding an explicit `spawn` action instead.
@@ -117,7 +131,7 @@ pub fn launch(query: &str) -> Result<DesktopEntry, String> {
         .spawn()
         .map_err(|error| format!("could not start '{}': {error}", entry.name))?;
     crate::state::reap(child);
-    Ok(entry)
+    Ok(())
 }
 
 #[cfg(test)]
