@@ -558,7 +558,7 @@ fullscreen). The lite edition keeps the dot described above.
   right. Hover the centre and the dashboard (the bars above, edit mode
   included) comes down; move away and it folds back. Hover the clock and the
   power panel unrolls from it: shut down, restart, hibernate and lock.
-  Restarting and shutting down ask for a second click.
+  Restarting, shutting down and hibernating ask for a second click.
 - **Click the sphere** (or tap `super+shift`: press both and release them
   without typing anything else) for the second menu. It grows out of the
   sphere and holds the entries you list; none are preset.
