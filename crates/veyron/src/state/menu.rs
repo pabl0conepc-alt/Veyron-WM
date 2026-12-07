@@ -92,7 +92,8 @@ const FLOAT_FRAME: Duration = Duration::from_millis(33);
 const POLL: Duration = Duration::from_millis(100);
 /// The dashboard refreshes this often while open.
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
-/// A second click within this time confirms restart and shut down.
+/// A second click within this time confirms restart, shut down,
+/// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// Power rows.
 const ROW_HEIGHT: i32 = 34;
@@ -153,12 +154,16 @@ impl MenuAction {
         }
     }
 
-    /// Actions that end the session need a second click.
+    /// Actions that end the session — or hibernate it — need a second
+    /// click. Hibernate fails silently when it cannot run (no swap,
+    /// hibernation disabled), so it must never start by accident.
     pub(super) fn needs_confirmation(self) -> bool {
-        matches!(
-            self,
-            MenuAction::Reboot | MenuAction::PowerOff | MenuAction::Logout
-        )
+        match self {
+            MenuAction::Reboot | MenuAction::PowerOff | MenuAction::Logout => true,
+            #[cfg(feature = "orb-shell")]
+            MenuAction::Hibernate => true,
+            _ => false,
+        }
     }
 }
 

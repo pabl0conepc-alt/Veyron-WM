@@ -91,7 +91,8 @@ const SECOND_WIDTH: i32 = 250;
 const PADDING: i32 = 14;
 /// Leaving a panel closes it after this long (moving back keeps it).
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
-/// A second click within this time confirms restart and shut down.
+/// A second click within this time confirms restart, shut down,
+/// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// The pointer rests this long on the sphere's corner to open the launcher.
 const HOVER_OPEN: Duration = Duration::from_millis(300);
@@ -453,6 +454,7 @@ impl Orb {
             if self.mode == MenuMode::Off {
                 self.second.open = false;
                 self.power.open = false;
+                self.confirm = None;
                 self.launcher.set_open(false, false, Instant::now());
             }
         }
@@ -509,6 +511,9 @@ impl Orb {
         };
         if !self.expanded() {
             self.power.open = false;
+            // A pending confirmation must not survive the fold: the
+            // next click after re-opening has to ask again.
+            self.confirm = None;
             self.dash.open = false;
             if menu.is_open() {
                 menu.set_open(false);
@@ -2115,6 +2120,55 @@ mod tests {
         assert!(orb.power.open);
         orb.tick(now + LEAVE_DELAY + Duration::from_millis(1), &mut menu);
         assert!(!orb.power.open);
+    }
+
+    #[test]
+    fn hibernate_asks_twice_like_restart() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        orb.set_paused(true);
+        let now = settle(&mut orb, &mut menu, Instant::now());
+        let (cx, _, cw, _) = orb.clock_rect();
+        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        assert!(orb.power.open);
+        let now = settle(&mut orb, &mut menu, now);
+        let (px, _, _, _) = orb.power_rect();
+        let hibernate = Point::from((px + 60.0, f64::from(POWER_HEADER + 2 * ROW + ROW / 2)));
+        orb.pointer_moved(hibernate, now, &mut menu);
+        assert_eq!(orb.power_hover, Some(MenuAction::Hibernate));
+        orb.press(hibernate, now);
+        assert_eq!(orb.release(hibernate, now), None, "first click asks");
+        orb.press(hibernate, now);
+        assert_eq!(
+            orb.release(hibernate, now),
+            Some(OrbOutput::Power(MenuAction::Hibernate))
+        );
+    }
+
+    #[test]
+    fn collapsing_the_shell_clears_a_pending_confirmation() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        orb.set_paused(true);
+        let now = settle(&mut orb, &mut menu, Instant::now());
+        let (cx, _, cw, _) = orb.clock_rect();
+        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        assert!(orb.power.open);
+        let now = settle(&mut orb, &mut menu, now);
+        let (px, _, _, _) = orb.power_rect();
+        let restart = Point::from((px + 60.0, f64::from(POWER_HEADER + ROW + ROW / 2)));
+        orb.pointer_moved(restart, now, &mut menu);
+        orb.press(restart, now);
+        assert_eq!(orb.release(restart, now), None, "first click asks");
+        // Fold the shell and open it again inside the confirmation
+        // window: one click must ask again, not restart.
+        orb.toggle_expanded(&mut menu);
+        orb.toggle_expanded(&mut menu);
+        let now = settle(&mut orb, &mut menu, now);
+        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        assert!(orb.power.open);
+        let now = settle(&mut orb, &mut menu, now);
+        orb.pointer_moved(restart, now, &mut menu);
+        orb.press(restart, now);
+        assert_eq!(orb.release(restart, now), None, "asks again after folding");
     }
 
     #[test]
