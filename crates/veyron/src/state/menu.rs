@@ -63,6 +63,7 @@ const CLICK_SLOP: f64 = 5.0;
 /// Holding the dot this long enters the edit mode.
 const LONG_PRESS: Duration = Duration::from_millis(550);
 /// Space the notifications leave for the dot above them.
+#[cfg(not(feature = "orb-shell"))]
 pub const DOT_SPACE: i32 = 30;
 
 const BAR_RADIUS: f32 = 18.0;
@@ -91,7 +92,8 @@ const FLOAT_FRAME: Duration = Duration::from_millis(33);
 const POLL: Duration = Duration::from_millis(100);
 /// The dashboard refreshes this often while open.
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
-/// A second click within this time confirms restart and shut down.
+/// A second click within this time confirms restart, shut down,
+/// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// Power rows.
 const ROW_HEIGHT: i32 = 34;
@@ -119,6 +121,9 @@ pub enum MenuAction {
     Reboot,
     PowerOff,
     Logout,
+    /// The sphere's power panel (full edition) only.
+    #[cfg(feature = "orb-shell")]
+    Hibernate,
 }
 
 impl MenuAction {
@@ -130,7 +135,7 @@ impl MenuAction {
         MenuAction::Logout,
     ];
 
-    fn label(self, pt: bool) -> &'static str {
+    pub(super) fn label(self, pt: bool) -> &'static str {
         match (self, pt) {
             (MenuAction::Lock, true) => "Bloquear",
             (MenuAction::Lock, false) => "Lock",
@@ -142,15 +147,23 @@ impl MenuAction {
             (MenuAction::PowerOff, false) => "Shut down",
             (MenuAction::Logout, true) => "Sair do Veyron",
             (MenuAction::Logout, false) => "Leave Veyron",
+            #[cfg(feature = "orb-shell")]
+            (MenuAction::Hibernate, true) => "Hibernar",
+            #[cfg(feature = "orb-shell")]
+            (MenuAction::Hibernate, false) => "Hibernate",
         }
     }
 
-    /// Actions that end the session need a second click.
-    fn needs_confirmation(self) -> bool {
-        matches!(
-            self,
-            MenuAction::Reboot | MenuAction::PowerOff | MenuAction::Logout
-        )
+    /// Actions that end the session — or hibernate it — need a second
+    /// click. Hibernate fails silently when it cannot run (no swap,
+    /// hibernation disabled), so it must never start by accident.
+    pub(super) fn needs_confirmation(self) -> bool {
+        match self {
+            MenuAction::Reboot | MenuAction::PowerOff | MenuAction::Logout => true,
+            #[cfg(feature = "orb-shell")]
+            MenuAction::Hibernate => true,
+            _ => false,
+        }
     }
 }
 
@@ -285,6 +298,10 @@ pub struct Menu {
     custom_receiver: Receiver<(String, Vec<String>)>,
     started: Instant,
     last_tick: Instant,
+    /// Full edition: the sphere (`orb`) hosts the menu. The dot is not
+    /// drawn and the bars grow out of this point.
+    #[cfg(feature = "orb-shell")]
+    origin: Option<Point<f64, Logical>>,
 }
 
 impl Default for Menu {
@@ -324,15 +341,17 @@ impl Default for Menu {
             custom_receiver,
             started: now,
             last_tick: now,
+            #[cfg(feature = "orb-shell")]
+            origin: None,
         }
     }
 }
 
-fn empty_buffer() -> MemoryRenderBuffer {
+pub(super) fn empty_buffer() -> MemoryRenderBuffer {
     MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None)
 }
 
-fn buffer_from(canvas: &Canvas) -> MemoryRenderBuffer {
+pub(super) fn buffer_from(canvas: &Canvas) -> MemoryRenderBuffer {
     MemoryRenderBuffer::from_slice(
         &canvas.pixels,
         Fourcc::Argb8888,
@@ -344,8 +363,16 @@ fn buffer_from(canvas: &Canvas) -> MemoryRenderBuffer {
 }
 
 /// Where the default left bar begins: after the dot.
+#[cfg(not(feature = "orb-shell"))]
 fn bars_start() -> f64 {
     MARGIN + DOT_RADIUS * 2.0 + GAP
+}
+
+/// Where the default left bar begins: after the sphere (its default size
+/// and sway).
+#[cfg(feature = "orb-shell")]
+fn bars_start() -> f64 {
+    MARGIN + 4.0 + veyron_core::OrbConfig::default().radius * 2.0 + 4.0 + GAP
 }
 
 impl Menu {
@@ -388,7 +415,9 @@ impl Menu {
         names
     }
 
-    /// Open or fold the menu (the `menu` action).
+    /// Open or fold the menu (the `menu` action; the sphere does this in the
+    /// full edition).
+    #[cfg_attr(feature = "orb-shell", allow(dead_code))]
     pub fn toggle(&mut self) {
         if self.enabled() {
             self.set_open(!self.open);
@@ -418,7 +447,7 @@ impl Menu {
         self.save_layout();
     }
 
-    fn set_open(&mut self, open: bool) {
+    pub(super) fn set_open(&mut self, open: bool) {
         self.open = open;
         self.confirm = None;
         if !open && self.editing {
@@ -472,6 +501,10 @@ impl Menu {
     }
 
     fn dot_center(&self) -> Point<f64, Logical> {
+        #[cfg(feature = "orb-shell")]
+        if let Some(origin) = self.origin {
+            return origin;
+        }
         Point::from((MARGIN + DOT_RADIUS, MARGIN + DOT_RADIUS))
     }
 
@@ -735,6 +768,10 @@ impl Menu {
     }
 
     fn on_dot(&self, point: Point<f64, Logical>) -> bool {
+        #[cfg(feature = "orb-shell")]
+        if self.origin.is_some() {
+            return false;
+        }
         let center = self.dot_center();
         (point.x - center.x).hypot(point.y - center.y) <= DOT_RADIUS + 6.0
     }
@@ -1126,7 +1163,13 @@ impl Menu {
         let progress = self.progress();
         let center = self.dot_center();
         let half = f64::from(DOT_CANVAS) / 2.0;
-        if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+        #[cfg(feature = "orb-shell")]
+        let hosted = self.origin.is_some();
+        #[cfg(not(feature = "orb-shell"))]
+        let hosted = false;
+        if hosted {
+            // The sphere stands in for the dot.
+        } else if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             Point::<f64, Logical>::from((center.x - half, center.y - half)).to_physical(1.0),
             &self.dot,
@@ -1194,6 +1237,29 @@ impl Menu {
             grown(location, &self.bars[index].buffer);
         }
         elements
+    }
+
+    /// Full edition: let the sphere host the menu, the bars growing out of
+    /// `origin` (where the pointer opened them).
+    #[cfg(feature = "orb-shell")]
+    pub(super) fn host(&mut self, origin: Point<f64, Logical>) {
+        self.origin = Some(origin);
+    }
+
+    /// Whether `point` is on an open bar or the toolbar.
+    #[cfg(feature = "orb-shell")]
+    pub(super) fn contains(&self, point: Point<f64, Logical>, now: Instant) -> bool {
+        self.is_open() && (self.bar_at(point, now).is_some() || self.on_toolbar(point))
+    }
+
+    #[cfg(feature = "orb-shell")]
+    pub(super) fn is_editing(&self) -> bool {
+        self.editing
+    }
+
+    #[cfg(feature = "orb-shell")]
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
     }
 
     fn colors(&self) -> Colors {
@@ -1578,23 +1644,23 @@ impl Menu {
 
 /// Colours of the menu, from the Material palette.
 #[derive(Debug, Clone, Copy)]
-struct Colors {
-    background: [f32; 4],
-    border: [f32; 4],
-    accent: [f32; 4],
-    on_accent: [f32; 4],
-    dot: [f32; 4],
-    ring: [f32; 4],
-    text: [f32; 4],
-    muted: [f32; 4],
-    track: [f32; 4],
-    hover: [f32; 4],
-    danger: [f32; 4],
-    on_danger: [f32; 4],
+pub(super) struct Colors {
+    pub(super) background: [f32; 4],
+    pub(super) border: [f32; 4],
+    pub(super) accent: [f32; 4],
+    pub(super) on_accent: [f32; 4],
+    pub(super) dot: [f32; 4],
+    pub(super) ring: [f32; 4],
+    pub(super) text: [f32; 4],
+    pub(super) muted: [f32; 4],
+    pub(super) track: [f32; 4],
+    pub(super) hover: [f32; 4],
+    pub(super) danger: [f32; 4],
+    pub(super) on_danger: [f32; 4],
 }
 
 impl Colors {
-    fn from_palette(palette: Option<&Palette>) -> Self {
+    pub(super) fn from_palette(palette: Option<&Palette>) -> Self {
         let role =
             |name: &str, fallback: [f32; 4]| palette.and_then(|p| p.rgba(name)).unwrap_or(fallback);
         let mut background = role("surface_container", [0.13, 0.12, 0.15, 1.0]);
@@ -1889,7 +1955,7 @@ fn read_battery() -> Option<(u8, bool)> {
 }
 
 /// The local time and date, as `date` formats them for the user's locale.
-fn local_time() -> (String, String) {
+pub(super) fn local_time() -> (String, String) {
     let output = std::process::Command::new("date")
         .arg("+%H:%M|%a %d %b")
         .output();

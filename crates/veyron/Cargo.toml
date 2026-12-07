@@ -36,6 +36,7 @@ default = [
     "screencopy",
     "foreign-toplevel",
     "wallpaper",
+    "orb-shell",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -66,6 +67,11 @@ rich-logging = [
 # Decode PNG, JPEG and WebP wallpapers and save the picker's choice to the
 # config file. Without it the background is the plain colour.
 wallpaper = ["dep:image", "dep:toml_edit"]
+# The full edition's desktop shell: a swaying sphere in the top-left corner
+# that the panels grow out of, three pieces fused to the top edge (sphere,
+# dashboard, clock and power) and the sphere's second menu. Never part of
+# the lite edition, which keeps the dot.
+orb-shell = []
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]
