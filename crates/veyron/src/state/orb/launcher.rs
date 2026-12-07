@@ -28,7 +28,7 @@ use smithay::{
         },
         gles::GlesRenderer,
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
+    utils::{Logical, Physical, Point, Scale, Transform},
 };
 use veyron_core::{
     motion::{Spring, SpringConfig},
@@ -341,7 +341,8 @@ impl Launcher {
     /// stays under it.
     fn spots(&self, now: Instant) -> Vec<Spot> {
         let (x, y, w, _) = self.panel_rect();
-        let strength = self.hover.position().clamp(0.0, 1.0);
+        // The Dock's strength, 0–100 (the spring settles to half a unit).
+        let strength = (self.hover.position() / 100.0).clamp(0.0, 1.0);
         let last = (self.first + self.rows()).min(self.apps.len());
         let centers: Vec<f64> = (self.first..last)
             .map(|index| y + PAD + SLOT / 2.0 + (index - self.first) as f64 * SLOT)
@@ -486,7 +487,7 @@ impl Launcher {
 
     fn hover_target(&self) -> f64 {
         if self.pointer.is_some() && self.settled_open() && self.recoil.is_none() {
-            1.0
+            100.0
         } else {
             0.0
         }
@@ -565,13 +566,7 @@ impl Launcher {
                         self.origin,
                         progress,
                     );
-                    let size = (self.warp_canvas.0.width, self.warp_canvas.0.height);
-                    if size == self.warped_size {
-                        upload(&mut self.warped, &self.warp_canvas.0);
-                    } else {
-                        self.warped = buffer_from(&self.warp_canvas.0);
-                        self.warped_size = size;
-                    }
+                    super::upload(&mut self.warped, &mut self.warped_size, &self.warp_canvas.0);
                     self.warped_frame = frame;
                     self.warped_at = progress;
                     redraw = true;
@@ -810,18 +805,6 @@ impl Launcher {
         );
         elements
     }
-}
-
-/// Copy `canvas` into `buffer` of the same size, keeping its texture: a new
-/// buffer each frame would make a new texture each frame.
-fn upload(buffer: &mut MemoryRenderBuffer, canvas: &Canvas) {
-    let size = (canvas.width, canvas.height);
-    let mut context = buffer.render();
-    let _ = context.draw(|memory| {
-        let n = memory.len().min(canvas.pixels.len());
-        memory[..n].copy_from_slice(&canvas.pixels[..n]);
-        Ok::<_, ()>(vec![Rectangle::from_size(size.into())])
-    });
 }
 
 /// The smallest square around what is drawn on `canvas`, centred on it,

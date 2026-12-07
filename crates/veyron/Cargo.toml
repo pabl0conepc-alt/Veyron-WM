@@ -132,5 +132,5 @@ assets = [
     ["../../packaging/veyron.desktop", "usr/share/wayland-sessions/", "644"],
     ["../../README.md", "usr/share/doc/veyron-wm/README.md", "644"],
     # Notification glyphs rasterized from Noto Sans (SIL OFL 1.1).
-    ["assets/OFL-NotoSans.txt", "usr/share/doc/veyron-wm/OFL-NotoSans.txt", "644"],
+    ["assets/OFL-Inter.txt", "usr/share/doc/veyron-wm/OFL-Inter.txt", "644"],
 ]

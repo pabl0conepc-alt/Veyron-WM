@@ -459,6 +459,7 @@ impl Menu {
     }
 
     /// Whether the menu is open (or opening).
+    #[cfg_attr(not(feature = "orb-shell"), allow(dead_code))]
     pub fn is_open(&self) -> bool {
         self.enabled() && self.open
     }
@@ -1241,22 +1242,6 @@ impl Menu {
         self.origin = Some(origin);
     }
 
-    /// Whether `point` is on an open bar or the toolbar.
-    #[cfg(feature = "orb-shell")]
-    pub(super) fn contains(&self, point: Point<f64, Logical>, now: Instant) -> bool {
-        self.is_open() && (self.bar_at(point, now).is_some() || self.on_toolbar(point))
-    }
-
-    #[cfg(feature = "orb-shell")]
-    pub(super) fn is_editing(&self) -> bool {
-        self.editing
-    }
-
-    #[cfg(feature = "orb-shell")]
-    pub(super) fn is_dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
     fn colors(&self) -> Colors {
         Colors::from_palette(self.palette.as_ref())
     }
@@ -1844,7 +1829,7 @@ fn gib(kib: u64) -> f64 {
     kib as f64 / 1024.0 / 1024.0
 }
 
-fn format_duration(secs: u64, pt: bool) -> String {
+pub(super) fn format_duration(secs: u64, pt: bool) -> String {
     let (days, hours, minutes) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (days, pt) {
         (0, _) => format!("{hours}h {minutes:02}min"),
@@ -1853,7 +1838,7 @@ fn format_duration(secs: u64, pt: bool) -> String {
     }
 }
 
-fn format_age(secs: u64, pt: bool) -> String {
+pub(super) fn format_age(secs: u64, pt: bool) -> String {
     match (secs, pt) {
         (0..=59, true) => "agora".into(),
         (0..=59, false) => "now".into(),
@@ -1866,7 +1851,7 @@ fn format_age(secs: u64, pt: bool) -> String {
 
 /// Read the dashboard's numbers from `/proc` and `/sys`. `cpu_before` keeps
 /// the previous processor counters, since usage is a difference over time.
-fn read_stats(cpu_before: &mut Option<(u64, u64)>) -> Stats {
+pub(super) fn read_stats(cpu_before: &mut Option<(u64, u64)>) -> Stats {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let cpu_now = parse_cpu(&read("/proc/stat"));
     let cpu_percent = match (*cpu_before, cpu_now) {

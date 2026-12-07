@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn the_atlas_parses_and_covers_portuguese_text() {
         let font = font().expect("atlas");
-        assert_eq!(font.faces.len(), 2);
+        assert_eq!(font.faces.len(), 4);
         for face in &font.faces {
             for c in "O sistema mudou de cor · Configuração ção ÁÉÍÓÚ ãõ … ×".chars()
             {

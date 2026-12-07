@@ -172,9 +172,32 @@ pub(crate) fn wrap(face: &Face, text: &str, max: i32, lines: usize) -> Vec<Strin
 /// The parsed glyph atlas.
 #[derive(Debug)]
 pub(crate) struct Font {
-    /// Face 0 is the body text, the last one the (bold) title.
+    /// Face 0 is the body text, the last one the (bold) title; between
+    /// them, when the atlas has them, [`Font::label`] and [`Font::display`].
     pub(crate) faces: Vec<Face>,
     pub(crate) coverage: &'static [u8],
+}
+
+// The lite edition draws no clock or dashboard of its own.
+#[cfg_attr(not(feature = "orb-shell"), allow(dead_code))]
+impl Font {
+    /// Medium weight at the body size: the clock, buttons, short labels.
+    pub(crate) fn label(&self) -> &Face {
+        if self.faces.len() >= 4 {
+            &self.faces[1]
+        } else {
+            &self.faces[0]
+        }
+    }
+
+    /// The large face: the big clock in the power panel.
+    pub(crate) fn display(&self) -> &Face {
+        if self.faces.len() >= 4 {
+            &self.faces[2]
+        } else {
+            &self.faces[self.faces.len() - 1]
+        }
+    }
 }
 
 #[derive(Debug)]

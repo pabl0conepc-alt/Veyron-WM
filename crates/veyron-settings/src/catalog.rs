@@ -83,8 +83,16 @@ const DESIGNS: &[(&str, &str, &str)] = &[
 ];
 
 const MENU_MODES: &[(&str, &str, &str)] = &[
-    ("compact", "Compact (the dot)", "Compacto (a bolinha)"),
-    ("normal", "Normal (bars open)", "Normal (barras abertas)"),
+    (
+        "compact",
+        "Compact (only the dot or sphere)",
+        "Compacto (só a bolinha ou a esfera)",
+    ),
+    (
+        "normal",
+        "Expanded (pieces at the top)",
+        "Expandido (peças no topo)",
+    ),
     ("off", "Off", "Desligado"),
 ];
 
@@ -466,8 +474,54 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Choice(MENU_MODES),
                 label: ("Menu", "Menu"),
                 help: (
-                    "Compact shows a dot in the top-left corner that opens the bars; normal keeps them open.",
-                    "Compacto mostra uma bolinha no canto superior esquerdo que abre as barras; normal as deixa abertas.",
+                    "Compact: only the dot (lite) or the sphere (full). Expanded: the full edition hangs three pieces from the top: apps, dashboard, clock. Super+Shift+M switches.",
+                    "Compacto: só a bolinha (lite) ou a esfera (completo). Expandido: o completo pendura três peças no topo: apps, painel e relógio. Super+Shift+M alterna.",
+                ),
+            },
+            Entry {
+                key: &["menu", "orb", "sway"],
+                kind: Kind::Toggle,
+                label: ("Sphere sways", "Esfera balançando"),
+                help: (
+                    "Full edition: the sphere floats gently while you are near it.",
+                    "Completo: a esfera flutua de leve quando você está perto dela.",
+                ),
+            },
+            Entry {
+                key: &["menu", "orb", "radius"],
+                kind: Kind::Float {
+                    min: 8.0,
+                    max: 40.0,
+                    step: 1.0,
+                },
+                label: ("Sphere size", "Tamanho da esfera"),
+                help: ("Radius in pixels.", "Raio em pixels."),
+            },
+            Entry {
+                key: &["menu", "orb", "clock_card"],
+                kind: Kind::Toggle,
+                label: ("Dashboard: time", "Painel: hora"),
+                help: (
+                    "The big clock, the date and the uptime.",
+                    "O relógio grande, a data e há quanto tempo está ligado.",
+                ),
+            },
+            Entry {
+                key: &["menu", "orb", "meters_card"],
+                kind: Kind::Toggle,
+                label: ("Dashboard: usage rings", "Painel: anéis de uso"),
+                help: (
+                    "Processor, memory and battery.",
+                    "Processador, memória e bateria.",
+                ),
+            },
+            Entry {
+                key: &["menu", "orb", "system_card"],
+                kind: Kind::Toggle,
+                label: ("Dashboard: system", "Painel: sistema"),
+                help: (
+                    "Machine, kernel and the latest notification.",
+                    "Máquina, kernel e a última notificação.",
                 ),
             },
             Entry {
@@ -484,8 +538,8 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Text,
                 label: ("Wallpaper", "Papel de parede"),
                 help: (
-                    "PNG, JPEG or WebP file; empty uses the background colour. The menu's picker sets it too.",
-                    "Arquivo PNG, JPEG ou WebP; vazio usa a cor de fundo. O seletor do menu também define.",
+                    "PNG, JPEG or WebP file; empty uses the background colour. The picker (Super+W) sets it too.",
+                    "Arquivo PNG, JPEG ou WebP; vazio usa a cor de fundo. O seletor (Super+W) também define.",
                 ),
             },
         ],

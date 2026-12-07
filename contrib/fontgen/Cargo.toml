@@ -3,8 +3,7 @@
 # needed to build Veyron:
 #
 #   cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- \
-#       /usr/share/fonts/noto/NotoSans-Regular.ttf \
-#       /usr/share/fonts/noto/NotoSans-Bold.ttf \
+#       Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf \
 #       crates/veyron/assets/notify-font.bin
 [package]
 name = "veyron-fontgen"

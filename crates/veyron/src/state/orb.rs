@@ -6,22 +6,22 @@
 //! - Expanded state (`[menu] mode = "normal"`, or the `menu` action): three
 //!   pieces hang from the top edge, fused to it with concave corners: the
 //!   sphere's own piece on the left, the dashboard handle in the centre and
-//!   the clock on the right. Hovering the centre opens the dashboard (the
-//!   bars of [`Menu`], edit mode included); hovering the clock opens the
-//!   power panel (shut down, restart, hibernate, lock).
+//!   the clock on the right. Hovering the centre grows the dashboard out of
+//!   it ([`dashboard`]); hovering the clock opens the power panel (shut
+//!   down, restart, hibernate, lock).
 //! - A click on the sphere, or a tap of super+shift, opens the second menu:
 //!   the entries of `[[menu.orb.items]]`. Nothing is preset there.
 //! - A tap of super (with no `behavior.launcher` of your own), or the
 //!   pointer resting on the sphere's corner in the expanded state, unrolls
 //!   the app launcher out of the sphere ([`launcher`]).
-//! - Holding the sphere still enters the dashboard's edit mode, as the dot
-//!   of the lite edition does.
+//! - The layout is set in the settings app, not by holding the sphere.
 //!
 //! Everything is drawn on the CPU with the built-in font, like the menu. The
 //! sway wakes the loop 25 times a second only while something happens near
 //! the sphere: it settles a few seconds later (an idle compositor then
 //! sleeps), and stops while a window is in fullscreen.
 
+mod dashboard;
 mod icons;
 mod lamp;
 mod launcher;
@@ -50,11 +50,16 @@ use super::{SceneElement, ZoomElement};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas, Face};
 
 /// The sphere sways along an ellipse (pixels) and breathes (scale).
-const SWAY_X: f64 = 2.5;
-const SWAY_Y: f64 = 3.5;
-const SWAY_PERIOD: f64 = 4.4;
-const BREATHE: f64 = 0.035;
-const BREATHE_PERIOD: f64 = 3.1;
+/// Slow and small: it floats, it does not shake. The sphere is drawn at
+/// its exact (fractional) place every frame, so it glides instead of
+/// stepping a whole pixel at a time.
+const SWAY_X: f64 = 1.6;
+const SWAY_Y: f64 = 2.2;
+const SWAY_PERIOD: f64 = 6.5;
+const BREATHE: f64 = 0.018;
+const BREATHE_PERIOD: f64 = 4.4;
+/// The pointer over the sphere swells it a little.
+const HOVER_GROW: f64 = 0.08;
 /// Frames while the sphere only sways; while something else moves.
 const SWAY_FRAME: Duration = Duration::from_millis(40);
 /// The sphere sways this long after the last thing that happened near it,
@@ -80,7 +85,7 @@ const FILLET: f32 = 14.0;
 const RADIUS: f32 = 20.0;
 /// The power panel and the second menu.
 const POWER_WIDTH: i32 = 236;
-const POWER_HEADER: i32 = 64;
+const POWER_HEADER: i32 = 76;
 const ROW: i32 = 40;
 const SECOND_WIDTH: i32 = 250;
 const PADDING: i32 = 14;
@@ -90,6 +95,31 @@ const LEAVE_DELAY: Duration = Duration::from_millis(350);
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// The pointer rests this long on the sphere's corner to open the launcher.
 const HOVER_OPEN: Duration = Duration::from_millis(300);
+
+/// The sphere's hover and press: quick, with a little give.
+const TOUCH: SpringConfig = SpringConfig {
+    stiffness: 420.0,
+    damping: 26.0,
+    mass: 1.0,
+};
+/// The hover highlight gliding from row to row.
+const GLIDE: SpringConfig = SpringConfig {
+    stiffness: 520.0,
+    damping: 38.0,
+    mass: 1.0,
+};
+/// The clock's digits rolling to the new minute.
+const ROLL: SpringConfig = SpringConfig {
+    stiffness: 180.0,
+    damping: 24.0,
+    mass: 1.0,
+};
+/// How far the minute rolls (pixels).
+const ROLL_DISTANCE: f64 = 13.0;
+/// Rows of a panel come in one after another as it opens: this much of the
+/// opening apart, each taking this much of it.
+const STAGGER: f64 = 0.07;
+const ROW_IN: f64 = 0.45;
 
 /// Jelly: the sphere springs back after a stretch.
 const JELLY: SpringConfig = SpringConfig {
@@ -210,6 +240,91 @@ impl Panel {
     }
 }
 
+/// A hover highlight that glides to the row under the pointer and fades
+/// in and out, instead of jumping.
+#[derive(Debug)]
+struct Glide {
+    top: Spring,
+    shown: Spring,
+    target: Option<i32>,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Self {
+            top: Spring::new(0.0),
+            shown: Spring::new(0.0),
+            target: None,
+        }
+    }
+}
+
+impl Glide {
+    /// Aim at the row starting at `top` (or nothing).
+    fn aim(&mut self, top: Option<i32>) {
+        if let Some(row) = top {
+            // Appearing from nothing: start on the row, only fade in.
+            if self.shown.position() < 5.0 {
+                self.top.set_position(f64::from(row));
+            }
+        }
+        self.target = top;
+    }
+
+    fn moving(&self) -> bool {
+        let shown = if self.target.is_some() { 100.0 } else { 0.0 };
+        !self.shown.is_settled(shown, &GLIDE)
+            || self
+                .target
+                .is_some_and(|row| !self.top.is_settled(f64::from(row), &GLIDE))
+    }
+
+    /// Advance; returns whether it moved.
+    fn step(&mut self, dt: f64) -> bool {
+        if !self.moving() {
+            return false;
+        }
+        let shown = if self.target.is_some() { 100.0 } else { 0.0 };
+        self.shown.step(shown, dt, &GLIDE);
+        if self.shown.is_settled(shown, &GLIDE) {
+            self.shown.set_position(shown);
+        }
+        if let Some(row) = self.target {
+            let row = f64::from(row);
+            self.top.step(row, dt, &GLIDE);
+            if self.top.is_settled(row, &GLIDE) {
+                self.top.set_position(row);
+            }
+        }
+        true
+    }
+
+    /// Draw it on `canvas` between `left` and `right`.
+    fn draw(&self, canvas: &mut Canvas, color: [f32; 4], left: i32, right: i32) {
+        let shown = (self.shown.position() / 100.0).clamp(0.0, 1.0) as f32;
+        if shown <= 0.01 {
+            return;
+        }
+        let mut color = color;
+        color[3] *= shown;
+        let top = self.top.position() as f32;
+        let (x0, x1) = (left as f32 + 8.0, right as f32 - 8.0);
+        let (y0, y1) = (top + 3.0, top + ROW as f32 - 3.0);
+        fill(canvas, color, |px, py| {
+            0.5 - rounded_rect(px, py, x0, y0, x1, y1, 10.0)
+        });
+    }
+}
+
+/// How far in (0–1) row `index` is while its panel opens at `progress`.
+fn row_in(open: bool, progress: f64, index: usize) -> f64 {
+    if !open {
+        return 1.0;
+    }
+    let t = ((progress - 0.1 - STAGGER * index as f64) / ROW_IN).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// The sphere and its panels.
 #[derive(Debug)]
 pub struct Orb {
@@ -227,14 +342,27 @@ pub struct Orb {
     awake_until: Instant,
     /// How much it sways now: 0 (still) to 1, eased in and out.
     sway: f64,
+    /// The pointer is over the sphere; how much it has swollen (0–100).
+    over_sphere: bool,
+    swell: Spring,
+    /// How far a press has squeezed it (0–100).
+    squeeze: Spring,
+    /// The sphere's picture is redrawn in place (see [`upload`]).
+    sphere_size: (i32, i32),
     stretch: (Spring, Spring),
     held: Option<Held>,
     sphere: MemoryRenderBuffer,
     sphere_dirty: bool,
     second: Panel,
     second_hover: Option<usize>,
+    second_glide: Glide,
     power: Panel,
     power_hover: Option<MenuAction>,
+    power_glide: Glide,
+    /// The minute the clock rolls away from, and how far it has rolled
+    /// (0–100).
+    clock_before: Option<String>,
+    roll: Spring,
     confirm: Option<(MenuAction, Instant)>,
     center_pill: MemoryRenderBuffer,
     clock_pill: MemoryRenderBuffer,
@@ -242,8 +370,9 @@ pub struct Orb {
     pills_dirty: bool,
     clock: (String, String),
     clock_minute: Option<u64>,
-    /// The dashboard was opened by hovering the centre.
-    dashboard: bool,
+    /// The dashboard, grown out of the centre piece by hovering it.
+    dash: Panel,
+    dashboard: dashboard::Dashboard,
     /// The menu's bars are out: they cover the centre and the clock.
     menu_open: bool,
     dashboard_leave: Option<Instant>,
@@ -268,14 +397,22 @@ impl Default for Orb {
             paused: false,
             awake_until: now + SWAY_AWAKE,
             sway: 0.0,
+            over_sphere: false,
+            swell: Spring::new(0.0),
+            squeeze: Spring::new(0.0),
+            sphere_size: (0, 0),
             stretch: (Spring::new(0.0), Spring::new(0.0)),
             held: None,
             sphere: empty_buffer(),
             sphere_dirty: true,
             second: Panel::default(),
             second_hover: None,
+            second_glide: Glide::default(),
             power: Panel::default(),
             power_hover: None,
+            power_glide: Glide::default(),
+            clock_before: None,
+            roll: Spring::new(100.0),
             confirm: None,
             center_pill: empty_buffer(),
             clock_pill: empty_buffer(),
@@ -283,7 +420,8 @@ impl Default for Orb {
             pills_dirty: true,
             clock: (String::new(), String::new()),
             clock_minute: None,
-            dashboard: false,
+            dash: Panel::default(),
+            dashboard: dashboard::Dashboard::default(),
             menu_open: false,
             dashboard_leave: None,
             power_leave: None,
@@ -300,6 +438,12 @@ impl Orb {
     pub fn configure(&mut self, config: &MenuConfig) -> MenuConfig {
         if config.orb != self.config {
             self.config = config.orb.clone();
+            self.dashboard.set_cards([
+                self.config.clock_card,
+                self.config.meters_card,
+                self.config.system_card,
+            ]);
+            self.dash.dirty = true;
             self.sphere_dirty = true;
             self.second.dirty = true;
             self.pills_dirty = true;
@@ -334,6 +478,8 @@ impl Orb {
         self.second.dirty = true;
         self.power.dirty = true;
         self.pills_dirty = true;
+        self.dashboard.restyle();
+        self.dash.dirty = true;
     }
 
     pub fn set_output(&mut self, width: i32, height: i32) {
@@ -363,8 +509,8 @@ impl Orb {
         };
         if !self.expanded() {
             self.power.open = false;
-            if self.dashboard {
-                self.dashboard = false;
+            self.dash.open = false;
+            if menu.is_open() {
                 menu.set_open(false);
             }
         }
@@ -376,6 +522,7 @@ impl Orb {
             self.wake(Instant::now());
             self.second.open = !self.second.open;
             self.second_hover = None;
+            self.second_glide.aim(None);
             self.sphere_dirty = true;
             if self.second.open {
                 self.launcher.set_open(false, false, Instant::now());
@@ -403,8 +550,20 @@ impl Orb {
 
     /// The `menu-edit` action: the dashboard grows out of the sphere.
     pub fn host_at_sphere(&mut self, menu: &mut Menu) {
-        self.dashboard = false;
+        self.dash.open = false;
         menu.host(self.rest_center());
+    }
+
+    /// A notification arrived: the dashboard lists the latest.
+    pub fn note(&mut self, title: &str, now: Instant) {
+        self.dashboard.note(title, now);
+        self.dash.dirty = true;
+    }
+
+    fn dash_rect(&self) -> (f64, f64, f64, f64) {
+        let width = self.dashboard.width();
+        let x = (f64::from(self.output.0) - f64::from(width)) / 2.0;
+        (x, 0.0, f64::from(width), f64::from(dashboard::HEIGHT))
     }
 
     /// Whether the sphere may sway at all.
@@ -453,21 +612,35 @@ impl Orb {
         s * s * (3.0 - 2.0 * s)
     }
 
-    /// The sphere's scale: breathing, and squeezed while pressed.
+    /// The sphere's scale: breathing, swollen under the pointer and
+    /// squeezed while pressed.
     fn breathe(&self, now: Instant) -> f64 {
-        let pressed = match &self.held {
-            Some(Held::Sphere { moved: false, .. }) => PRESS_SCALE,
-            _ => 1.0,
-        };
+        let touch = (1.0 + HOVER_GROW * self.swell.position() / 100.0)
+            * (1.0 - (1.0 - PRESS_SCALE) * self.squeeze.position() / 100.0);
         let amount = self.sway_amount();
         if amount <= 0.0 {
-            return pressed;
+            return touch;
         }
-        pressed
+        touch
             * (1.0
                 + amount
                     * BREATHE
                     * (self.seconds(now) * std::f64::consts::TAU / BREATHE_PERIOD).sin())
+    }
+
+    fn squeeze_target(&self) -> f64 {
+        match &self.held {
+            Some(Held::Sphere { moved: false, .. }) => 100.0,
+            _ => 0.0,
+        }
+    }
+
+    fn swell_target(&self) -> f64 {
+        if self.over_sphere && self.held.is_none() {
+            100.0
+        } else {
+            0.0
+        }
     }
 
     fn on_sphere(&self, point: Point<f64, Logical>, now: Instant) -> bool {
@@ -481,7 +654,7 @@ impl Orb {
 
     /// The canvas side of the sphere: room for the stretch and the glow.
     fn sphere_side(&self) -> i32 {
-        (2.0 * (self.config.radius + STRETCH_MAX + 6.0)).ceil() as i32
+        (2.0 * (self.config.radius * (1.0 + HOVER_GROW) + STRETCH_MAX + 10.0)).ceil() as i32
     }
 
     // Geometry of the hanging pieces (on screen, when fully down).
@@ -557,6 +730,13 @@ impl Orb {
         !self.expand.is_settled(target, &OPEN)
             || self.second.moving()
             || self.power.moving()
+            || self.dash.moving()
+            || (self.dash.open && self.dashboard.moving())
+            || !self.roll.is_settled(100.0, &ROLL)
+            || self.second_glide.moving()
+            || self.power_glide.moving()
+            || !self.swell.is_settled(self.swell_target(), &TOUCH)
+            || !self.squeeze.is_settled(self.squeeze_target(), &TOUCH)
             || (!pressing
                 && (!self.stretch.0.is_settled(0.0, &JELLY)
                     || !self.stretch.1.is_settled(0.0, &JELLY)))
@@ -610,14 +790,13 @@ impl Orb {
             }
         }
 
-        let mut long_press = false;
         if let Some(Held::Sphere {
             at, moved, long, ..
         }) = &mut self.held
         {
+            // Held still: not a click (the second menu stays shut).
             if !*moved && !*long && now.duration_since(*at) >= LONG_PRESS {
                 *long = true;
-                long_press = true;
             }
         } else {
             for spring in [&mut self.stretch.0, &mut self.stretch.1] {
@@ -630,31 +809,36 @@ impl Orb {
                 }
             }
         }
-        if long_press {
-            // Held still: the dashboard's edit mode, out of the sphere.
-            self.second.open = false;
-            self.host_at_sphere(menu);
-            if !menu.is_editing() {
-                menu.toggle_edit();
-            }
-            self.stretch.1.set_position(5.0);
-            self.sphere_dirty = true;
-            redraw = true;
-        }
 
         // Closing what the pointer left.
         if let Some(at) = self.dashboard_leave {
             if now.duration_since(at) >= LEAVE_DELAY {
                 self.dashboard_leave = None;
-                if self.dashboard && !menu.is_editing() && !menu.is_dragging() {
-                    self.dashboard = false;
-                    menu.set_open(false);
+                if self.dash.open {
+                    self.dash.open = false;
                     redraw = true;
                 }
             }
         }
-        if self.dashboard && !menu.is_open() {
-            self.dashboard = false;
+        if !self.expanded() {
+            self.dash.open = false;
+        }
+        // The dashboard: open, its rings follow the readings.
+        redraw |= self.dash.step(dt);
+        if self.dash.open || self.dash.progress() > 0.0 {
+            if self.dash.open && self.dashboard.tick(now, dt) {
+                self.dash.dirty = true;
+            }
+            if self.dash.open && self.dash.moving() {
+                self.dash.dirty = true;
+            }
+            if self.dash.dirty {
+                self.dash.dirty = false;
+                let colors = self.colors();
+                self.dashboard
+                    .redraw(&colors, self.dash.open, self.dash.progress(), now);
+                redraw = true;
+            }
         }
         if self.menu_open != menu.is_open() {
             self.menu_open = menu.is_open();
@@ -683,17 +867,36 @@ impl Orb {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs() / 60);
             if self.clock_minute != Some(minute) {
+                let first = self.clock_minute.is_none();
                 self.clock_minute = Some(minute);
-                self.clock = local_time();
+                let before = std::mem::replace(&mut self.clock, local_time());
+                // A new minute rolls in (not the first reading).
+                if !first && before.0 != self.clock.0 && !before.0.is_empty() {
+                    self.clock_before = Some(before.0);
+                    self.roll.set_position(0.0);
+                }
                 self.pills_dirty = true;
                 self.power.dirty = true;
             }
         }
-
-        if self.sphere_dirty {
-            self.redraw_sphere();
-            redraw = true;
+        // The micro-animations: the minute rolling, the highlights gliding
+        // and the rows coming in.
+        if !self.roll.is_settled(100.0, &ROLL) {
+            self.roll.step(100.0, dt, &ROLL);
+            if self.roll.is_settled(100.0, &ROLL) {
+                self.roll.set_position(100.0);
+                self.clock_before = None;
+            }
+            self.pills_dirty = true;
+            self.power.dirty = true;
         }
+        if self.second_glide.step(dt) || (self.second.open && self.second.moving()) {
+            self.second.dirty = true;
+        }
+        if self.power_glide.step(dt) || (self.power.open && self.power.moving()) {
+            self.power.dirty = true;
+        }
+
         if self.second.dirty && (self.second.open || self.second.progress() > 0.0) {
             self.redraw_second();
             redraw = true;
@@ -726,7 +929,22 @@ impl Orb {
                 redraw = true;
             }
         }
+        let targets = (self.swell_target(), self.squeeze_target());
+        for (spring, target) in [(&mut self.swell, targets.0), (&mut self.squeeze, targets.1)] {
+            if !spring.is_settled(target, &TOUCH) {
+                spring.step(target, dt, &TOUCH);
+                if spring.is_settled(target, &TOUCH) {
+                    spring.set_position(target);
+                }
+                self.sphere_dirty = true;
+            }
+        }
+        // Swaying, the sphere is drawn again at its exact place.
         if self.sway_amount() > 0.0 {
+            self.sphere_dirty = true;
+        }
+        if self.sphere_dirty {
+            self.redraw_sphere(now);
             redraw = true;
         }
         redraw
@@ -761,6 +979,9 @@ impl Orb {
         }
         if self.confirm.is_some() {
             sooner(Duration::from_millis(500));
+        }
+        if self.dash.open {
+            sooner(self.dashboard.next_wake(now));
         }
         if self.expanded() || self.power.open {
             let seconds = SystemTime::now()
@@ -811,7 +1032,12 @@ impl Orb {
         }
         let mut redraw = self.launcher.pointer_moved(point, now);
 
-        // The pointer coming near wakes the sphere's sway.
+        // Over the sphere it swells; near it, it wakes the sway.
+        let over = self.on_sphere(point, now);
+        if over != self.over_sphere {
+            self.over_sphere = over;
+            redraw = true;
+        }
         let center = self.rest_center();
         if (point.x - center.x).hypot(point.y - center.y) <= self.config.radius + WAKE_REACH {
             redraw |= !self.swaying(now);
@@ -839,12 +1065,20 @@ impl Orb {
         let hover = self.second_row_at(point);
         if hover != self.second_hover {
             self.second_hover = hover;
+            self.second_glide
+                .aim(hover.map(|index| second_header() + index as i32 * ROW));
             self.second.dirty = true;
             redraw = true;
         }
         let hover = self.power_action_at(point);
         if hover != self.power_hover {
             self.power_hover = hover;
+            self.power_glide.aim(hover.and_then(|action| {
+                POWER
+                    .iter()
+                    .position(|candidate| *candidate == action)
+                    .map(|index| POWER_HEADER + index as i32 * ROW)
+            }));
             self.power.dirty = true;
             redraw = true;
         }
@@ -869,15 +1103,14 @@ impl Orb {
 
             // The centre: the dashboard.
             let on_center = inside(point, self.center_rect());
-            if on_center && !menu.is_open() {
-                let (x, _, w, h) = self.center_rect();
-                menu.host(Point::from((x + w / 2.0, h / 2.0)));
-                menu.set_open(true);
-                self.dashboard = true;
+            if on_center && !self.dash.open && !menu.is_open() && self.dashboard.any() {
+                self.dash.open = true;
+                self.dash.dirty = true;
+                self.dashboard.opening(now);
                 redraw = true;
             }
-            if self.dashboard {
-                if on_center || menu.contains(point, now) {
+            if self.dash.open {
+                if on_center || inside(point, self.dash_rect()) {
                     self.dashboard_leave = None;
                 } else if self.dashboard_leave.is_none() {
                     self.dashboard_leave = Some(now);
@@ -1000,16 +1233,18 @@ impl Orb {
         }
         let center = self.sphere_center(now);
 
-        // The sphere, breathing around its centre.
+        // The sphere: its picture stays put; the sway and the breathing
+        // are drawn inside it, to the fraction of a pixel.
         let half = f64::from(self.sphere_side()) / 2.0;
+        let rest = self.rest_center();
         push(
             &mut elements,
             renderer,
             &self.sphere,
-            Point::from((center.x - half, center.y - half)),
+            Point::from(((rest.x - half).round(), (rest.y - half).round())),
             1.0,
-            center,
-            (self.breathe(now), self.breathe(now)),
+            rest,
+            (1.0, 1.0),
         );
 
         // The second menu grows out of the sphere like a lamp's genie: it
@@ -1049,6 +1284,24 @@ impl Orb {
         // The launcher unrolls out of the sphere, behind it.
         elements.extend(self.launcher.elements(renderer, now));
 
+        // The dashboard: the centre piece widens and drops into it.
+        let d = self.dash.progress();
+        if d > 0.01 && self.expand_progress() > 0.01 {
+            let (x, _, w, _) = self.dash_rect();
+            let from_w = f64::from(CENTER_WIDTH) / w;
+            let from_h = f64::from(PILL_HEIGHT) / f64::from(dashboard::HEIGHT);
+            let grow = |from: f64| from + (1.0 - from) * d;
+            push(
+                &mut elements,
+                renderer,
+                &self.dashboard.buffer,
+                Point::from((x - f64::from(FILLET), 0.0)),
+                (d * 2.5).min(1.0) as f32,
+                Point::from((x + w / 2.0, 0.0)),
+                (grow(from_w).min(1.04), grow(from_h).clamp(0.02, 1.05)),
+            );
+        }
+
         // The three pieces slide down from the top edge.
         let e = self.expand_progress();
         if e > 0.01 {
@@ -1057,7 +1310,7 @@ impl Orb {
             // The bars cover the centre and the clock while they are out.
             let covered = self.menu_open;
             let (cx, _, _, _) = self.center_rect();
-            if !covered {
+            if !covered && d < 0.2 {
                 push(
                     &mut elements,
                     renderer,
@@ -1101,12 +1354,20 @@ impl Orb {
     /// light falls, the container colour in the shade), resting on a soft
     /// shadow, stretched along the drag like the lite edition's dot. The
     /// accent glow around it says the second menu is open.
-    fn redraw_sphere(&mut self) {
+    fn redraw_sphere(&mut self, now: Instant) {
         self.sphere_dirty = false;
         let colors = self.colors();
         let side = self.sphere_side();
         let mut canvas = Canvas::new(side, side);
-        let radius = self.config.radius;
+        let radius = self.config.radius * self.breathe(now);
+        // Where the sway puts it, relative to the picture's (rounded) place.
+        let rest = self.rest_center();
+        let half = f64::from(side) / 2.0;
+        let place = self.sphere_center(now);
+        let (ox, oy) = (
+            place.x - ((rest.x - half).round() + half),
+            place.y - ((rest.y - half).round() + half),
+        );
         let (sx, sy) = (self.stretch.0.position(), self.stretch.1.position());
         let length = sx.hypot(sy);
         let (ux, uy) = if length > 0.01 {
@@ -1117,13 +1378,16 @@ impl Orb {
         let major = radius + length / 2.0;
         let minor = (radius * radius / major).max(radius * 0.55);
         let c = f64::from(side) / 2.0;
-        let (cx, cy) = (c + sx / 2.0, c + sy / 2.0);
+        let (cx, cy) = (c + ox + sx / 2.0, c + oy + sy / 2.0);
         let (lit, shade) = (colors.accent, colors.dot);
-        let glow = if self.second.open {
-            Some(colors.ring)
+        // The accent glow: full while the second menu is open, a hint
+        // under the pointer.
+        let glow_strength = if self.second.open {
+            1.0
         } else {
-            None
+            0.45 * self.swell.position() / 100.0
         };
+        let glow = (glow_strength > 0.01).then_some(colors.ring);
         // Light from the top left, towards the viewer.
         let light = normalize((-0.45, -0.6, 0.66));
         // Signed distance (pixels, negative inside) to the stretched
@@ -1146,7 +1410,7 @@ impl Orb {
                     let fall = 0.34 * (-(below.max(0.0)) / 2.6).exp();
                     canvas.blend(x, y, shadow, fall as f32);
                     if let Some(glow) = glow {
-                        let halo = 0.9 * (-(distance.max(0.0)) / 3.5).exp();
+                        let halo = 0.9 * glow_strength * (-(distance.max(0.0)) / 3.5).exp();
                         canvas.blend(x, y, glow, halo as f32);
                     }
                     if distance > 1.0 {
@@ -1172,7 +1436,7 @@ impl Orb {
                 canvas.blend(x, y, color, (0.5 - distance).clamp(0.0, 1.0) as f32);
             }
         }
-        self.sphere = buffer_from(&canvas);
+        upload(&mut self.sphere, &mut self.sphere_size, &canvas);
     }
 
     fn redraw_second(&mut self) {
@@ -1194,6 +1458,9 @@ impl Orb {
         fill(&mut canvas, colors.background, |px, py| {
             0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
         });
+        edge(&mut canvas, colors.border, |px, py| {
+            rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
+        });
         canvas.text(
             title,
             "Menu",
@@ -1203,6 +1470,7 @@ impl Orb {
             font.coverage,
         );
         let inner = SECOND_WIDTH - 2 * PADDING;
+        let progress = self.second.progress();
         if rows == 0 {
             let lines = if pt {
                 ["Opções ainda não definidas.", "Use [[menu.orb.items]]."]
@@ -1216,64 +1484,88 @@ impl Orb {
                 canvas.text(body, &text, PADDING, baseline, colors.muted, font.coverage);
             }
         }
+        self.second_glide
+            .draw(&mut canvas, colors.hover, 0, SECOND_WIDTH);
         for (index, item) in self.config.items.iter().enumerate() {
-            let top = second_header() + index as i32 * ROW;
-            if self.second_hover == Some(index) {
-                hover_row(&mut canvas, colors.hover, top, 0, SECOND_WIDTH);
+            let shown = row_in(self.second.open, progress, index);
+            if shown <= 0.0 {
+                continue;
             }
+            let top = second_header() + index as i32 * ROW;
             let text = ellipsize(body, &item.label, inner);
-            let baseline = top + (ROW + body.ascent) / 2 - 2;
-            canvas.text(body, &text, PADDING, baseline, colors.text, font.coverage);
+            let baseline = top + (ROW + body.ascent) / 2 - 2 + ((1.0 - shown) * 8.0) as i32;
+            let mut color = colors.text;
+            color[3] *= shown as f32;
+            canvas.text(body, &text, PADDING, baseline, color, font.coverage);
         }
         self.second.size = (SECOND_WIDTH, height);
         self.second.buffer = buffer_from(&canvas);
     }
 
-    /// The power panel, hanging from the top right corner: the clock, the
-    /// date and the four actions.
+    /// The power panel, hanging from the top right corner: the big clock,
+    /// the date and the four actions, each with its icon.
     fn redraw_power(&mut self) {
         self.power.dirty = false;
         let Some(font) = font() else {
             return;
         };
-        let (body, title) = (&font.faces[0], &font.faces[font.faces.len() - 1]);
+        let body = &font.faces[0];
+        let display = font.display();
         let colors = self.colors();
         let pt = crate::notify::portuguese();
         let height = POWER_HEADER + POWER.len() as i32 * ROW + PADDING / 2;
         let body_width = POWER_WIDTH + RADIUS as i32;
         let mut canvas = hanging(body_width, height, true, false, colors.background);
         let left = FILLET as i32;
-        let (clock, date) = &self.clock;
-        centered(
+        let (clock, date) = self.clock.clone();
+        let clock_baseline = PADDING + 4 + display.ascent;
+        self.rolled_text(
             &mut canvas,
-            title,
-            clock,
-            left,
-            POWER_WIDTH,
-            PADDING + title.ascent,
+            display,
+            &clock,
+            (left, POWER_WIDTH),
+            clock_baseline,
             colors.text,
             font.coverage,
         );
+        let date = match date.split_once(' ') {
+            Some((weekday, rest)) => format!("{} {rest}", capitalize(weekday)),
+            None => date,
+        };
         centered(
             &mut canvas,
             body,
-            date,
+            &date,
             left,
             POWER_WIDTH,
-            PADDING + title.line_height + body.ascent + 2,
+            clock_baseline + body.line_height + 2,
             colors.muted,
             font.coverage,
         );
+        // A hairline between the clock and the actions.
+        let line_y = POWER_HEADER - 6;
+        let mut rule = colors.border;
+        rule[3] *= 0.6;
+        for x in left + PADDING..left + POWER_WIDTH - PADDING {
+            canvas.blend(x, line_y, rule, 1.0);
+        }
+        let progress = self.power.progress();
+        self.power_glide
+            .draw(&mut canvas, colors.hover, left, left + POWER_WIDTH);
         for (index, action) in POWER.iter().enumerate() {
+            let shown = row_in(self.power.open, progress, index);
+            if shown <= 0.0 {
+                continue;
+            }
             let top = POWER_HEADER + index as i32 * ROW;
             let asking = self.confirm.is_some_and(|(asked, _)| asked == *action);
             let mut text_color = colors.text;
             if asking {
                 hover_row(&mut canvas, colors.danger, top, left, left + POWER_WIDTH);
                 text_color = colors.on_danger;
-            } else if self.power_hover == Some(*action) {
-                hover_row(&mut canvas, colors.hover, top, left, left + POWER_WIDTH);
             }
+            text_color[3] *= shown as f32;
+            let slide = ((1.0 - shown) * 8.0) as i32;
             let label = if asking {
                 if pt {
                     format!("{}? De novo", action.label(true))
@@ -1283,19 +1575,75 @@ impl Orb {
             } else {
                 action.label(pt).to_string()
             };
-            let text = ellipsize(body, &label, POWER_WIDTH - 2 * PADDING);
-            let baseline = top + (ROW + body.ascent) / 2 - 2;
-            canvas.text(
-                body,
-                &text,
-                left + PADDING,
-                baseline,
-                text_color,
-                font.coverage,
+            let icon_x = left + PADDING + 10;
+            let center_y = top + ROW / 2 + slide;
+            let mut icon_color = if asking {
+                colors.on_danger
+            } else {
+                colors.accent
+            };
+            icon_color[3] *= shown as f32;
+            power_icon(
+                &mut canvas,
+                *action,
+                icon_x as f32,
+                center_y as f32,
+                icon_color,
             );
+            let text_left = left + PADDING + 30;
+            let text = ellipsize(body, &label, POWER_WIDTH - PADDING - 30 - PADDING);
+            let baseline = top + (ROW + body.ascent) / 2 - 2 + slide;
+            canvas.text(body, &text, text_left, baseline, text_color, font.coverage);
         }
         self.power.size = (POWER_WIDTH, height);
         self.power.buffer = buffer_from(&canvas);
+    }
+
+    /// `text` centred between `left` and `left + width`, rolling up from
+    /// the minute before while [`Orb::roll`] runs.
+    #[allow(clippy::too_many_arguments)]
+    fn rolled_text(
+        &self,
+        canvas: &mut Canvas,
+        face: &crate::ui::Face,
+        text: &str,
+        (left, width): (i32, i32),
+        baseline: i32,
+        color: [f32; 4],
+        coverage: &[u8],
+    ) {
+        let roll = (self.roll.position() / 100.0).clamp(0.0, 1.0);
+        match &self.clock_before {
+            Some(before) if roll < 1.0 => {
+                let out = (roll * ROLL_DISTANCE).round() as i32;
+                let into = ((1.0 - roll) * ROLL_DISTANCE).round() as i32;
+                let mut old = color;
+                old[3] *= (1.0 - roll) as f32;
+                let mut new = color;
+                new[3] *= roll as f32;
+                centered(
+                    canvas,
+                    face,
+                    before,
+                    left,
+                    width,
+                    baseline - out,
+                    old,
+                    coverage,
+                );
+                centered(
+                    canvas,
+                    face,
+                    text,
+                    left,
+                    width,
+                    baseline + into,
+                    new,
+                    coverage,
+                );
+            }
+            _ => centered(canvas, face, text, left, width, baseline, color, coverage),
+        }
     }
 
     /// The pieces hanging from the top edge.
@@ -1305,23 +1653,30 @@ impl Orb {
         let Some(font) = font() else {
             return;
         };
+        let label = font.label();
         let body = &font.faces[0];
         let (clock, date) = self.clock.clone();
 
+        // The centre: the weekday quiet, the day and month plain.
         let mut center = hanging(CENTER_WIDTH, PILL_HEIGHT, true, true, colors.background);
-        let baseline = (PILL_HEIGHT + body.ascent) / 2 - 1;
-        centered(
-            &mut center,
-            body,
-            &date,
-            FILLET as i32,
-            CENTER_WIDTH,
+        let baseline = (PILL_HEIGHT + body.ascent) / 2;
+        let (weekday, day) = date.split_once(' ').unwrap_or(("", date.as_str()));
+        let weekday = capitalize(weekday.trim_end_matches('.'));
+        let gap = if weekday.is_empty() { 0 } else { 6 };
+        let total = body.measure(&weekday) + gap + label.measure(day);
+        let x = FILLET as i32 + (CENTER_WIDTH - total) / 2;
+        center.text(body, &weekday, x, baseline, colors.muted, font.coverage);
+        center.text(
+            label,
+            day,
+            x + body.measure(&weekday) + gap,
             baseline,
             colors.text,
             font.coverage,
         );
         self.center_pill = buffer_from(&center);
 
+        // The clock: medium weight, an accent dot before it.
         let mut right = hanging(
             CLOCK_WIDTH + RADIUS as i32,
             PILL_HEIGHT,
@@ -1329,12 +1684,13 @@ impl Orb {
             false,
             colors.background,
         );
-        centered(
+        let dot_x = FILLET + 20.0;
+        right.disc(dot_x, PILL_HEIGHT as f32 / 2.0 + 0.5, 3.0, colors.accent);
+        self.rolled_text(
             &mut right,
-            body,
+            label,
             &clock,
-            FILLET as i32,
-            CLOCK_WIDTH,
+            (FILLET as i32 + 12, CLOCK_WIDTH - 12),
             baseline,
             colors.text,
             font.coverage,
@@ -1352,6 +1708,111 @@ impl Orb {
         );
         self.left_pill = buffer_from(&left);
     }
+}
+
+/// "seg" → "Seg".
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A hairline just inside the outline given by `distance` (negative
+/// inside).
+fn edge(canvas: &mut Canvas, color: [f32; 4], distance: impl Fn(f32, f32) -> f32) {
+    let mut color = color;
+    color[3] *= 0.55;
+    fill(canvas, color, |px, py| {
+        let d = distance(px, py);
+        if d > 0.5 {
+            return 0.0;
+        }
+        1.0 - (d + 0.75).abs()
+    });
+}
+
+/// The power panel's icons, 16 px, drawn with distance fields: power (a
+/// broken ring and a bar), restart (an open ring with an arrowhead),
+/// hibernate (a crescent) and lock (a shackle over a body).
+fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: [f32; 4]) {
+    let stroke = 1.7;
+    let ring = |px: f32, py: f32, r: f32| ((px - cx).hypot(py - cy) - r).abs() - stroke / 2.0;
+    let segment = |px: f32, py: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)| {
+        let (vx, vy, wx, wy) = (bx - ax, by - ay, px - ax, py - ay);
+        let t = ((wx * vx + wy * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+        (wx - vx * t).hypot(wy - vy * t) - stroke / 2.0
+    };
+    // Angle from straight up, clockwise, in degrees (0–360).
+    let angle = |px: f32, py: f32| {
+        let a = (px - cx).atan2(-(py - cy)).to_degrees();
+        if a < 0.0 {
+            a + 360.0
+        } else {
+            a
+        }
+    };
+    match action {
+        MenuAction::PowerOff => fill(canvas, color, |px, py| {
+            let a = angle(px, py);
+            let gap = !(40.0..=320.0).contains(&a);
+            let arc = if gap { f32::MAX } else { ring(px, py, 6.5) };
+            let bar = segment(px, py, (cx, cy - 8.0), (cx, cy - 1.0));
+            0.5 - arc.min(bar)
+        }),
+        MenuAction::Reboot => fill(canvas, color, |px, py| {
+            // A ring open between 20° and 70°, an arrowhead at the 20° end
+            // pointing along the turn (clockwise).
+            let a = angle(px, py);
+            let arc = if (20.0..=70.0).contains(&a) {
+                f32::MAX
+            } else {
+                ring(px, py, 6.0)
+            };
+            let end = (20.0f32 - 90.0).to_radians();
+            let (ex, ey) = (cx + 6.0 * end.cos(), cy + 6.0 * end.sin());
+            // Tangent (clockwise) and the outward normal at the end.
+            let (tx, ty) = (-end.sin(), end.cos());
+            let (nx, ny) = (end.cos(), end.sin());
+            let tip = (ex + tx * 3.2, ey + ty * 3.2);
+            let back = |side: f32| (ex - tx * 0.8 + nx * side, ey - ty * 0.8 + ny * side);
+            let head = segment(px, py, back(3.0), tip).min(segment(px, py, back(-3.0), tip));
+            0.5 - arc.min(head)
+        }),
+        MenuAction::Hibernate => fill(canvas, color, |px, py| {
+            let outer = (px - cx).hypot(py - cy) - 7.0;
+            let inner = (px - (cx + 4.0)).hypot(py - (cy - 3.0)) - 6.0;
+            0.5 - outer.max(-inner)
+        }),
+        _ => fill(canvas, color, |px, py| {
+            // Lock: a rounded body and a shackle above it.
+            let body = rounded_rect(px, py, cx - 6.5, cy - 1.0, cx + 6.5, cy + 7.5, 2.5);
+            let shackle = if py < cy - 1.0 {
+                ((px - cx).hypot(py - (cy - 3.5)) - 4.0).abs() - stroke / 2.0
+            } else {
+                f32::MAX
+            };
+            0.5 - body.min(shackle)
+        }),
+    }
+}
+
+/// Put `canvas` in `buffer`: in place when the size is the same (the
+/// texture stays), a new buffer when it changed.
+pub(super) fn upload(buffer: &mut MemoryRenderBuffer, size: &mut (i32, i32), canvas: &Canvas) {
+    let now = (canvas.width, canvas.height);
+    if now != *size {
+        *buffer = buffer_from(canvas);
+        *size = now;
+        return;
+    }
+    let mut context = buffer.render();
+    let _ = context.draw(|memory| {
+        let n = memory.len().min(canvas.pixels.len());
+        memory[..n].copy_from_slice(&canvas.pixels[..n]);
+        Ok::<_, ()>(vec![smithay::utils::Rectangle::from_size(now.into())])
+    });
 }
 
 /// A picture at `location`, faded to `alpha` and scaled around `origin`.
@@ -1485,6 +1946,10 @@ mod tests {
         (orb, menu)
     }
 
+    pub(super) fn orb_with_for_preview() -> (Orb, Menu) {
+        orb_with(MenuMode::Normal, Vec::new())
+    }
+
     fn settle(orb: &mut Orb, menu: &mut Menu, mut now: Instant) -> Instant {
         for _ in 0..120 {
             now += Duration::from_millis(16);
@@ -1556,13 +2021,17 @@ mod tests {
     }
 
     #[test]
-    fn a_press_squeezes_the_sphere() {
-        let (mut orb, _) = orb_with(MenuMode::Compact, Vec::new());
+    fn a_press_squeezes_the_sphere_and_the_pointer_swells_it() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
         orb.config.sway = false;
-        let now = orb.started;
+        let mut now = orb.started;
         assert_eq!(orb.breathe(now), 1.0);
+        orb.pointer_moved(orb.rest_center(), now, &mut menu);
+        now = settle(&mut orb, &mut menu, now);
+        assert!((orb.breathe(now) - (1.0 + HOVER_GROW)).abs() < 1e-3);
         orb.press(orb.rest_center(), now);
-        assert_eq!(orb.breathe(now), PRESS_SCALE);
+        settle(&mut orb, &mut menu, now);
+        assert!((orb.breathe(now) - PRESS_SCALE).abs() < 1e-3);
     }
 
     #[test]
@@ -1655,10 +2124,26 @@ mod tests {
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (x, _, w, _) = orb.center_rect();
         orb.pointer_moved(Point::from((x + w / 2.0, 10.0)), now, &mut menu);
-        assert!(menu.is_open());
-        orb.pointer_moved(Point::from((683.0, 700.0)), now, &mut menu);
+        assert!(orb.dash.open);
+        assert!(!menu.is_open(), "the old bars stay shut");
+        // Moving down into the panel keeps it.
+        orb.pointer_moved(Point::from((683.0, 150.0)), now, &mut menu);
         orb.tick(now + LEAVE_DELAY + Duration::from_millis(1), &mut menu);
+        assert!(orb.dash.open);
+        orb.pointer_moved(Point::from((683.0, 700.0)), now, &mut menu);
+        orb.tick(now + LEAVE_DELAY * 3, &mut menu);
+        assert!(!orb.dash.open);
+    }
+
+    #[test]
+    fn holding_the_sphere_no_longer_enters_the_edit_mode() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        let now = orb.started;
+        orb.press(orb.rest_center(), now);
+        orb.tick(now + LONG_PRESS * 2, &mut menu);
         assert!(!menu.is_open());
+        assert_eq!(orb.release(orb.rest_center(), now + LONG_PRESS * 2), None);
+        assert!(!orb.second.open, "a long hold is not a click");
     }
 
     #[test]
@@ -1688,5 +2173,84 @@ mod tests {
         assert_eq!(alpha(side + 50, 29), 255);
         // Bottom corners are round.
         assert_eq!(alpha(side, 29), 0);
+    }
+}
+
+/// Pictures of the shell for a look at the design:
+/// `VEYRON_PREVIEW=/some/dir cargo test -p veyron preview -- --ignored`.
+#[cfg(test)]
+mod preview {
+    use super::*;
+
+    fn save(buffer: &mut MemoryRenderBuffer, (w, h): (i32, i32), name: &str) {
+        let Ok(dir) = std::env::var("VEYRON_PREVIEW") else {
+            return;
+        };
+        let mut rgba = Vec::new();
+        let mut context = buffer.render();
+        let _ = context.draw(|memory| {
+            for pixel in memory.as_chunks::<4>().0.iter().take((w * h) as usize) {
+                let a = pixel[3];
+                // Over a dark wallpaper-ish grey, so the shapes show.
+                let bg = [38u16, 40, 48];
+                let over =
+                    |c: u8, b: u16| (u16::from(c) + b * u16::from(255 - a) / 255).min(255) as u8;
+                rgba.extend([
+                    over(pixel[2], bg[0]),
+                    over(pixel[1], bg[1]),
+                    over(pixel[0], bg[2]),
+                    255,
+                ]);
+            }
+            Ok::<_, ()>(Vec::new())
+        });
+        drop(context);
+        image::save_buffer(
+            format!("{dir}/{name}.png"),
+            &rgba,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("save");
+    }
+
+    #[test]
+    #[ignore]
+    fn preview() {
+        let (mut orb, mut menu) = super::tests::orb_with_for_preview();
+        let now = Instant::now();
+        orb.clock = ("14:07".into(), "seg 07 dez".into());
+        orb.clock_minute = Some(u64::MAX);
+        orb.redraw_pills();
+        let pill = (CLOCK_WIDTH + RADIUS as i32 + 2 * FILLET as i32, PILL_HEIGHT);
+        save(&mut orb.clock_pill, pill, "clock");
+        let center = (CENTER_WIDTH + 2 * FILLET as i32, PILL_HEIGHT);
+        save(&mut orb.center_pill, center, "center");
+        orb.power.open = true;
+        orb.power.grow.set_position(100.0);
+        orb.power_glide.aim(Some(POWER_HEADER + ROW));
+        orb.power_glide.shown.set_position(100.0);
+        orb.redraw_power();
+        let size = (
+            POWER_WIDTH + RADIUS as i32 + 2 * FILLET as i32,
+            orb.power.size.1,
+        );
+        save(&mut orb.power.buffer, size, "power");
+        orb.dashboard.opening(now);
+        let mut at = now;
+        for _ in 0..100 {
+            at += Duration::from_millis(16);
+            orb.dashboard.tick(at, 0.016);
+        }
+        orb.dashboard.note("Download concluído", at);
+        let colors = orb.colors();
+        orb.dashboard.redraw(&colors, true, 1.0, at);
+        let size = (orb.dashboard.width() + 2 * FILLET as i32, dashboard::HEIGHT);
+        save(&mut orb.dashboard.buffer, size, "dashboard");
+        orb.redraw_sphere(now);
+        let side = orb.sphere_side();
+        save(&mut orb.sphere, (side, side), "sphere");
+        let _ = &mut menu;
     }
 }

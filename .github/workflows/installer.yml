@@ -66,13 +66,13 @@ jobs:
           strip target/release/veyron target/release/veyronctl target/release/veyron-settings
           target/release/veyron-settings --version
           cp LICENSE target/release/LICENSE
-          cp crates/veyron/assets/OFL-NotoSans.txt target/release/
+          cp crates/veyron/assets/OFL-Inter.txt target/release/
           cp packaging/veyron-settings.desktop target/release/veyron-settings.desktop
           cp packaging/veyron-portals.conf packaging/xdpw-veyron.conf target/release/
           tar -C target/release --owner=0 --group=0 \
             -czf "dist/veyron-wm-linux-${{ matrix.arch }}.tar.gz" \
             veyron veyronctl veyron-settings veyron-settings.desktop \
-            veyron-portals.conf xdpw-veyron.conf LICENSE OFL-NotoSans.txt
+            veyron-portals.conf xdpw-veyron.conf LICENSE OFL-Inter.txt
 
       # Lite edition: standalone DRM session only, no veyronctl.
       - name: Test lite edition
@@ -86,10 +86,10 @@ jobs:
           target/release-lite/veyron --help
           target/release-lite/veyron --check-config --config /nonexistent/veyron.toml
           cp LICENSE target/release-lite/LICENSE
-          cp crates/veyron/assets/OFL-NotoSans.txt target/release-lite/
+          cp crates/veyron/assets/OFL-Inter.txt target/release-lite/
           tar -C target/release-lite --owner=0 --group=0 \
             -czf "dist/veyron-wm-lite-linux-${{ matrix.arch }}.tar.gz" \
-            veyron LICENSE OFL-NotoSans.txt
+            veyron LICENSE OFL-Inter.txt
           ls -l target/release/veyron target/release-lite/veyron
 
       - uses: actions/upload-artifact@v4
