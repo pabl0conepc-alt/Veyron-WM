@@ -21,6 +21,8 @@ pub struct DesktopEntry {
     pub argv: Vec<String>,
     /// Whether the application asks for a terminal.
     pub terminal: bool,
+    /// `Icon`: a name in the icon theme, or an absolute path.
+    pub icon: Option<String>,
 }
 
 impl DesktopEntry {
@@ -41,6 +43,7 @@ pub fn parse_entry(app_id: &str, text: &str) -> Option<DesktopEntry> {
     let mut exec = String::new();
     let mut terminal = false;
     let mut hidden = false;
+    let mut icon = None;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -68,6 +71,7 @@ pub fn parse_entry(app_id: &str, text: &str) -> Option<DesktopEntry> {
             "Name" => name = value.to_string(),
             "Exec" => exec = value.to_string(),
             "Terminal" => terminal = value.eq_ignore_ascii_case("true"),
+            "Icon" if !value.is_empty() => icon = Some(value.to_string()),
             "Hidden" | "NoDisplay" => hidden |= value.eq_ignore_ascii_case("true"),
             _ => {}
         }
@@ -88,6 +92,7 @@ pub fn parse_entry(app_id: &str, text: &str) -> Option<DesktopEntry> {
         name,
         argv,
         terminal,
+        icon,
     })
 }
 
@@ -220,6 +225,7 @@ Icon=editor
         assert_eq!(entry.argv, ["editor", "--new-window"]);
         assert_eq!(entry.command(), "editor --new-window");
         assert!(!entry.terminal);
+        assert_eq!(entry.icon.as_deref(), Some("editor"));
     }
 
     #[test]
@@ -274,6 +280,7 @@ Icon=editor
             name: name.to_string(),
             argv: vec![app_id.to_string()],
             terminal: false,
+            icon: None,
         };
         let entries = vec![
             entry("code", "Code"),

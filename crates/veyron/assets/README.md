@@ -1,16 +1,17 @@
 # Compositor assets
 
-`notify-font.bin` is the glyph atlas Veyron draws its notifications with:
-Latin-1 and common punctuation rasterized from Noto Sans Regular (13 px, body)
-and Noto Sans Bold (14 px, titles). Noto Sans is © The Noto Project Authors and
-licensed under the SIL Open Font License 1.1 (`OFL-NotoSans.txt`); the atlas
-is a derivative of it under the same license.
+`notify-font.bin` is the glyph atlas Veyron draws its own interface with
+(notifications, the menu, the sphere): Latin-1 and common punctuation
+rasterized from Inter Regular (14 px, body), Inter Medium (14 px, labels and
+the clock) and Inter SemiBold (22 px display, 14 px titles). Inter is © The
+Inter Project Authors and licensed under the SIL Open Font License 1.1
+(`OFL-Inter.txt`); the atlas is a derivative of it under the same license.
 
-Regenerate it (needs network access for the `fontdue` crate):
+Regenerate it (needs network access for the `fontdue` crate) from the static
+TTFs in Inter's release (`extras/ttf/`):
 
 ```sh
 cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- \
-    /usr/share/fonts/noto/NotoSans-Regular.ttf \
-    /usr/share/fonts/noto/NotoSans-Bold.ttf \
+    Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf \
     crates/veyron/assets/notify-font.bin
 ```

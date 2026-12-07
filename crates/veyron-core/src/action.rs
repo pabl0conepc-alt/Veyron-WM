@@ -307,6 +307,9 @@ pub enum Action {
     /// Open or close the second menu of the sphere (full edition; by
     /// default on a tap of super+shift).
     OrbMenu,
+    /// Open or close the wallpaper picker (only ever by this action, by
+    /// default on super+w).
+    WallpaperPicker,
     /// Change the wallpaper to a picture (with the wave), for this session.
     SetWallpaper { path: String },
     /// Show an on-screen notification (`notify Title | optional description`).
@@ -579,6 +582,7 @@ impl Action {
             "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
             "menu-edit" | "edit-menu" => without_argument(rest, Action::EditMenu),
             "orb-menu" | "sphere-menu" => without_argument(rest, Action::OrbMenu),
+            "wallpaper-picker" | "wallpapers" => without_argument(rest, Action::WallpaperPicker),
             "notify" => {
                 let (title, body) = match rest.split_once('|') {
                     Some((title, body)) => (title.trim(), Some(body.trim())),
@@ -706,6 +710,7 @@ impl fmt::Display for Action {
             Action::ToggleMenu => f.write_str("menu"),
             Action::EditMenu => f.write_str("menu-edit"),
             Action::OrbMenu => f.write_str("orb-menu"),
+            Action::WallpaperPicker => f.write_str("wallpaper-picker"),
             Action::SetWallpaper { path } => write!(f, "wallpaper {path}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
@@ -744,6 +749,7 @@ mod tests {
             Action::ToggleMenu,
             Action::EditMenu,
             Action::OrbMenu,
+            Action::WallpaperPicker,
             Action::SetWallpaper {
                 path: "~/Imagens/Wallpapers/mar.jpg".to_string(),
             },

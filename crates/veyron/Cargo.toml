@@ -71,7 +71,7 @@ wallpaper = ["dep:image", "dep:toml_edit"]
 # that the panels grow out of, three pieces fused to the top edge (sphere,
 # dashboard, clock and power) and the sphere's second menu. Never part of
 # the lite edition, which keeps the dot.
-orb-shell = []
+orb-shell = ["ipc", "dep:image", "dep:resvg"]
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]
@@ -91,6 +91,9 @@ xcursor.workspace = true
 # Same versions the settings app already pulls in, so nothing is built twice.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 toml_edit = { version = "0.22", optional = true }
+# App icons in the sphere's launcher (SVG themes such as Breeze); no text,
+# fonts or bitmap decoders. The settings app already pulls in this version.
+resvg = { version = "0.49", default-features = false, optional = true }
 
 [lints]
 workspace = true
@@ -129,5 +132,5 @@ assets = [
     ["../../packaging/veyron.desktop", "usr/share/wayland-sessions/", "644"],
     ["../../README.md", "usr/share/doc/veyron-wm/README.md", "644"],
     # Notification glyphs rasterized from Noto Sans (SIL OFL 1.1).
-    ["assets/OFL-NotoSans.txt", "usr/share/doc/veyron-wm/OFL-NotoSans.txt", "644"],
+    ["assets/OFL-Inter.txt", "usr/share/doc/veyron-wm/OFL-Inter.txt", "644"],
 ]

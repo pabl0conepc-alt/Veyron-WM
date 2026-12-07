@@ -230,6 +230,8 @@ pub struct Effects {
     pub edit_menu: bool,
     /// Open or close the sphere's second menu (full edition).
     pub orb_menu: bool,
+    /// Open or close the wallpaper picker.
+    pub wallpaper_picker: bool,
     /// Show this picture as the wallpaper.
     pub wallpaper: Option<String>,
     /// Zoom the view; the compositor owns the zoom level.
@@ -1325,6 +1327,7 @@ impl Wm {
             Action::ToggleMenu => effects.toggle_menu = true,
             Action::EditMenu => effects.edit_menu = true,
             Action::OrbMenu => effects.orb_menu = true,
+            Action::WallpaperPicker => effects.wallpaper_picker = true,
             Action::SetWallpaper { path } => effects.wallpaper = Some(path),
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();

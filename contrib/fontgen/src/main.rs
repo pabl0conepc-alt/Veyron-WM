@@ -12,8 +12,10 @@
 
 use std::{env, fs};
 
-/// Face 0 is the body text, face 1 the title.
-const FACES: [(usize, f32); 2] = [(0, 13.0), (1, 14.0)];
+/// Face 0 is the body text, 1 the medium label (the clock, buttons), 2 the
+/// large display (the big clock), and the last one the title. Fonts: 0
+/// regular, 1 medium, 2 semibold.
+const FACES: [(usize, f32); 4] = [(0, 14.0), (1, 14.0), (2, 22.0), (2, 14.0)];
 
 fn characters() -> Vec<char> {
     let mut chars: Vec<char> = (0x20u32..=0x7e).chain(0xa0..=0xff).filter_map(char::from_u32).collect();
@@ -25,11 +27,11 @@ fn characters() -> Vec<char> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let [_, regular, bold, out] = args.as_slice() else {
-        eprintln!("usage: veyron-fontgen <regular.ttf> <bold.ttf> <out.bin>");
+    let [_, regular, medium, semibold, out] = args.as_slice() else {
+        eprintln!("usage: veyron-fontgen <regular.ttf> <medium.ttf> <semibold.ttf> <out.bin>");
         std::process::exit(2);
     };
-    let fonts = [regular, bold].map(|path| {
+    let fonts = [regular, medium, semibold].map(|path| {
         let data = fs::read(path).expect("read font");
         fontdue::Font::from_bytes(data, fontdue::FontSettings::default()).expect("parse font")
     });

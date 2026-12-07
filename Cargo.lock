@@ -4704,6 +4704,7 @@ version = "0.3.0"
 dependencies = [
  "calloop 0.14.5",
  "image",
+ "resvg",
  "serde",
  "serde_json",
  "smithay",

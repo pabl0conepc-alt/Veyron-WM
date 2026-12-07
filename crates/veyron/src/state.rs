@@ -586,6 +586,9 @@ pub struct Veyron {
     wallpaper: wallpaper::Wallpaper,
     /// The button the wallpaper picker took.
     wallpaper_button: Option<u32>,
+    /// The wallpaper picker's shortcut opened it (a press elsewhere, or the
+    /// shortcut again, puts it away).
+    picker_wanted: bool,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
     /// Button whose press hit a notification: its release is swallowed too.
@@ -888,6 +891,7 @@ impl Veyron {
             menu: menu::Menu::default(),
             wallpaper: wallpaper::Wallpaper::default(),
             wallpaper_button: None,
+            picker_wanted: false,
             menu_button: None,
             notification_button: None,
         };
@@ -979,9 +983,9 @@ impl Veyron {
         if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
         }
-        // The wallpaper picker comes and goes with the menu.
+        // The wallpaper picker shows only when its shortcut opened it.
         self.wallpaper
-            .set_picker(self.menu.is_open() && !self.lock.is_locked());
+            .set_picker(self.picker_wanted && !self.lock.is_locked());
         if self.wallpaper.tick(now) {
             self.needs_redraw = true;
         }
@@ -1654,6 +1658,11 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
+        // A press anywhere else puts the picker away.
+        if event.state() == ButtonState::Pressed && self.picker_wanted {
+            self.picker_wanted = false;
+            self.needs_redraw = true;
+        }
         #[cfg(feature = "orb-shell")]
         if event.state() == ButtonState::Released
             && self.menu_button == Some(event.button_code())
@@ -1663,6 +1672,12 @@ impl Veyron {
             match self.orb.release(self.pointer_location, Instant::now()) {
                 Some(orb::OrbOutput::Power(action)) => self.run_menu_action(action),
                 Some(orb::OrbOutput::Action(action)) => self.apply_action(action),
+                Some(orb::OrbOutput::Launch(entry)) => {
+                    if let Err(error) = crate::apps::start(&entry) {
+                        tracing::warn!(%error, app = %entry.app_id, "could not start the application");
+                        self.notify(&error, None);
+                    }
+                }
                 None => {}
             }
             self.needs_redraw = true;
@@ -2086,6 +2101,11 @@ impl Veyron {
                 self.needs_redraw = true;
                 return;
             }
+            #[cfg(feature = "orb-shell")]
+            if self.orb.scroll(self.pointer_location, notches, pixels) {
+                self.needs_redraw = true;
+                return;
+            }
         }
         let mut taken = false;
         if !self.lock.is_locked() {
@@ -2139,6 +2159,13 @@ impl Veyron {
 
     /// Open the app launcher, or close it if it is still open.
     fn toggle_launcher(&mut self) {
+        // The full edition: the sphere's own launcher, unless one is set.
+        #[cfg(feature = "orb-shell")]
+        if self.wm.config().behavior.launcher.trim().is_empty() && self.orb.enabled() {
+            self.orb.toggle_launcher(Instant::now());
+            self.needs_redraw = true;
+            return;
+        }
         if let Some(mut child) = self.launcher.take() {
             if matches!(child.try_wait(), Ok(None)) {
                 let _ = child.kill();
@@ -2307,6 +2334,8 @@ impl Veyron {
         self.notifications
             .push(title, body, &self.palette, timeout, now);
         self.menu.note(title, now);
+        #[cfg(feature = "orb-shell")]
+        self.orb.note(title, now);
         self.needs_redraw = true;
     }
 
@@ -2389,6 +2418,10 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             self.orb.host_at_sphere(&mut self.menu);
             self.menu.toggle_edit();
+            self.needs_redraw = true;
+        }
+        if effects.wallpaper_picker {
+            self.picker_wanted = !self.picker_wanted;
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]

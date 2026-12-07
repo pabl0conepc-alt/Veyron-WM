@@ -304,6 +304,11 @@ pub struct OrbConfig {
     pub radius: f64,
     /// The sphere sways and breathes gently.
     pub sway: bool,
+    /// The dashboard's cards: the time, the rings (processor, memory,
+    /// battery) and the system with the latest notifications.
+    pub clock_card: bool,
+    pub meters_card: bool,
+    pub system_card: bool,
     /// The second menu (a click on the sphere, or a super+shift tap):
     /// `[[menu.orb.items]]` with a label and an action.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -315,6 +320,9 @@ impl Default for OrbConfig {
         Self {
             radius: 16.0,
             sway: true,
+            clock_card: true,
+            meters_card: true,
+            system_card: true,
             items: Vec::new(),
         }
     }
@@ -556,6 +564,10 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+alt+8", "layout scroll"),
     ("super+alt+0", "layout tree"),
     ("super+m", "maximize"),
+    // The wallpaper picker opens only with this shortcut.
+    ("super+w", "wallpaper-picker"),
+    // The menu: compact (only the dot or sphere) or expanded.
+    ("super+shift+m", "menu"),
     ("super+o", "pin"),
     ("super+wheel_up", "zoom in"),
     ("super+wheel_down", "zoom out"),
