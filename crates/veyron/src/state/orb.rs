@@ -94,8 +94,13 @@ const LEAVE_DELAY: Duration = Duration::from_millis(350);
 /// A second click within this time confirms restart, shut down,
 /// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
-/// The pointer rests this long on the sphere's corner to open the launcher.
-const HOVER_OPEN: Duration = Duration::from_millis(300);
+/// The pointer rests this long on a piece (the sphere's corner, the clock,
+/// the centre) before its panel opens: passing over one opens nothing.
+const HOVER_OPEN: Duration = Duration::from_secs(1);
+/// Animations step at most this often. Pointer events wake the loop far
+/// more often than the screen refreshes; painting the panels again for each
+/// of them only steals time from the frame that is shown.
+const MIN_STEP: Duration = Duration::from_millis(12);
 
 /// The sphere's hover and press: quick, with a little give.
 const TOUCH: SpringConfig = SpringConfig {
@@ -194,7 +199,31 @@ struct Panel {
     grow: Spring,
     buffer: MemoryRenderBuffer,
     size: (i32, i32),
+    /// The size of the picture in `buffer` (see [`upload`]).
+    drawn: (i32, i32),
+    /// The empty panel, kept: only what is on it changes between frames.
+    backdrop: Option<Cached>,
     dirty: bool,
+}
+
+/// A picture kept between frames.
+pub(super) struct Cached(pub(super) Canvas);
+
+impl std::fmt::Debug for Cached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cached({}×{})", self.0.width, self.0.height)
+    }
+}
+
+impl Cached {
+    /// A copy to draw on.
+    pub(super) fn copy(&self) -> Canvas {
+        Canvas {
+            width: self.0.width,
+            height: self.0.height,
+            pixels: self.0.pixels.clone(),
+        }
+    }
 }
 
 impl Default for Panel {
@@ -204,6 +233,8 @@ impl Default for Panel {
             grow: Spring::new(0.0),
             buffer: empty_buffer(),
             size: (1, 1),
+            drawn: (0, 0),
+            backdrop: None,
             dirty: true,
         }
     }
@@ -381,6 +412,13 @@ pub struct Orb {
     launcher: launcher::Launcher,
     /// Since when the pointer rests on the sphere's corner.
     corner_since: Option<Instant>,
+    /// The pointer rests on the clock (the power panel) or the centre (the
+    /// dashboard) since then.
+    power_since: Option<Instant>,
+    dash_since: Option<Instant>,
+    /// 100 shown, 0 hidden: a fullscreen window hides the shell (it fades
+    /// up and out) unless a shortcut opened the launcher or the second menu.
+    veil: Spring,
     launcher_leave: Option<Instant>,
 }
 
@@ -428,6 +466,9 @@ impl Default for Orb {
             power_leave: None,
             launcher: launcher::Launcher::default(),
             corner_since: None,
+            power_since: None,
+            dash_since: None,
+            veil: Spring::new(100.0),
             launcher_leave: None,
         }
     }
@@ -478,7 +519,9 @@ impl Orb {
         self.launcher.restyle(self.colors());
         self.sphere_dirty = true;
         self.second.dirty = true;
+        self.second.backdrop = None;
         self.power.dirty = true;
+        self.power.backdrop = None;
         self.pills_dirty = true;
         self.dashboard.restyle();
         self.dash.dirty = true;
@@ -494,7 +537,30 @@ impl Orb {
 
     /// Hold the sphere still (a window is in fullscreen).
     pub fn set_paused(&mut self, paused: bool) {
+        if paused && !self.paused {
+            // A fullscreen window: what the pointer opened folds away.
+            self.power.open = false;
+            self.confirm = None;
+            self.dash.open = false;
+            self.power_since = None;
+            self.dash_since = None;
+            self.corner_since = None;
+        }
         self.paused = paused;
+    }
+
+    /// Hidden behind a fullscreen window: only a shortcut brings the shell
+    /// (the launcher, the second menu) in front of it.
+    fn hidden(&self) -> bool {
+        self.paused && !self.launcher.is_open() && !self.second.open
+    }
+
+    fn veil_target(&self) -> f64 {
+        if self.hidden() {
+            0.0
+        } else {
+            100.0
+        }
     }
 
     /// Space the notifications leave for the sphere above them.
@@ -733,6 +799,7 @@ impl Orb {
         let target = if self.expanded() { 100.0 } else { 0.0 };
         let pressing = matches!(self.held, Some(Held::Sphere { .. }));
         !self.expand.is_settled(target, &OPEN)
+            || !self.veil.is_settled(self.veil_target(), &OPEN)
             || self.second.moving()
             || self.power.moving()
             || self.dash.moving()
@@ -752,9 +819,52 @@ impl Orb {
         if !self.enabled() {
             return false;
         }
-        let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.05);
+        let elapsed = now.saturating_duration_since(self.last_tick);
+        if elapsed < MIN_STEP {
+            // Too soon after the last step: the next frame's tick catches up.
+            return false;
+        }
+        // After a rest (no frames while nothing moves), the first step is one
+        // frame long: taking the whole gap at once makes an animation start
+        // with a jump.
+        let dt = if elapsed > FRAME * 6 {
+            FRAME.as_secs_f64()
+        } else {
+            elapsed.as_secs_f64().min(0.05)
+        };
         self.last_tick = now;
         let mut redraw = false;
+
+        let veil = self.veil_target();
+        if !self.veil.is_settled(veil, &OPEN) {
+            self.veil.step(veil, dt, &OPEN);
+            if self.veil.is_settled(veil, &OPEN) {
+                self.veil.set_position(veil);
+            }
+            redraw = true;
+        }
+        // Resting a second on the clock or the centre opens its panel.
+        if let Some(since) = self.power_since {
+            if now.duration_since(since) >= HOVER_OPEN {
+                self.power_since = None;
+                if !self.power.open && self.pieces_down() {
+                    self.power.open = true;
+                    self.power.dirty = true;
+                    redraw = true;
+                }
+            }
+        }
+        if let Some(since) = self.dash_since {
+            if now.duration_since(since) >= HOVER_OPEN {
+                self.dash_since = None;
+                if !self.dash.open && self.pieces_down() && !menu.is_open() {
+                    self.dash.open = true;
+                    self.dash.dirty = true;
+                    self.dashboard.opening(now);
+                    redraw = true;
+                }
+            }
+        }
 
         let target = if self.expanded() { 100.0 } else { 0.0 };
         if !self.expand.is_settled(target, &OPEN) {
@@ -979,7 +1089,10 @@ impl Orb {
         {
             sooner(LEAVE_DELAY.saturating_sub(now.duration_since(at)));
         }
-        if let Some(since) = self.corner_since {
+        for since in [self.corner_since, self.power_since, self.dash_since]
+            .into_iter()
+            .flatten()
+        {
             sooner(HOVER_OPEN.saturating_sub(now.duration_since(since)));
         }
         if self.confirm.is_some() {
@@ -1005,6 +1118,13 @@ impl Orb {
         menu: &mut Menu,
     ) -> bool {
         if !self.enabled() {
+            return false;
+        }
+        if self.hidden() {
+            self.over_sphere = false;
+            self.corner_since = None;
+            self.power_since = None;
+            self.dash_since = None;
             return false;
         }
         if let Some(Held::Sphere {
@@ -1097,22 +1217,24 @@ impl Orb {
                     || (self.power.open && inside(point, self.power_rect())));
             if on_power {
                 self.power_leave = None;
-                if !self.power.open {
-                    self.power.open = true;
-                    self.power.dirty = true;
-                    redraw = true;
+                if !self.power.open && self.power_since.is_none() {
+                    self.power_since = Some(now);
                 }
-            } else if self.power.open && self.power_leave.is_none() {
-                self.power_leave = Some(now);
+            } else {
+                self.power_since = None;
+                if self.power.open && self.power_leave.is_none() {
+                    self.power_leave = Some(now);
+                }
             }
 
             // The centre: the dashboard.
             let on_center = inside(point, self.center_rect());
             if on_center && !self.dash.open && !menu.is_open() && self.dashboard.any() {
-                self.dash.open = true;
-                self.dash.dirty = true;
-                self.dashboard.opening(now);
-                redraw = true;
+                if self.dash_since.is_none() {
+                    self.dash_since = Some(now);
+                }
+            } else {
+                self.dash_since = None;
             }
             if self.dash.open {
                 if on_center || inside(point, self.dash_rect()) {
@@ -1127,7 +1249,7 @@ impl Orb {
 
     /// A button went down at `point`.
     pub fn press(&mut self, point: Point<f64, Logical>, now: Instant) -> OrbPress {
-        if !self.enabled() {
+        if !self.enabled() || self.hidden() {
             return OrbPress::Missed;
         }
         if self.launcher.press(point, now) {
@@ -1236,6 +1358,14 @@ impl Orb {
         if !self.enabled() {
             return elements;
         }
+        // Behind a fullscreen window the shell fades and lifts away.
+        let veil = (self.veil.position() / 100.0).clamp(0.0, 1.0);
+        if veil <= 0.01 {
+            elements.extend(self.launcher.elements(renderer, now));
+            return elements;
+        }
+        let lift = -(1.0 - veil) * 14.0;
+        let fade = |alpha: f64| (alpha * veil) as f32;
         let center = self.sphere_center(now);
 
         // The sphere: its picture stays put; the sway and the breathing
@@ -1246,8 +1376,8 @@ impl Orb {
             &mut elements,
             renderer,
             &self.sphere,
-            Point::from(((rest.x - half).round(), (rest.y - half).round())),
-            1.0,
+            Point::from(((rest.x - half).round(), (rest.y - half + lift).round())),
+            fade(1.0),
             rest,
             (1.0, 1.0),
         );
@@ -1262,7 +1392,7 @@ impl Orb {
                 renderer,
                 &self.second.buffer,
                 Point::from((x, y)),
-                p.min(1.0) as f32,
+                fade(p.min(1.0)),
                 center,
                 (
                     p.min(1.05).powf(0.6).max(0.05),
@@ -1279,8 +1409,8 @@ impl Orb {
                 &mut elements,
                 renderer,
                 &self.power.buffer,
-                Point::from((x - f64::from(FILLET), 0.0)),
-                p.min(1.0) as f32,
+                Point::from((x - f64::from(FILLET), lift)),
+                fade(p.min(1.0)),
                 Point::from((x + w / 2.0, 0.0)),
                 (1.0, p.clamp(0.02, 1.05)),
             );
@@ -1300,8 +1430,8 @@ impl Orb {
                 &mut elements,
                 renderer,
                 &self.dashboard.buffer,
-                Point::from((x - f64::from(FILLET), 0.0)),
-                (d * 2.5).min(1.0) as f32,
+                Point::from((x - f64::from(FILLET), lift)),
+                fade((d * 2.5).min(1.0)),
                 Point::from((x + w / 2.0, 0.0)),
                 (grow(from_w).min(1.04), grow(from_h).clamp(0.02, 1.05)),
             );
@@ -1310,7 +1440,7 @@ impl Orb {
         // The three pieces slide down from the top edge.
         let e = self.expand_progress();
         if e > 0.01 {
-            let drop = |height: i32| -(1.0 - e) * f64::from(height + 4);
+            let drop = |height: i32| -(1.0 - e) * f64::from(height + 4) + lift;
             let still = (1.0, 1.0);
             // The bars cover the centre and the clock while they are out.
             let covered = self.menu_open;
@@ -1321,7 +1451,7 @@ impl Orb {
                     renderer,
                     &self.center_pill,
                     Point::from((cx - f64::from(FILLET), drop(PILL_HEIGHT))),
-                    e as f32,
+                    fade(e),
                     Point::from((0.0, 0.0)),
                     still,
                 );
@@ -1333,7 +1463,7 @@ impl Orb {
                     renderer,
                     &self.clock_pill,
                     Point::from((kx - f64::from(FILLET), drop(PILL_HEIGHT))),
-                    e as f32,
+                    fade(e),
                     Point::from((0.0, 0.0)),
                     still,
                 );
@@ -1343,7 +1473,7 @@ impl Orb {
                 renderer,
                 &self.left_pill,
                 Point::from((-f64::from(FILLET + RADIUS), drop(self.left_height()))),
-                e as f32,
+                fade(e),
                 Point::from((0.0, 0.0)),
                 still,
             );
@@ -1458,14 +1588,26 @@ impl Orb {
         } else {
             second_header() + rows * ROW + PADDING / 2
         };
-        let mut canvas = Canvas::new(SECOND_WIDTH, height);
-        let (w, h) = (SECOND_WIDTH as f32, height as f32);
-        fill(&mut canvas, colors.background, |px, py| {
-            0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
-        });
-        edge(&mut canvas, colors.border, |px, py| {
-            rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
-        });
+        if self
+            .second
+            .backdrop
+            .as_ref()
+            .is_none_or(|backdrop| backdrop.0.height != height)
+        {
+            let mut canvas = Canvas::new(SECOND_WIDTH, height);
+            let (w, h) = (SECOND_WIDTH as f32, height as f32);
+            fill(&mut canvas, colors.background, |px, py| {
+                0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
+            });
+            edge(&mut canvas, colors.border, |px, py| {
+                rounded_rect(px, py, 0.0, 0.0, w, h, RADIUS)
+            });
+            self.second.backdrop = Some(Cached(canvas));
+        }
+        let Some(backdrop) = &self.second.backdrop else {
+            return;
+        };
+        let mut canvas = backdrop.copy();
         canvas.text(
             title,
             "Menu",
@@ -1504,7 +1646,7 @@ impl Orb {
             canvas.text(body, &text, PADDING, baseline, color, font.coverage);
         }
         self.second.size = (SECOND_WIDTH, height);
-        self.second.buffer = buffer_from(&canvas);
+        upload(&mut self.second.buffer, &mut self.second.drawn, &canvas);
     }
 
     /// The power panel, hanging from the top right corner: the big clock,
@@ -1520,8 +1662,27 @@ impl Orb {
         let pt = crate::notify::portuguese();
         let height = POWER_HEADER + POWER.len() as i32 * ROW + PADDING / 2;
         let body_width = POWER_WIDTH + RADIUS as i32;
-        let mut canvas = hanging(body_width, height, true, false, colors.background);
         let left = FILLET as i32;
+        if self
+            .power
+            .backdrop
+            .as_ref()
+            .is_none_or(|backdrop| backdrop.0.height != height)
+        {
+            let mut canvas = hanging(body_width, height, true, false, colors.background);
+            // A hairline between the clock and the actions.
+            let line_y = POWER_HEADER - 6;
+            let mut rule = colors.border;
+            rule[3] *= 0.6;
+            for x in left + PADDING..left + POWER_WIDTH - PADDING {
+                canvas.blend(x, line_y, rule, 1.0);
+            }
+            self.power.backdrop = Some(Cached(canvas));
+        }
+        let Some(backdrop) = &self.power.backdrop else {
+            return;
+        };
+        let mut canvas = backdrop.copy();
         let (clock, date) = self.clock.clone();
         let clock_baseline = PADDING + 4 + display.ascent;
         self.rolled_text(
@@ -1547,13 +1708,6 @@ impl Orb {
             colors.muted,
             font.coverage,
         );
-        // A hairline between the clock and the actions.
-        let line_y = POWER_HEADER - 6;
-        let mut rule = colors.border;
-        rule[3] *= 0.6;
-        for x in left + PADDING..left + POWER_WIDTH - PADDING {
-            canvas.blend(x, line_y, rule, 1.0);
-        }
         let progress = self.power.progress();
         self.power_glide
             .draw(&mut canvas, colors.hover, left, left + POWER_WIDTH);
@@ -1601,7 +1755,7 @@ impl Orb {
             canvas.text(body, &text, text_left, baseline, text_color, font.coverage);
         }
         self.power.size = (POWER_WIDTH, height);
-        self.power.buffer = buffer_from(&canvas);
+        upload(&mut self.power.buffer, &mut self.power.drawn, &canvas);
     }
 
     /// `text` centred between `left` and `left + width`, rolling up from
@@ -1758,15 +1912,16 @@ fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: 
             a
         }
     };
+    let near = (cx - 11.0, cy - 11.0, cx + 11.0, cy + 11.0);
     match action {
-        MenuAction::PowerOff => fill(canvas, color, |px, py| {
+        MenuAction::PowerOff => fill_in(canvas, near, color, |px, py| {
             let a = angle(px, py);
             let gap = !(40.0..=320.0).contains(&a);
             let arc = if gap { f32::MAX } else { ring(px, py, 6.5) };
             let bar = segment(px, py, (cx, cy - 8.0), (cx, cy - 1.0));
             0.5 - arc.min(bar)
         }),
-        MenuAction::Reboot => fill(canvas, color, |px, py| {
+        MenuAction::Reboot => fill_in(canvas, near, color, |px, py| {
             // A ring open between 20° and 70°, an arrowhead at the 20° end
             // pointing along the turn (clockwise).
             let a = angle(px, py);
@@ -1785,12 +1940,12 @@ fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: 
             let head = segment(px, py, back(3.0), tip).min(segment(px, py, back(-3.0), tip));
             0.5 - arc.min(head)
         }),
-        MenuAction::Hibernate => fill(canvas, color, |px, py| {
+        MenuAction::Hibernate => fill_in(canvas, near, color, |px, py| {
             let outer = (px - cx).hypot(py - cy) - 7.0;
             let inner = (px - (cx + 4.0)).hypot(py - (cy - 3.0)) - 6.0;
             0.5 - outer.max(-inner)
         }),
-        _ => fill(canvas, color, |px, py| {
+        _ => fill_in(canvas, near, color, |px, py| {
             // Lock: a rounded body and a shackle above it.
             let body = rounded_rect(px, py, cx - 6.5, cy - 1.0, cx + 6.5, cy + 7.5, 2.5);
             let shackle = if py < cy - 1.0 {
@@ -1866,8 +2021,24 @@ fn normalize((x, y, z): (f64, f64, f64)) -> (f64, f64, f64) {
 
 /// Fill `canvas` with `color` where `coverage(px, py)` (pixel centres) says.
 fn fill(canvas: &mut Canvas, color: [f32; 4], coverage: impl Fn(f32, f32) -> f32) {
-    for y in 0..canvas.height {
-        for x in 0..canvas.width {
+    let (w, h) = (canvas.width as f32, canvas.height as f32);
+    fill_in(canvas, (0.0, 0.0, w, h), color, coverage);
+}
+
+/// [`fill`] inside a box (left, top, right, bottom): a shape is only
+/// worked out where it can be, not over the whole picture.
+pub(super) fn fill_in(
+    canvas: &mut Canvas,
+    (left, top, right, bottom): (f32, f32, f32, f32),
+    color: [f32; 4],
+    coverage: impl Fn(f32, f32) -> f32,
+) {
+    let x0 = (left.floor() as i32).max(0);
+    let y0 = (top.floor() as i32).max(0);
+    let x1 = (right.ceil() as i32).min(canvas.width);
+    let y1 = (bottom.ceil() as i32).min(canvas.height);
+    for y in y0..y1 {
+        for x in x0..x1 {
             let amount = coverage(x as f32 + 0.5, y as f32 + 0.5).clamp(0.0, 1.0);
             if amount > 0.0 {
                 canvas.blend(x, y, color, amount);
@@ -1955,6 +2126,24 @@ mod tests {
         orb_with(MenuMode::Normal, Vec::new())
     }
 
+    /// Rest the pointer on `point` until its panel opens. Returns when.
+    fn rest_on(
+        orb: &mut Orb,
+        menu: &mut Menu,
+        point: Point<f64, Logical>,
+        now: Instant,
+    ) -> Instant {
+        orb.pointer_moved(point, now, menu);
+        orb.tick(now + HOVER_OPEN / 2, menu);
+        assert!(
+            !orb.power.open && !orb.dash.open,
+            "passing over opens nothing"
+        );
+        let now = now + HOVER_OPEN;
+        orb.tick(now, menu);
+        now
+    }
+
     fn settle(orb: &mut Orb, menu: &mut Menu, mut now: Instant) -> Instant {
         for _ in 0..120 {
             now += Duration::from_millis(16);
@@ -1998,7 +2187,15 @@ mod tests {
         assert_eq!(orb.next_wake(at), Some(SWAY_FRAME));
         orb.set_paused(true);
         assert_eq!(orb.sphere_center(at), rest);
+        // It fades away behind the fullscreen window, then sleeps.
+        assert_eq!(orb.next_wake(at), Some(FRAME));
+        let at = settle(&mut orb, &mut menu, at);
+        assert!(orb.veil.position() < 1.0, "hidden");
         assert_eq!(orb.next_wake(at), None);
+        assert_eq!(orb.press(rest, at), OrbPress::Missed, "not clickable");
+        // A shortcut still brings the second menu in front of it.
+        orb.toggle_second();
+        assert_eq!(orb.veil_target(), 100.0);
         assert!(orb.config.radius > 9.0, "bigger than the lite dot");
     }
 
@@ -2046,7 +2243,7 @@ mod tests {
             action: "terminal".to_string(),
         }];
         let (mut orb, mut menu) = orb_with(MenuMode::Compact, items);
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = Instant::now();
         let center = orb.sphere_center(now);
         assert_eq!(orb.press(center, now), OrbPress::Taken);
@@ -2087,10 +2284,10 @@ mod tests {
     #[test]
     fn hovering_the_clock_opens_power_and_restart_asks_twice() {
         let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (cx, _, cw, _) = orb.clock_rect();
-        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        let now = rest_on(&mut orb, &mut menu, Point::from((cx + cw / 2.0, 10.0)), now);
         assert!(orb.power.open);
         let now = settle(&mut orb, &mut menu, now);
         let (px, _, _, _) = orb.power_rect();
@@ -2125,10 +2322,10 @@ mod tests {
     #[test]
     fn hibernate_asks_twice_like_restart() {
         let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (cx, _, cw, _) = orb.clock_rect();
-        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        let now = rest_on(&mut orb, &mut menu, Point::from((cx + cw / 2.0, 10.0)), now);
         assert!(orb.power.open);
         let now = settle(&mut orb, &mut menu, now);
         let (px, _, _, _) = orb.power_rect();
@@ -2147,10 +2344,10 @@ mod tests {
     #[test]
     fn collapsing_the_shell_clears_a_pending_confirmation() {
         let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (cx, _, cw, _) = orb.clock_rect();
-        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        let now = rest_on(&mut orb, &mut menu, Point::from((cx + cw / 2.0, 10.0)), now);
         assert!(orb.power.open);
         let now = settle(&mut orb, &mut menu, now);
         let (px, _, _, _) = orb.power_rect();
@@ -2163,7 +2360,7 @@ mod tests {
         orb.toggle_expanded(&mut menu);
         orb.toggle_expanded(&mut menu);
         let now = settle(&mut orb, &mut menu, now);
-        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        let now = rest_on(&mut orb, &mut menu, Point::from((cx + cw / 2.0, 10.0)), now);
         assert!(orb.power.open);
         let now = settle(&mut orb, &mut menu, now);
         orb.pointer_moved(restart, now, &mut menu);
@@ -2174,10 +2371,10 @@ mod tests {
     #[test]
     fn hovering_the_centre_opens_the_dashboard_and_leaving_folds_it() {
         let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (x, _, w, _) = orb.center_rect();
-        orb.pointer_moved(Point::from((x + w / 2.0, 10.0)), now, &mut menu);
+        let now = rest_on(&mut orb, &mut menu, Point::from((x + w / 2.0, 10.0)), now);
         assert!(orb.dash.open);
         assert!(!menu.is_open(), "the old bars stay shut");
         // Moving down into the panel keeps it.
@@ -2203,7 +2400,7 @@ mod tests {
     #[test]
     fn compact_shows_only_the_sphere() {
         let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
-        orb.set_paused(true);
+        orb.config.sway = false;
         let now = settle(&mut orb, &mut menu, Instant::now());
         let (cx, _, cw, _) = orb.clock_rect();
         orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
@@ -2212,7 +2409,7 @@ mod tests {
         orb.toggle_expanded(&mut menu);
         let now = settle(&mut orb, &mut menu, now);
         assert!(orb.pieces_down());
-        orb.pointer_moved(Point::from((cx + cw / 2.0, 10.0)), now, &mut menu);
+        rest_on(&mut orb, &mut menu, Point::from((cx + cw / 2.0, 10.0)), now);
         assert!(orb.power.open);
     }
 

@@ -505,7 +505,15 @@ impl Launcher {
 
     /// Advance. Returns whether a frame must be drawn.
     pub fn tick(&mut self, now: Instant, dt: f64) -> bool {
-        let mut redraw = self.receive();
+        // While the lamp unrolls, what the scan sends waits: each app or
+        // icon taken would compose the picture again mid-animation and
+        // make it stutter. A launcher with nothing in it takes it at once.
+        let unrolling = !self.grow.is_settled(self.target(), self.config());
+        let mut redraw = if unrolling && !self.apps.is_empty() {
+            false
+        } else {
+            self.receive()
+        };
 
         if let Some((_, at)) = self.recoil {
             redraw = true;
