@@ -11,11 +11,15 @@
 
 use std::{
     collections::HashMap,
-    sync::mpsc::{channel, Receiver, TryRecvError},
+    sync::{
+        mpsc::{channel, Receiver, TryRecvError},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
 use smithay::{
+    backend::allocator::Fourcc,
     backend::renderer::{
         element::{
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
@@ -24,7 +28,7 @@ use smithay::{
         },
         gles::GlesRenderer,
     },
-    utils::{Logical, Physical, Point, Scale},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
 };
 use veyron_core::{
     motion::{Spring, SpringConfig},
@@ -94,7 +98,8 @@ impl std::fmt::Debug for Message {
 #[derive(Debug)]
 struct Tile {
     buffer: MemoryRenderBuffer,
-    pixels: Vec<u8>,
+    /// Shared with the decoded icon: no copy per tile.
+    pixels: Arc<[u8]>,
 }
 
 /// The panel with its icons at rest, as one picture for the lamp.
@@ -121,6 +126,9 @@ pub struct Launcher {
     pub(super) by_hover: bool,
     grow: Spring,
     snap: bool,
+    /// Opened or closed from the keyboard (a super tap): a shortcut used all
+    /// day must not wait for a show, so the lamp runs at the snap's pace.
+    quick: bool,
     apps: Vec<DesktopEntry>,
     icons: HashMap<String, Icon>,
     tiles: HashMap<String, Tile>,
@@ -142,6 +150,9 @@ pub struct Launcher {
     background_dirty: bool,
     snapshot: Option<Snapshot>,
     warped: MemoryRenderBuffer,
+    /// The lamp's picture, kept between frames (see [`lamp::genie_into`]).
+    warp_canvas: Snapshot,
+    warped_size: (i32, i32),
     warped_frame: lamp::Frame,
     warped_at: f64,
     tooltip: Option<(usize, MemoryRenderBuffer, (i32, i32))>,
@@ -154,6 +165,7 @@ impl Default for Launcher {
             by_hover: false,
             grow: Spring::new(0.0),
             snap: false,
+            quick: false,
             apps: Vec::new(),
             icons: HashMap::new(),
             tiles: HashMap::new(),
@@ -173,6 +185,8 @@ impl Default for Launcher {
             background_dirty: true,
             snapshot: None,
             warped: empty_buffer(),
+            warp_canvas: Snapshot(Canvas::new(1, 1)),
+            warped_size: (0, 0),
             warped_frame: lamp::Frame { x: 0.0, y: 0.0 },
             warped_at: -1.0,
             tooltip: None,
@@ -219,6 +233,7 @@ impl Launcher {
         }
         self.open = open;
         self.by_hover = open && by_hover;
+        self.quick = false;
         self.pressed = None;
         if open {
             self.snap = false;
@@ -236,6 +251,7 @@ impl Launcher {
 
     pub fn toggle(&mut self, now: Instant) {
         self.set_open(!self.open, false, now);
+        self.quick = true;
     }
 
     /// Read the applications and their icons on a thread of their own.
@@ -276,7 +292,7 @@ impl Launcher {
     }
 
     fn config(&self) -> &'static SpringConfig {
-        if self.snap {
+        if self.snap || self.quick {
             &SNAP
         } else {
             &OPEN
@@ -542,8 +558,20 @@ impl Launcher {
             if (progress - self.warped_at).abs() > 1e-4 {
                 if let Some(Snapshot(snapshot)) = &self.snapshot {
                     let (x, y, _, _) = self.panel_rect();
-                    let (canvas, frame) = lamp::genie(snapshot, (x, y), self.origin, progress);
-                    self.warped = buffer_from(&canvas);
+                    let frame = lamp::genie_into(
+                        &mut self.warp_canvas.0,
+                        snapshot,
+                        (x, y),
+                        self.origin,
+                        progress,
+                    );
+                    let size = (self.warp_canvas.0.width, self.warp_canvas.0.height);
+                    if size == self.warped_size {
+                        upload(&mut self.warped, &self.warp_canvas.0);
+                    } else {
+                        self.warped = buffer_from(&self.warp_canvas.0);
+                        self.warped_size = size;
+                    }
                     self.warped_frame = frame;
                     self.warped_at = progress;
                     redraw = true;
@@ -602,61 +630,59 @@ impl Launcher {
             if self.tiles.contains_key(&app.app_id) {
                 continue;
             }
-            let pixels = match app.icon.as_ref().and_then(|name| self.icons.get(name)) {
-                Some(icon) => icon.pixels.clone(),
-                None => initial_tile(&app.name, &self.colors()),
+            let pixels: Arc<[u8]> = match app.icon.as_ref().and_then(|name| self.icons.get(name)) {
+                Some(icon) => Arc::clone(&icon.pixels),
+                None => initial_tile(&app.name, &self.colors()).into(),
             };
-            let canvas = Canvas {
-                width: ICON_SIZE as i32,
-                height: ICON_SIZE as i32,
-                pixels,
-            };
-            let buffer = buffer_from(&canvas);
-            self.tiles.insert(
-                app.app_id.clone(),
-                Tile {
-                    buffer,
-                    pixels: canvas.pixels,
-                },
+            let buffer = MemoryRenderBuffer::from_slice(
+                &pixels,
+                Fourcc::Argb8888,
+                (ICON_SIZE as i32, ICON_SIZE as i32),
+                1,
+                Transform::Normal,
+                None,
             );
+            self.tiles
+                .insert(app.app_id.clone(), Tile { buffer, pixels });
         }
     }
 
     fn redraw_background(&mut self) {
         self.background_dirty = false;
+        self.background = buffer_from(&self.panel_canvas());
+    }
+
+    /// The empty panel: rounded, with a hairline edge so it stays apart
+    /// from a dark wallpaper or window behind it.
+    fn panel_canvas(&self) -> Canvas {
         let (_, _, w, h) = self.panel_rect();
         let mut canvas = Canvas::new(w as i32, h as i32);
         let (fw, fh) = (w as f32, h as f32);
-        let color = self.colors().background;
+        let colors = self.colors();
+        let mut edge = colors.border;
+        edge[3] *= 0.55;
         for y in 0..canvas.height {
             for x in 0..canvas.width {
-                let coverage = (0.5
-                    - rounded_rect(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, fw, fh, RADIUS))
-                .clamp(0.0, 1.0);
+                let distance =
+                    rounded_rect(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, fw, fh, RADIUS);
+                let coverage = (0.5 - distance).clamp(0.0, 1.0);
                 if coverage > 0.0 {
-                    canvas.blend(x, y, color, coverage);
+                    canvas.blend(x, y, colors.background, coverage);
+                    // One pixel inside the outline.
+                    let line = (1.0 - (distance + 0.75).abs()).clamp(0.0, 1.0) * coverage;
+                    if line > 0.0 {
+                        canvas.blend(x, y, edge, line);
+                    }
                 }
             }
         }
-        self.background = buffer_from(&canvas);
+        canvas
     }
 
     /// The panel with its icons at rest, as one picture for the lamp.
     fn compose_snapshot(&self) -> Canvas {
-        let (_, _, w, h) = self.panel_rect();
-        let mut canvas = Canvas::new(w as i32, h as i32);
-        let (fw, fh) = (w as f32, h as f32);
-        let color = self.colors().background;
-        for py in 0..canvas.height {
-            for px in 0..canvas.width {
-                let coverage = (0.5
-                    - rounded_rect(px as f32 + 0.5, py as f32 + 0.5, 0.0, 0.0, fw, fh, RADIUS))
-                .clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    canvas.blend(px, py, color, coverage);
-                }
-            }
-        }
+        let (_, _, w, _) = self.panel_rect();
+        let mut canvas = self.panel_canvas();
         let last = (self.first + self.rows()).min(self.apps.len());
         for index in self.first..last {
             let Some(tile) = self.tiles.get(&self.apps[index].app_id) else {
@@ -786,6 +812,53 @@ impl Launcher {
     }
 }
 
+/// Copy `canvas` into `buffer` of the same size, keeping its texture: a new
+/// buffer each frame would make a new texture each frame.
+fn upload(buffer: &mut MemoryRenderBuffer, canvas: &Canvas) {
+    let size = (canvas.width, canvas.height);
+    let mut context = buffer.render();
+    let _ = context.draw(|memory| {
+        let n = memory.len().min(canvas.pixels.len());
+        memory[..n].copy_from_slice(&canvas.pixels[..n]);
+        Ok::<_, ()>(vec![Rectangle::from_size(size.into())])
+    });
+}
+
+/// The smallest square around what is drawn on `canvas`, centred on it,
+/// and the height of what is drawn (for sizing).
+fn ink_square(canvas: &Canvas) -> (Canvas, i32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (canvas.width, canvas.height, -1, -1);
+    for y in 0..canvas.height {
+        for x in 0..canvas.width {
+            if canvas.pixels[((y * canvas.width + x) * 4 + 3) as usize] > 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 {
+        let copy = Canvas {
+            width: canvas.width,
+            height: canvas.height,
+            pixels: canvas.pixels.clone(),
+        };
+        return (copy, canvas.height);
+    }
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    let side = w.max(h) + 2;
+    let mut square = Canvas::new(side, side);
+    let (ox, oy) = ((side - w) / 2, (side - h) / 2);
+    for y in 0..h {
+        let from = (((y0 + y) * canvas.width + x0) * 4) as usize;
+        let to = (((oy + y) * side + ox) * 4) as usize;
+        square.pixels[to..to + (w * 4) as usize]
+            .copy_from_slice(&canvas.pixels[from..from + (w * 4) as usize]);
+    }
+    (square, h)
+}
+
 /// A placeholder icon: the app's initial on a disc.
 fn initial_tile(name: &str, colors: &Colors) -> Vec<u8> {
     let side = ICON_SIZE as i32;
@@ -806,9 +879,12 @@ fn initial_tile(name: &str, colors: &Colors) -> Vec<u8> {
         let x = (small_side - title.measure(&initial)) / 2;
         let baseline = (small_side + title.ascent) / 2 - 1;
         small.text(title, &initial, x, baseline, colors.text, font.coverage);
-        let size = f64::from(side) * 0.55;
+        // Scale the letter's ink, not its line box: the cap fills about
+        // 40% of the tile, like the glyph on an app icon.
+        let (ink, ink_height) = ink_square(&small);
+        let size = f64::from(side) * 0.42 * f64::from(ink.width) / f64::from(ink_height.max(1));
         let at = (f64::from(side) - size) / 2.0;
-        blit_scaled(&mut canvas, &small.pixels, small_side as u32, at, at, size);
+        blit_scaled(&mut canvas, &ink.pixels, ink.width as u32, at, at, size);
     }
     canvas.pixels
 }

@@ -18,7 +18,7 @@ const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
 /// A decoded icon: premultiplied BGRA, `ICON_SIZE` square.
 #[derive(Debug, Clone)]
 pub struct Icon {
-    pub pixels: Vec<u8>,
+    pub pixels: std::sync::Arc<[u8]>,
 }
 
 /// One theme: its directories, best size first, and its parents.
@@ -228,7 +228,7 @@ pub fn decode(path: &Path) -> Option<Icon> {
         decode_raster(&data)?
     };
     Some(Icon {
-        pixels: rgba_to_bgra(rgba),
+        pixels: rgba_to_bgra(rgba).into(),
     })
 }
 

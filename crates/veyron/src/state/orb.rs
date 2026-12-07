@@ -18,8 +18,9 @@
 //!   of the lite edition does.
 //!
 //! Everything is drawn on the CPU with the built-in font, like the menu. The
-//! sway wakes the loop 25 times a second, and stops while a window is in
-//! fullscreen.
+//! sway wakes the loop 25 times a second only while something happens near
+//! the sphere: it settles a few seconds later (an idle compositor then
+//! sleeps), and stops while a window is in fullscreen.
 
 mod icons;
 mod lamp;
@@ -56,6 +57,15 @@ const BREATHE: f64 = 0.035;
 const BREATHE_PERIOD: f64 = 3.1;
 /// Frames while the sphere only sways; while something else moves.
 const SWAY_FRAME: Duration = Duration::from_millis(40);
+/// The sphere sways this long after the last thing that happened near it,
+/// then settles in `SWAY_FADE` seconds and holds still. Motion that never
+/// ends pulls the eye all day and keeps the compositor awake for nothing.
+const SWAY_AWAKE: Duration = Duration::from_secs(6);
+const SWAY_FADE: f64 = 0.9;
+/// The pointer coming this close (pixels from the sphere's edge) wakes it.
+const WAKE_REACH: f64 = 90.0;
+/// A press squeezes the sphere a little, so it answers at once.
+const PRESS_SCALE: f64 = 0.92;
 const FRAME: Duration = Duration::from_millis(16);
 /// Stretching the sphere: how far at most, and how much of the drag.
 const STRETCH_MAX: f64 = 20.0;
@@ -87,12 +97,26 @@ const JELLY: SpringConfig = SpringConfig {
     damping: 13.0,
     mass: 1.0,
 };
-/// Panels open and fold quickly, with a hint of overshoot.
+/// Panels open quickly, with a hint of overshoot...
 const OPEN: SpringConfig = SpringConfig {
     stiffness: 300.0,
     damping: 25.0,
     mass: 1.0,
 };
+/// ...and fold back faster, without one: leaving should never wait.
+const CLOSE: SpringConfig = SpringConfig {
+    stiffness: 460.0,
+    damping: 43.0,
+    mass: 1.0,
+};
+
+fn panel_spring(open: bool) -> &'static SpringConfig {
+    if open {
+        &OPEN
+    } else {
+        &CLOSE
+    }
+}
 
 /// The power panel, in the order of the specification.
 const POWER: [MenuAction; 4] = [
@@ -168,17 +192,18 @@ impl Panel {
     }
 
     fn moving(&self) -> bool {
-        !self.grow.is_settled(self.target(), &OPEN)
+        !self.grow.is_settled(self.target(), panel_spring(self.open))
     }
 
     /// Advance; returns whether it moved.
     fn step(&mut self, dt: f64) -> bool {
         let target = self.target();
-        if self.grow.is_settled(target, &OPEN) {
+        let spring = panel_spring(self.open);
+        if self.grow.is_settled(target, spring) {
             return false;
         }
-        self.grow.step(target, dt, &OPEN);
-        if self.grow.is_settled(target, &OPEN) {
+        self.grow.step(target, dt, spring);
+        if self.grow.is_settled(target, spring) {
             self.grow.set_position(target);
         }
         true
@@ -198,6 +223,10 @@ pub struct Orb {
     last_tick: Instant,
     /// A fullscreen window: the sphere holds still.
     paused: bool,
+    /// The sphere sways until then (see `SWAY_AWAKE`).
+    awake_until: Instant,
+    /// How much it sways now: 0 (still) to 1, eased in and out.
+    sway: f64,
     stretch: (Spring, Spring),
     held: Option<Held>,
     sphere: MemoryRenderBuffer,
@@ -237,6 +266,8 @@ impl Default for Orb {
             started: now,
             last_tick: now,
             paused: false,
+            awake_until: now + SWAY_AWAKE,
+            sway: 0.0,
             stretch: (Spring::new(0.0), Spring::new(0.0)),
             held: None,
             sphere: empty_buffer(),
@@ -342,6 +373,7 @@ impl Orb {
     /// The `orb-menu` action (a super+shift tap): the second menu.
     pub fn toggle_second(&mut self) {
         if self.enabled() {
+            self.wake(Instant::now());
             self.second.open = !self.second.open;
             self.second_hover = None;
             self.sphere_dirty = true;
@@ -354,6 +386,7 @@ impl Orb {
     /// The `launcher` action (a super tap): the app launcher.
     pub fn toggle_launcher(&mut self, now: Instant) {
         if self.enabled() {
+            self.wake(now);
             self.launcher.toggle(now);
             self.launcher_leave = None;
             if self.launcher.is_open() {
@@ -374,8 +407,19 @@ impl Orb {
         menu.host(self.rest_center());
     }
 
-    fn sway_active(&self) -> bool {
+    /// Whether the sphere may sway at all.
+    fn sway_allowed(&self) -> bool {
         self.enabled() && self.config.sway && !self.paused
+    }
+
+    /// Whether the sway needs frames: awake, or still settling.
+    fn swaying(&self, now: Instant) -> bool {
+        self.sway_allowed() && (self.sway > 0.0 || now < self.awake_until)
+    }
+
+    /// Something happened near the sphere: it sways again for a while.
+    fn wake(&mut self, now: Instant) {
+        self.awake_until = now + SWAY_AWAKE;
     }
 
     fn rest_center(&self) -> Point<f64, Logical> {
@@ -389,21 +433,41 @@ impl Orb {
 
     fn sphere_center(&self, now: Instant) -> Point<f64, Logical> {
         let rest = self.rest_center();
-        if !self.sway_active() {
+        let amount = self.sway_amount();
+        if amount <= 0.0 {
             return rest;
         }
         let t = self.seconds(now) * std::f64::consts::TAU / SWAY_PERIOD;
         Point::from((
-            rest.x + SWAY_X * t.sin(),
-            rest.y + SWAY_Y * (2.0 * t).sin() / 2.0,
+            rest.x + amount * SWAY_X * t.sin(),
+            rest.y + amount * SWAY_Y * (2.0 * t).sin() / 2.0,
         ))
     }
 
-    fn breathe(&self, now: Instant) -> f64 {
-        if !self.sway_active() {
-            return 1.0;
+    /// The sway's strength, eased so it starts and settles softly.
+    fn sway_amount(&self) -> f64 {
+        if !self.sway_allowed() {
+            return 0.0;
         }
-        1.0 + BREATHE * (self.seconds(now) * std::f64::consts::TAU / BREATHE_PERIOD).sin()
+        let s = self.sway.clamp(0.0, 1.0);
+        s * s * (3.0 - 2.0 * s)
+    }
+
+    /// The sphere's scale: breathing, and squeezed while pressed.
+    fn breathe(&self, now: Instant) -> f64 {
+        let pressed = match &self.held {
+            Some(Held::Sphere { moved: false, .. }) => PRESS_SCALE,
+            _ => 1.0,
+        };
+        let amount = self.sway_amount();
+        if amount <= 0.0 {
+            return pressed;
+        }
+        pressed
+            * (1.0
+                + amount
+                    * BREATHE
+                    * (self.seconds(now) * std::f64::consts::TAU / BREATHE_PERIOD).sin())
     }
 
     fn on_sphere(&self, point: Point<f64, Logical>, now: Instant) -> bool {
@@ -517,8 +581,10 @@ impl Orb {
         }
         redraw |= self.second.step(dt);
         redraw |= self.power.step(dt);
-        let center = self.sphere_center(now);
-        let top = self.rest_center().y + self.config.radius + 12.0;
+        // The lamp aims at the sphere at rest: the sway is a few pixels,
+        // and a steady point keeps the lamp's picture (and texture) one size.
+        let center = self.rest_center();
+        let top = center.y + self.config.radius + 12.0;
         self.launcher.place(self.output, top, (center.x, center.y));
         redraw |= self.launcher.tick(now, dt);
         // The pointer resting on the sphere's corner opens the launcher;
@@ -640,7 +706,27 @@ impl Orb {
             self.redraw_pills();
             redraw = true;
         }
-        if self.sway_active() {
+        // The sway eases in while awake and settles once it is not.
+        if self.paused {
+            self.sway = 0.0;
+        } else {
+            let target = if self.sway_allowed() && now < self.awake_until {
+                1.0
+            } else {
+                0.0
+            };
+            if self.sway != target {
+                let step = dt / SWAY_FADE;
+                self.sway = if target > self.sway {
+                    (self.sway + step).min(target)
+                } else {
+                    (self.sway - step).max(target)
+                };
+                // The last step back to rest needs its frame too.
+                redraw = true;
+            }
+        }
+        if self.sway_amount() > 0.0 {
             redraw = true;
         }
         redraw
@@ -661,7 +747,7 @@ impl Orb {
         let mut sooner = |candidate: Duration| {
             wait = Some(wait.map_or(candidate, |current| current.min(candidate)));
         };
-        if self.sway_active() {
+        if self.swaying(now) {
             sooner(SWAY_FRAME);
         }
         for at in [self.dashboard_leave, self.power_leave, self.launcher_leave]
@@ -724,6 +810,13 @@ impl Orb {
             return true;
         }
         let mut redraw = self.launcher.pointer_moved(point, now);
+
+        // The pointer coming near wakes the sphere's sway.
+        let center = self.rest_center();
+        if (point.x - center.x).hypot(point.y - center.y) <= self.config.radius + WAKE_REACH {
+            redraw |= !self.swaying(now);
+            self.wake(now);
+        }
 
         // The sphere's corner (expanded state): resting there opens the
         // launcher.
@@ -805,6 +898,7 @@ impl Orb {
         }
         if self.on_sphere(point, now) {
             self.corner_since = None;
+            self.wake(now);
             self.held = Some(Held::Sphere {
                 start: point,
                 at: now,
@@ -1003,8 +1097,10 @@ impl Orb {
         Colors::from_palette(self.palette.as_ref())
     }
 
-    /// The sphere: lit from the top left, with a soft glow, stretched along
-    /// the drag like the lite edition's dot.
+    /// The sphere: a soft pearl lit from the top left (the accent where the
+    /// light falls, the container colour in the shade), resting on a soft
+    /// shadow, stretched along the drag like the lite edition's dot. The
+    /// accent glow around it says the second menu is open.
     fn redraw_sphere(&mut self) {
         self.sphere_dirty = false;
         let colors = self.colors();
@@ -1022,25 +1118,37 @@ impl Orb {
         let minor = (radius * radius / major).max(radius * 0.55);
         let c = f64::from(side) / 2.0;
         let (cx, cy) = (c + sx / 2.0, c + sy / 2.0);
-        let base = if self.second.open {
-            colors.accent
+        let (lit, shade) = (colors.accent, colors.dot);
+        let glow = if self.second.open {
+            Some(colors.ring)
         } else {
-            colors.dot
+            None
         };
-        let glow = colors.ring;
         // Light from the top left, towards the viewer.
-        let light = normalize((-0.45, -0.55, 0.7));
+        let light = normalize((-0.45, -0.6, 0.66));
+        // Signed distance (pixels, negative inside) to the stretched
+        // ellipse, and the normalised position on it.
+        let ellipse = |px: f64, py: f64| {
+            let along = px * ux + py * uy;
+            let across = -px * uy + py * ux;
+            let (a, b) = (along / major, across / minor);
+            let normalized = a.hypot(b);
+            ((normalized - 1.0) * minor, a, b, normalized)
+        };
+        let shadow = [0.0, 0.0, 0.0, 1.0];
         for y in 0..side {
             for x in 0..side {
                 let (px, py) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
-                let along = px * ux + py * uy;
-                let across = -px * uy + py * ux;
-                let (a, b) = (along / major, across / minor);
-                let normalized = a.hypot(b);
-                let distance = (normalized - 1.0) * minor;
-                if distance > 0.0 {
-                    let halo = 0.55 * (-distance / 3.0).exp();
-                    canvas.blend(x, y, glow, halo as f32);
+                let (distance, a, b, normalized) = ellipse(px, py);
+                if distance > -1.0 {
+                    // A soft shadow below, a little to the right.
+                    let (below, _, _, _) = ellipse(px - 0.6, py - 2.2);
+                    let fall = 0.34 * (-(below.max(0.0)) / 2.6).exp();
+                    canvas.blend(x, y, shadow, fall as f32);
+                    if let Some(glow) = glow {
+                        let halo = 0.9 * (-(distance.max(0.0)) / 3.5).exp();
+                        canvas.blend(x, y, glow, halo as f32);
+                    }
                     if distance > 1.0 {
                         continue;
                     }
@@ -1049,26 +1157,24 @@ impl Orb {
                 let (u, v) = (a * ux - b * uy, a * uy + b * ux);
                 let z = (1.0 - u * u - v * v).max(0.0).sqrt();
                 let diffuse = (u * light.0 + v * light.1 + z * light.2).max(0.0);
-                let specular = diffuse.powi(28);
-                let shade = 0.5 + 0.62 * diffuse;
-                let mut color = [
-                    (base[0] as f64 * shade + specular * 0.55).min(1.0) as f32,
-                    (base[1] as f64 * shade + specular * 0.55).min(1.0) as f32,
-                    (base[2] as f64 * shade + specular * 0.55).min(1.0) as f32,
-                    1.0,
-                ];
-                // A darker rim gives the edge some depth.
-                let rim = (normalized - 0.82).max(0.0) / 0.18;
-                for channel in color.iter_mut().take(3) {
-                    *channel *= (1.0 - 0.25 * rim) as f32;
+                // Accent where the light falls, container in the shade.
+                let t = (diffuse * diffuse * 0.85).min(1.0);
+                // A broad, soft sheen instead of a hard plastic glint.
+                let sheen = diffuse.powi(10) * 0.22;
+                // The edge darkens a little, so the ball reads round.
+                let edge = 1.0 - 0.18 * ((normalized - 0.78).max(0.0) / 0.22);
+                let mut color = [0.0f32; 4];
+                for (i, channel) in color.iter_mut().take(3).enumerate() {
+                    let mixed = f64::from(shade[i]) + (f64::from(lit[i]) - f64::from(shade[i])) * t;
+                    *channel = ((mixed * edge) + sheen).min(1.0) as f32;
                 }
+                color[3] = 1.0;
                 canvas.blend(x, y, color, (0.5 - distance).clamp(0.0, 1.0) as f32);
             }
         }
         self.sphere = buffer_from(&canvas);
     }
 
-    /// The second menu: `[[menu.orb.items]]`, or a note that none are set.
     fn redraw_second(&mut self) {
         self.second.dirty = false;
         let Some(font) = font() else {
@@ -1406,17 +1512,57 @@ mod tests {
 
     #[test]
     fn the_sphere_sways_and_holds_still_in_fullscreen() {
-        let (mut orb, _) = orb_with(MenuMode::Compact, Vec::new());
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
         let rest = orb.rest_center();
-        let at = orb.started + Duration::from_millis(1100);
+        let mut at = orb.started;
+        while at < orb.started + Duration::from_millis(1300) {
+            at += Duration::from_millis(40);
+            orb.tick(at, &mut menu);
+        }
         let swaying = orb.sphere_center(at);
-        assert!((swaying.x - rest.x).abs() > 1.0, "it moves");
+        assert!(
+            (swaying - rest).x.abs() > 0.5 || (swaying - rest).y.abs() > 0.5,
+            "it moves"
+        );
         assert!((swaying.x - rest.x).abs() <= SWAY_X + 1e-9);
         assert_eq!(orb.next_wake(at), Some(SWAY_FRAME));
         orb.set_paused(true);
         assert_eq!(orb.sphere_center(at), rest);
         assert_eq!(orb.next_wake(at), None);
         assert!(orb.config.radius > 9.0, "bigger than the lite dot");
+    }
+
+    #[test]
+    fn the_sway_settles_when_nothing_happens_and_the_pointer_wakes_it() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        let rest = orb.rest_center();
+        let mut at = orb.started;
+        let end = orb.started + SWAY_AWAKE + Duration::from_secs(2);
+        while at < end {
+            at += Duration::from_millis(40);
+            orb.tick(at, &mut menu);
+        }
+        // Asleep: at rest, and the compositor may sleep too.
+        assert_eq!(orb.sphere_center(at), rest);
+        assert_eq!(orb.next_wake(at), None);
+        assert!(!orb.tick(at + Duration::from_millis(40), &mut menu));
+        // The pointer far away changes nothing; near, it wakes the sway.
+        let far = Point::from((900.0, 600.0));
+        orb.pointer_moved(far, at, &mut menu);
+        assert_eq!(orb.next_wake(at), None);
+        let near = Point::from((rest.x + 60.0, rest.y + 40.0));
+        assert!(orb.pointer_moved(near, at, &mut menu));
+        assert_eq!(orb.next_wake(at), Some(SWAY_FRAME));
+    }
+
+    #[test]
+    fn a_press_squeezes_the_sphere() {
+        let (mut orb, _) = orb_with(MenuMode::Compact, Vec::new());
+        orb.config.sway = false;
+        let now = orb.started;
+        assert_eq!(orb.breathe(now), 1.0);
+        orb.press(orb.rest_center(), now);
+        assert_eq!(orb.breathe(now), PRESS_SCALE);
     }
 
     #[test]

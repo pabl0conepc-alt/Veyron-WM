@@ -29,22 +29,43 @@ fn row_progress(progress: f64, v: f64) -> f64 {
 /// Draw `source` (the panel as it is fully open, its top-left corner at
 /// `at` on screen) as it looks `progress` (0 inside the point, 1 open) of
 /// the way out of `origin`. Returns the picture and where it goes.
+#[cfg(test)]
 pub fn genie(
     source: &Canvas,
     at: (f64, f64),
     origin: (f64, f64),
     progress: f64,
 ) -> (Canvas, Frame) {
+    let mut canvas = Canvas::new(1, 1);
+    let frame = genie_into(&mut canvas, source, at, origin, progress);
+    (canvas, frame)
+}
+
+/// [`genie`] into a canvas kept between frames: the lamp runs every frame
+/// while the panel moves, so it reuses the memory instead of allocating a
+/// picture the height of the screen each time.
+pub fn genie_into(
+    canvas: &mut Canvas,
+    source: &Canvas,
+    at: (f64, f64),
+    origin: (f64, f64),
+    progress: f64,
+) -> Frame {
     let (w, h) = (f64::from(source.width), f64::from(source.height));
     // The picture spans the panel and the point.
     let x0 = at.0.min(origin.0).floor();
     let y0 = at.1.min(origin.1).floor();
     let x1 = (at.0 + w).max(origin.0).ceil();
     let y1 = (at.1 + h).max(origin.1).ceil();
-    let mut canvas = Canvas::new((x1 - x0) as i32 + 1, (y1 - y0) as i32 + 1);
+    canvas.width = (x1 - x0) as i32 + 1;
+    canvas.height = (y1 - y0) as i32 + 1;
+    canvas.pixels.clear();
+    canvas
+        .pixels
+        .resize((canvas.width * canvas.height * 4) as usize, 0);
     let frame = Frame { x: x0, y: y0 };
     if progress <= 0.0 {
-        return (canvas, frame);
+        return frame;
     }
 
     // Where a source row (0 top, 1 bottom) lands: its top edge and centre,
@@ -58,44 +79,48 @@ pub fn genie(
         (top, center, width, e)
     };
 
+    let (cw, ch) = (canvas.width, canvas.height);
+    let mut next = place(0.0);
     for row in 0..source.height {
-        let (top, center, width, e) = place(f64::from(row));
-        let (bottom, _, _, _) = place(f64::from(row + 1));
+        let (top, center, width, e) = next;
+        next = place(f64::from(row + 1));
         if e <= 0.0 {
             continue;
         }
-        let fade = (e * 1.6).min(1.0) as f32;
-        let first = (top - y0).floor() as i32;
-        let last = ((bottom - y0).ceil() as i32 - 1).max(first);
+        // Fade in fixed point: 0..=256.
+        let fade = ((e * 1.6).min(1.0) * 256.0).round() as u32;
+        let first = ((top - y0).floor() as i32).max(0);
+        let last = ((next.0 - y0).ceil() as i32 - 1).max(first).min(ch - 1);
         let left = center - width / 2.0;
-        let scale = width / w;
+        let step = w / width;
+        let start = ((left - x0).floor() as i32).max(0);
+        let end = ((left + width - x0).ceil() as i32).min(cw);
+        let source_row =
+            &source.pixels[(row * source.width * 4) as usize..][..(source.width * 4) as usize];
         for y in first..=last {
-            let start = (left - x0).floor() as i32;
-            let end = (left + width - x0).ceil() as i32;
+            let line = &mut canvas.pixels[(y * cw * 4) as usize..][..(cw * 4) as usize];
             for x in start..end {
                 // The source pixel under this one.
-                let sx = ((f64::from(x) + x0 + 0.5 - left) / scale).floor() as i32;
+                let sx = ((f64::from(x) + x0 + 0.5 - left) * step) as i32;
                 if sx < 0 || sx >= source.width {
                     continue;
                 }
-                let index = ((row * source.width + sx) * 4) as usize;
-                let pixel = &source.pixels[index..index + 4];
-                let alpha = f32::from(pixel[3]) / 255.0;
-                if alpha <= 0.0 {
+                let s = &source_row[(sx * 4) as usize..][..4];
+                if s[3] == 0 {
                     continue;
                 }
-                // The source is premultiplied; `blend` takes straight colour.
-                let color = [
-                    f32::from(pixel[2]) / 255.0 / alpha,
-                    f32::from(pixel[1]) / 255.0 / alpha,
-                    f32::from(pixel[0]) / 255.0 / alpha,
-                    alpha,
-                ];
-                canvas.blend(x, y, color, fade);
+                let d = &mut line[(x * 4) as usize..][..4];
+                // Premultiplied "over", faded.
+                let alpha = (u32::from(s[3]) * fade) >> 8;
+                let keep = 255 - alpha;
+                for channel in 0..4 {
+                    let src = (u32::from(s[channel]) * fade) >> 8;
+                    d[channel] = (src + (u32::from(d[channel]) * keep + 127) / 255).min(255) as u8;
+                }
             }
         }
     }
-    (canvas, frame)
+    frame
 }
 
 #[cfg(test)]
