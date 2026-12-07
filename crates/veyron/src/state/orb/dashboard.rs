@@ -13,10 +13,8 @@ use std::time::{Duration, Instant};
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use veyron_core::motion::{Spring, SpringConfig};
 
-use super::super::menu::{
-    buffer_from, empty_buffer, format_age, format_duration, read_stats, Colors, Stats,
-};
-use super::{capitalize, centered, fill, hanging, row_in, FILLET, PADDING};
+use super::super::menu::{empty_buffer, format_age, format_duration, read_stats, Colors, Stats};
+use super::{capitalize, centered, fill_in, hanging, row_in, upload, Cached, FILLET, PADDING};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
 pub const HEIGHT: i32 = 196;
@@ -45,18 +43,15 @@ pub struct Dashboard {
     rings: [Spring; 3],
     notes: Vec<(String, Instant)>,
     pub buffer: MemoryRenderBuffer,
+    /// The size of the picture in `buffer`.
+    drawn: (i32, i32),
     /// The empty panel, kept: only the cards change from frame to frame.
-    background: Option<Background>,
+    background: Option<Cached>,
+    /// The panel with its empty cards, once they are all in: then only the
+    /// rings and the words are drawn each frame.
+    with_cards: Option<Cached>,
     /// Which cards show (`[menu.orb]`).
     cards: [bool; 3],
-}
-
-struct Background(Canvas);
-
-impl std::fmt::Debug for Background {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Background({}×{})", self.0.width, self.0.height)
-    }
 }
 
 impl Default for Dashboard {
@@ -68,7 +63,9 @@ impl Default for Dashboard {
             rings: [Spring::new(0.0), Spring::new(0.0), Spring::new(0.0)],
             notes: Vec::new(),
             buffer: empty_buffer(),
+            drawn: (0, 0),
             background: None,
+            with_cards: None,
             cards: [true; 3],
         }
     }
@@ -77,12 +74,14 @@ impl Default for Dashboard {
 impl Dashboard {
     pub fn restyle(&mut self) {
         self.background = None;
+        self.with_cards = None;
     }
 
     pub fn set_cards(&mut self, cards: [bool; 3]) {
         if cards != self.cards {
             self.cards = cards;
             self.background = None;
+            self.with_cards = None;
         }
     }
 
@@ -187,14 +186,6 @@ impl Dashboard {
         let display = font.display();
         let pt = crate::notify::portuguese();
         let width = self.width();
-        let background = self.background.get_or_insert_with(|| {
-            Background(hanging(width, HEIGHT, true, true, colors.background))
-        });
-        let mut canvas = Canvas {
-            width: background.0.width,
-            height: background.0.height,
-            pixels: background.0.pixels.clone(),
-        };
         let top = PADDING - 2;
         let card_h = HEIGHT - top - PADDING;
         let mut card_color = colors.track;
@@ -209,19 +200,45 @@ impl Dashboard {
             }
         }
 
+        let card_box = |canvas: &mut Canvas, x: i32, w: i32, rise: i32, color: [f32; 4]| {
+            let (x0, y0) = (x as f32, (top + rise) as f32);
+            let (x1, y1) = (x0 + w as f32, y0 + card_h as f32);
+            fill_in(canvas, (x0, y0, x1, y1), color, |px, py| {
+                0.5 - rounded_rect(px, py, x0, y0, x1, y1, CARD_RADIUS)
+            });
+        };
+        let background = self
+            .background
+            .get_or_insert_with(|| Cached(hanging(width, HEIGHT, true, true, colors.background)));
+        let all_in = place
+            .iter()
+            .enumerate()
+            .all(|(order, _)| row_in(open, progress, order) >= 1.0);
+        let mut canvas = if all_in {
+            self.with_cards
+                .get_or_insert_with(|| {
+                    let mut canvas = background.copy();
+                    for &(_, x, w) in &place {
+                        card_box(&mut canvas, x, w, 0, card_color);
+                    }
+                    Cached(canvas)
+                })
+                .copy()
+        } else {
+            background.copy()
+        };
+
         for (order, &(index, x, w)) in place.iter().enumerate() {
             let shown = row_in(open, progress, order) as f32;
             if shown <= 0.0 {
                 continue;
             }
             let rise = ((1.0 - shown) * 10.0) as i32;
-            let mut card = card_color;
-            card[3] *= shown;
-            let (x0, y0) = (x as f32, (top + rise) as f32);
-            let (x1, y1) = (x0 + w as f32, y0 + card_h as f32);
-            fill(&mut canvas, card, |px, py| {
-                0.5 - rounded_rect(px, py, x0, y0, x1, y1, CARD_RADIUS)
-            });
+            if !all_in {
+                let mut card = card_color;
+                card[3] *= shown;
+                card_box(&mut canvas, x, w, rise, card);
+            }
             let fade = |mut color: [f32; 4]| {
                 color[3] *= shown;
                 color
@@ -368,7 +385,7 @@ impl Dashboard {
                 }
             }
         }
-        self.buffer = buffer_from(&canvas);
+        upload(&mut self.buffer, &mut self.drawn, &canvas);
     }
 }
 
@@ -380,7 +397,9 @@ fn ring(canvas: &mut Canvas, cx: f32, cy: f32, value: f32, color: [f32; 4]) {
     let end = (sweep - 90.0).to_radians();
     let (ex, ey) = (cx + radius * end.cos(), cy + radius * end.sin());
     let (sx, sy) = (cx, cy - radius);
-    fill(canvas, color, |px, py| {
+    let reach = RING + 1.0;
+    let near = (cx - reach, cy - reach, cx + reach, cy + reach);
+    fill_in(canvas, near, color, |px, py| {
         let (dx, dy) = (px - cx, py - cy);
         let band = (dx.hypot(dy) - radius).abs() - STROKE / 2.0;
         let mut angle = dx.atan2(-dy).to_degrees();
