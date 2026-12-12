@@ -49,7 +49,8 @@ pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, Volum
 pub use camera::Camera;
 pub use config::{
     AudioBackend, Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode,
-    Modifiers, OrbConfig, OrbItem, OsdConfig, OsdStyle, WallpaperConfig, WorkspacePreset,
+    Modifiers, OrbConfig, OrbItem, OsdConfig, OsdStyle, SphereStyle, WallpaperConfig,
+    WorkspacePreset,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

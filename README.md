@@ -553,6 +553,9 @@ The full edition replaces the dot with a bigger sphere that sways and
 breathes gently in the top-left corner (it holds still while a window is in
 fullscreen). The lite edition keeps the dot described above.
 
+- **The sphere's look** (`[menu.orb] style`): `liquid` (a glossy drop in
+  three colours of the theme, the default), `pearl` (glass), `flat` (a
+  Material You disc with a soft halo) or `classic`.
 - **Compact** (`mode = "compact"`): only the sphere; the pieces below come
   down from the top edge on demand (see hiding).
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three

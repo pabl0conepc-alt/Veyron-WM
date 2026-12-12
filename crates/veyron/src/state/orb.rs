@@ -1601,11 +1601,27 @@ impl Orb {
         let minor = (radius * radius / major).max(radius * 0.55);
         let c = f64::from(side) / 2.0;
         let (cx, cy) = (c + ox + sx / 2.0, c + oy + sy / 2.0);
-        let (lit, shade) = (colors.accent, colors.dot);
+        let style = self.config.style;
+        let role = |name: &str, fallback: [f32; 4]| {
+            self.palette
+                .as_ref()
+                .and_then(|palette| palette.rgba(name))
+                .unwrap_or(fallback)
+        };
+        let tones = Tones {
+            lit: colors.accent,
+            shade: colors.dot,
+            second: role("tertiary", [0.94, 0.72, 0.78, 1.0]),
+            third: role("secondary", [0.8, 0.76, 0.86, 1.0]),
+        };
+        // The flat disc keeps a faint halo of its own; the others glow only
+        // under the pointer.
         // The accent glow: full while the second menu is open, a hint
         // under the pointer.
         let glow_strength = if self.second.open {
             1.0
+        } else if self.config.style == veyron_core::SphereStyle::Flat {
+            0.3 + 0.45 * self.swell.position() / 100.0
         } else {
             0.45 * self.swell.position() / 100.0
         };
@@ -1643,18 +1659,14 @@ impl Orb {
                 let (u, v) = (a * ux - b * uy, a * uy + b * ux);
                 let z = (1.0 - u * u - v * v).max(0.0).sqrt();
                 let diffuse = (u * light.0 + v * light.1 + z * light.2).max(0.0);
-                // Accent where the light falls, container in the shade.
-                let t = (diffuse * diffuse * 0.85).min(1.0);
-                // A broad, soft sheen instead of a hard plastic glint.
-                let sheen = diffuse.powi(10) * 0.22;
-                // The edge darkens a little, so the ball reads round.
-                let edge = 1.0 - 0.18 * ((normalized - 0.78).max(0.0) / 0.22);
-                let mut color = [0.0f32; 4];
-                for (i, channel) in color.iter_mut().take(3).enumerate() {
-                    let mixed = f64::from(shade[i]) + (f64::from(lit[i]) - f64::from(shade[i])) * t;
-                    *channel = ((mixed * edge) + sheen).min(1.0) as f32;
-                }
-                color[3] = 1.0;
+                let surface = Surface {
+                    u,
+                    v,
+                    z,
+                    diffuse,
+                    normalized,
+                };
+                let color = sphere_color(style, &surface, &tones);
                 canvas.blend(x, y, color, (0.5 - distance).clamp(0.0, 1.0) as f32);
             }
         }
@@ -2130,6 +2142,123 @@ pub(super) fn fill_in(
             if amount > 0.0 {
                 canvas.blend(x, y, color, amount);
             }
+        }
+    }
+}
+
+/// Where a pixel sits on the sphere: the surface normal (`u`, `v`, `z`),
+/// how much light falls there and how far from the centre it is (0 to 1).
+struct Surface {
+    u: f64,
+    v: f64,
+    z: f64,
+    diffuse: f64,
+    normalized: f64,
+}
+
+/// The theme colours a sphere is made of.
+struct Tones {
+    lit: [f32; 4],
+    shade: [f32; 4],
+    second: [f32; 4],
+    third: [f32; 4],
+}
+
+fn lerp(a: [f32; 4], b: [f32; 4], t: f64) -> [f64; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t)
+}
+
+/// A stronger version of a (pastel) theme colour: pushed away from its own
+/// grey by `amount` and brought to a middle lightness.
+fn vivid(color: [f32; 4], amount: f64, lightness: f64) -> [f32; 4] {
+    let rgb = [0, 1, 2].map(|i| f64::from(color[i]));
+    let grey = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    let scale = lightness / grey.max(0.05);
+    let mut out = [0.0f32; 4];
+    for i in 0..3 {
+        let pushed = grey + (rgb[i] - grey) * amount;
+        out[i] = (pushed * scale).clamp(0.0, 1.0) as f32;
+    }
+    out[3] = 1.0;
+    out
+}
+
+fn opaque(rgb: [f64; 3]) -> [f32; 4] {
+    [
+        rgb[0].clamp(0.0, 1.0) as f32,
+        rgb[1].clamp(0.0, 1.0) as f32,
+        rgb[2].clamp(0.0, 1.0) as f32,
+        1.0,
+    ]
+}
+
+/// The colour of one point of the sphere's surface.
+fn sphere_color(style: veyron_core::SphereStyle, s: &Surface, tones: &Tones) -> [f32; 4] {
+    use veyron_core::SphereStyle;
+    match style {
+        SphereStyle::Classic => {
+            // Accent where the light falls, container in the shade, a broad
+            // soft sheen and an edge that darkens a little.
+            let t = (s.diffuse * s.diffuse * 0.85).min(1.0);
+            let sheen = s.diffuse.powi(10) * 0.22;
+            let edge = 1.0 - 0.18 * ((s.normalized - 0.78).max(0.0) / 0.22);
+            opaque(lerp(tones.shade, tones.lit, t).map(|c| c * edge + sheen))
+        }
+        SphereStyle::Pearl => {
+            // Glass: the deep colour in the middle, lighter towards the rim
+            // (more surface seen edge-on), light passing through and
+            // gathering low on the far side, a soft highlight up left.
+            let deep = vivid(tones.lit, 2.4, 0.22);
+            let bright = vivid(tones.lit, 1.8, 0.55);
+            let fresnel = (1.0 - s.z).powf(1.8);
+            let mut rgb = lerp(deep, bright, 0.15 + 0.85 * fresnel);
+            let caustic = (-((s.u - 0.32).powi(2) + (s.v - 0.42).powi(2)) / 0.09).exp() * 0.35;
+            let highlight = (-((s.u + 0.36).powi(2) + (s.v + 0.42).powi(2)) / 0.035).exp() * 0.85;
+            let rim =
+                ((s.normalized - 0.86).max(0.0) / 0.14).powi(2) * (0.35 + 0.65 * (-s.v).max(0.0));
+            for (i, channel) in rgb.iter_mut().enumerate() {
+                let light = f64::from(bright[i]);
+                *channel += caustic * (light - *channel).max(0.0) + highlight + rim * 0.45;
+            }
+            opaque(rgb)
+        }
+        SphereStyle::Flat => {
+            // One colour, the faintest light from above, and a thin darker
+            // ring inside the edge that gives it a crisp outline.
+            let top = 0.06 * (-s.v);
+            let ring = if (0.8..0.9).contains(&s.normalized) {
+                0.9
+            } else {
+                1.0
+            };
+            opaque(lerp(tones.lit, tones.lit, 0.0).map(|c| (c + top) * ring))
+        }
+        SphereStyle::Liquid => {
+            // Three colours of the theme flowing diagonally, a glossy band
+            // over the top half and a darker bottom for depth.
+            let flow = ((s.u + s.v) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let (first, middle, last) = (
+                vivid(tones.second, 2.6, 0.5),
+                vivid(tones.lit, 2.6, 0.38),
+                vivid(tones.third, 2.6, 0.3),
+            );
+            let mut rgb = if flow < 0.5 {
+                lerp(first, middle, flow * 2.0)
+            } else {
+                lerp(middle, last, flow * 2.0 - 1.0)
+            };
+            let depth = 1.0 - 0.25 * s.v.max(0.0);
+            let gloss = if s.v < -0.05 {
+                let band = (-((s.v + 0.55).powi(2) / 0.06) - (s.u.powi(2) / 0.5)).exp();
+                band * 0.38
+            } else {
+                0.0
+            };
+            for channel in &mut rgb {
+                *channel = *channel * depth + gloss;
+            }
+            opaque(rgb)
         }
     }
 }
@@ -2641,9 +2770,69 @@ mod preview {
         orb.dashboard.redraw(&colors, true, 1.0, at);
         let size = (orb.dashboard.width() + 2 * FILLET as i32, dashboard::HEIGHT);
         save(&mut orb.dashboard.buffer, size, "dashboard");
-        orb.redraw_sphere(now);
+        // In the colours of the configuration in use, when there is one.
+        let theme = veyron_core::Config::load_or_default(&veyron_core::Config::default_path())
+            .map(|config| config.theme)
+            .unwrap_or_default();
+        orb.restyle(&theme.palette());
         let side = orb.sphere_side();
-        save(&mut orb.sphere, (side, side), "sphere");
+        for style in [
+            veyron_core::SphereStyle::Pearl,
+            veyron_core::SphereStyle::Flat,
+            veyron_core::SphereStyle::Liquid,
+            veyron_core::SphereStyle::Classic,
+        ] {
+            orb.config.style = style;
+            orb.config.radius = 40.0;
+            let side = orb.sphere_side();
+            orb.redraw_sphere(now);
+            save(
+                &mut orb.sphere,
+                (side, side),
+                &format!("sphere-{style:?}-big"),
+            );
+            orb.config.radius = 16.0;
+            let side = orb.sphere_side();
+            orb.redraw_sphere(now);
+            save(&mut orb.sphere, (side, side), &format!("sphere-{style:?}"));
+        }
+        let _ = side;
+        // The four side by side, big and at their real size, to compare.
+        if let Ok(dir) = std::env::var("VEYRON_PREVIEW") {
+            let names = ["Pearl", "Flat", "Liquid", "Classic"];
+            let open =
+                |name: String| image::open(format!("{dir}/{name}.png")).map(|i| i.to_rgba8());
+            if let Ok(pictures) = names
+                .iter()
+                .map(|name| {
+                    Ok((
+                        open(format!("sphere-{name}-big"))?,
+                        open(format!("sphere-{name}"))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, image::ImageError>>()
+            {
+                let cell = pictures[0].0.width() + 16;
+                let height = pictures[0].0.height() + pictures[0].1.height() + 24;
+                let mut sheet = image::RgbaImage::from_pixel(
+                    cell * 4 + 16,
+                    height,
+                    image::Rgba([38, 40, 48, 255]),
+                );
+                for (index, (big, small)) in pictures.iter().enumerate() {
+                    let x = 16 + cell * index as u32;
+                    image::imageops::overlay(&mut sheet, big, i64::from(x), 8);
+                    let sx = x + (big.width() - small.width()) / 2;
+                    image::imageops::overlay(
+                        &mut sheet,
+                        small,
+                        i64::from(sx),
+                        i64::from(big.height() + 12),
+                    );
+                }
+                sheet.save(format!("{dir}/esferas.png")).ok();
+            }
+        }
         let _ = &mut menu;
     }
 }
