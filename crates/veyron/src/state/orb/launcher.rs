@@ -1,8 +1,9 @@
 //! The sphere's app launcher: a tall panel down the left side of the screen
 //! that unrolls out of the sphere (the magic lamp) with the installed
-//! applications as a column of icons. Icons under the pointer grow and rise
-//! out of the panel like the macOS Dock; the one clicked recoils, the panel
-//! rolls back into the sphere and the application starts.
+//! applications as rows: the icon and the name beside it. A highlight glides
+//! behind the row under the pointer and its icon grows a little; the one
+//! clicked recoils, the panel rolls back into the sphere and the application
+//! starts.
 //!
 //! Applications and icons are read on a thread of their own the first time
 //! the launcher opens (and again when it opens after a while), so opening
@@ -42,17 +43,19 @@ use super::icons::{self, Icon, ICON_SIZE};
 use super::lamp;
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
-/// Panel width; icons at rest, the space each takes, and the padding.
-pub const PANEL_WIDTH: i32 = 92;
-const ICON: f64 = 46.0;
-const SLOT: f64 = 58.0;
-const PAD: f64 = 14.0;
-const RADIUS: f32 = 26.0;
-/// The Dock: how much an icon grows at most, how far the growth reaches
-/// (pixels), and how much of its growth it rises out of the panel.
-const MAGNIFY: f64 = 0.5;
-const REACH: f64 = 68.0;
-const RISE: f64 = 0.55;
+/// Panel width; icons at rest, the height of a row, and the padding.
+pub const PANEL_WIDTH: i32 = 224;
+const ICON: f64 = 38.0;
+const SLOT: f64 = 50.0;
+const PAD: f64 = 12.0;
+const RADIUS: f32 = 24.0;
+/// Space from the panel's edge to a row's highlight, and from the
+/// highlight's edge to the icon; between the icon and the name.
+const INSET: f64 = 8.0;
+const ICON_LEFT: f64 = INSET + 8.0;
+const LABEL_GAP: f64 = 12.0;
+/// The icon under the pointer grows this much.
+const GROW: f64 = 0.1;
 /// The clicked icon recoils to this size, this quickly.
 const RECOIL_SCALE: f64 = 0.8;
 const RECOIL: Duration = Duration::from_millis(110);
@@ -73,7 +76,8 @@ const SNAP: SpringConfig = SpringConfig {
     damping: 42.0,
     mass: 1.0,
 };
-/// The Dock's growth as the pointer comes and goes.
+/// The highlight's fade as the pointer comes and goes, and its glide from
+/// row to row.
 const HOVER: SpringConfig = SpringConfig {
     stiffness: 420.0,
     damping: 38.0,
@@ -94,12 +98,26 @@ impl std::fmt::Debug for Message {
     }
 }
 
-/// An application's picture: premultiplied BGRA, `ICON_SIZE` square.
+/// An application's picture: premultiplied BGRA, `ICON_SIZE` square, and
+/// its name, drawn once.
 #[derive(Debug)]
 struct Tile {
     buffer: MemoryRenderBuffer,
     /// Shared with the decoded icon: no copy per tile.
     pixels: Arc<[u8]>,
+    label: Option<Label>,
+}
+
+/// An app's name as a picture, for the screen and for the lamp's snapshot.
+struct Label {
+    buffer: MemoryRenderBuffer,
+    canvas: Canvas,
+}
+
+impl std::fmt::Debug for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Label({}×{})", self.canvas.width, self.canvas.height)
+    }
 }
 
 /// The panel with its icons at rest, as one picture for the lamp.
@@ -155,7 +173,11 @@ pub struct Launcher {
     warped_size: (i32, i32),
     warped_frame: lamp::Frame,
     warped_at: f64,
-    tooltip: Option<(usize, MemoryRenderBuffer, (i32, i32))>,
+    /// The row under the pointer, and where the highlight is (its centre).
+    hovered: Option<usize>,
+    glide: Spring,
+    highlight: MemoryRenderBuffer,
+    highlight_dirty: bool,
 }
 
 impl Default for Launcher {
@@ -189,7 +211,10 @@ impl Default for Launcher {
             warped_size: (0, 0),
             warped_frame: lamp::Frame { x: 0.0, y: 0.0 },
             warped_at: -1.0,
-            tooltip: None,
+            hovered: None,
+            glide: Spring::new(0.0),
+            highlight: empty_buffer(),
+            highlight_dirty: true,
         }
     }
 }
@@ -207,6 +232,7 @@ impl Launcher {
     pub fn restyle(&mut self, colors: Colors) {
         self.colors = Some(colors);
         self.background_dirty = true;
+        self.highlight_dirty = true;
         self.tiles.clear();
         self.snapshot = None;
     }
@@ -336,63 +362,39 @@ impl Launcher {
         point.x >= x && point.y >= y && point.x < x + w && point.y < y + h
     }
 
-    /// Where every visible icon is drawn: the Dock's growth around the
-    /// pointer pushes its neighbours apart while the icon under the pointer
-    /// stays under it.
+    /// Where every visible icon is drawn: one per row, the one under the
+    /// pointer a little larger.
     fn spots(&self, now: Instant) -> Vec<Spot> {
-        let (x, y, w, _) = self.panel_rect();
-        // The Dock's strength, 0–100 (the spring settles to half a unit).
+        let (x, y, _, _) = self.panel_rect();
         let strength = (self.hover.position() / 100.0).clamp(0.0, 1.0);
         let last = (self.first + self.rows()).min(self.apps.len());
-        let centers: Vec<f64> = (self.first..last)
-            .map(|index| y + PAD + SLOT / 2.0 + (index - self.first) as f64 * SLOT)
-            .collect();
-        let pointer_y = self.pointer.map(|point| point.y);
-        let extras: Vec<f64> = centers
-            .iter()
-            .map(|center| match pointer_y {
-                Some(py) if strength > 0.0 => {
-                    let distance = (py - center) / REACH;
-                    strength * MAGNIFY * (-distance * distance).exp()
+        (self.first..last)
+            .map(|index| {
+                let center = y + PAD + SLOT / 2.0 + (index - self.first) as f64 * SLOT;
+                let mut scale = if self.hovered == Some(index) {
+                    1.0 + GROW * strength
+                } else {
+                    1.0
+                };
+                if let Some((clicked, at)) = self.recoil {
+                    if clicked == index {
+                        let t = smooth(now.duration_since(at).as_secs_f64() / RECOIL.as_secs_f64());
+                        scale += (RECOIL_SCALE - scale) * t;
+                    }
                 }
-                _ => 0.0,
+                Spot {
+                    index,
+                    center: (x + ICON_LEFT + ICON / 2.0, center),
+                    size: ICON * scale,
+                }
             })
-            .collect();
-        // Extra height of each icon, and the shift that keeps the icon under
-        // the pointer in place.
-        let heights: Vec<f64> = extras.iter().map(|extra| extra * ICON).collect();
-        let anchor: f64 = match pointer_y {
-            Some(py) => centers
-                .iter()
-                .zip(&heights)
-                .map(|(center, height)| {
-                    height * ((py - (center - SLOT / 2.0)) / SLOT).clamp(0.0, 1.0)
-                })
-                .sum(),
-            None => 0.0,
-        };
-        let mut before = 0.0;
-        let mut spots = Vec::with_capacity(centers.len());
-        for (offset, ((center, extra), height)) in
-            centers.iter().zip(&extras).zip(&heights).enumerate()
-        {
-            let index = self.first + offset;
-            let mut scale = 1.0 + extra;
-            if let Some((clicked, at)) = self.recoil {
-                if clicked == index {
-                    let t = smooth(now.duration_since(at).as_secs_f64() / RECOIL.as_secs_f64());
-                    scale = scale + (RECOIL_SCALE - scale) * t;
-                }
-            }
-            let shift = before + height / 2.0 - anchor;
-            before += height;
-            spots.push(Spot {
-                index,
-                center: (x + w / 2.0 + extra * ICON * RISE, center + shift),
-                size: ICON * scale,
-            });
-        }
-        spots
+            .collect()
+    }
+
+    /// The centre of a row on screen.
+    fn row_center(&self, index: usize) -> f64 {
+        let (_, y, _, _) = self.panel_rect();
+        y + PAD + SLOT / 2.0 + (index as f64 - self.first as f64) * SLOT
     }
 
     fn icon_at(&self, point: Point<f64, Logical>, now: Instant) -> Option<usize> {
@@ -400,17 +402,12 @@ impl Launcher {
             return None;
         }
         let (x, _, w, _) = self.panel_rect();
-        if point.x < x || point.x >= x + w + ICON * MAGNIFY * RISE + 8.0 {
+        if point.x < x || point.x >= x + w {
             return None;
         }
         self.spots(now)
             .into_iter()
-            .filter(|spot| (point.y - spot.center.1).abs() <= spot.size.max(SLOT) / 2.0)
-            .min_by(|a, b| {
-                (point.y - a.center.1)
-                    .abs()
-                    .total_cmp(&(point.y - b.center.1).abs())
-            })
+            .find(|spot| (point.y - spot.center.1).abs() <= SLOT / 2.0)
             .map(|spot| spot.index)
     }
 
@@ -423,8 +420,15 @@ impl Launcher {
         let was = self.pointer;
         self.pointer = inside.then_some(point);
         let hovered = self.icon_at(point, now);
-        if hovered != self.tooltip.as_ref().map(|(index, _, _)| *index) {
-            self.tooltip = hovered.and_then(|index| self.tooltip_for(index));
+        if hovered != self.hovered {
+            if let Some(index) = hovered {
+                // Coming from nowhere, the highlight appears in place; from
+                // another row, it glides over.
+                if self.hovered.is_none() || self.hover.position() < 1.0 {
+                    self.glide = Spring::new(self.row_center(index));
+                }
+            }
+            self.hovered = hovered;
         }
         inside || was.is_some()
     }
@@ -450,7 +454,7 @@ impl Launcher {
         if first != self.first {
             self.first = first;
             self.snapshot = None;
-            self.tooltip = None;
+            self.hovered = None;
         }
         true
     }
@@ -471,7 +475,6 @@ impl Launcher {
             return None;
         }
         self.recoil = Some((pressed, now));
-        self.tooltip = None;
         self.apps.get(pressed).cloned()
     }
 
@@ -482,11 +485,14 @@ impl Launcher {
     pub fn moving(&self) -> bool {
         !self.grow.is_settled(self.target(), self.config())
             || !self.hover.is_settled(self.hover_target(), &HOVER)
+            || self
+                .hovered
+                .is_some_and(|index| !self.glide.is_settled(self.row_center(index), &HOVER))
             || self.recoil.is_some()
     }
 
     fn hover_target(&self) -> f64 {
-        if self.pointer.is_some() && self.settled_open() && self.recoil.is_none() {
+        if self.hovered.is_some() && self.settled_open() && self.recoil.is_none() {
             100.0
         } else {
             0.0
@@ -534,7 +540,7 @@ impl Launcher {
                     self.recoil = None;
                     self.snap = false;
                     self.pointer = None;
-                    self.tooltip = None;
+                    self.hovered = None;
                 }
             }
             redraw = true;
@@ -547,6 +553,16 @@ impl Launcher {
             }
             redraw = true;
         }
+        if let Some(index) = self.hovered {
+            let row = self.row_center(index);
+            if !self.glide.is_settled(row, &HOVER) {
+                self.glide.step(row, dt, &HOVER);
+                if self.glide.is_settled(row, &HOVER) {
+                    self.glide.set_position(row);
+                }
+                redraw = true;
+            }
+        }
 
         let visible = self.open || self.progress() > 0.0;
         if !visible {
@@ -556,6 +572,10 @@ impl Launcher {
             self.redraw_background();
             self.snapshot = None;
             redraw = true;
+        }
+        if self.highlight_dirty {
+            self.highlight_dirty = false;
+            self.highlight = buffer_from(&self.highlight_canvas());
         }
         self.ensure_tiles();
         if !self.settled_open() {
@@ -645,8 +665,15 @@ impl Launcher {
                 Transform::Normal,
                 None,
             );
-            self.tiles
-                .insert(app.app_id.clone(), Tile { buffer, pixels });
+            let label = label_for(&app.name, &self.colors());
+            self.tiles.insert(
+                app.app_id.clone(),
+                Tile {
+                    buffer,
+                    pixels,
+                    label,
+                },
+            );
         }
     }
 
@@ -682,9 +709,28 @@ impl Launcher {
         canvas
     }
 
+    /// The highlight behind the row under the pointer.
+    fn highlight_canvas(&self) -> Canvas {
+        let (_, _, w, _) = self.panel_rect();
+        let (width, height) = ((w - 2.0 * INSET) as i32, (SLOT - 4.0) as i32);
+        let mut canvas = Canvas::new(width, height);
+        let colors = self.colors();
+        let (fw, fh) = (width as f32, height as f32);
+        for y in 0..height {
+            for x in 0..width {
+                let coverage = (0.5
+                    - rounded_rect(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, fw, fh, 14.0))
+                .clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    canvas.blend(x, y, colors.hover, coverage);
+                }
+            }
+        }
+        canvas
+    }
+
     /// The panel with its icons at rest, as one picture for the lamp.
     fn compose_snapshot(&self) -> Canvas {
-        let (_, _, w, _) = self.panel_rect();
         let mut canvas = self.panel_canvas();
         let last = (self.first + self.rows()).min(self.apps.len());
         for index in self.first..last {
@@ -692,47 +738,20 @@ impl Launcher {
                 continue;
             };
             let center_y = PAD + SLOT / 2.0 + (index - self.first) as f64 * SLOT;
-            let left = w / 2.0 - ICON / 2.0;
             blit_scaled(
                 &mut canvas,
                 &tile.pixels,
                 ICON_SIZE,
-                left,
+                ICON_LEFT,
                 center_y - ICON / 2.0,
                 ICON,
             );
-        }
-        canvas
-    }
-
-    fn tooltip_for(&self, index: usize) -> Option<(usize, MemoryRenderBuffer, (i32, i32))> {
-        let font = font()?;
-        let body = &font.faces[0];
-        let colors = self.colors();
-        let name = ellipsize(body, &self.apps.get(index)?.name, 260);
-        let width = body.measure(&name) + 24;
-        let height = body.line_height + 14;
-        let mut canvas = Canvas::new(width, height);
-        let (fw, fh) = (width as f32, height as f32);
-        for y in 0..height {
-            for x in 0..width {
-                let coverage = (0.5
-                    - rounded_rect(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, fw, fh, fh / 2.0))
-                .clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    canvas.blend(x, y, colors.background, coverage);
-                }
+            if let Some(label) = &tile.label {
+                let top = (center_y - f64::from(label.canvas.height) / 2.0).round() as i32;
+                blit(&mut canvas, &label.canvas, label_left() as i32, top);
             }
         }
-        canvas.text(
-            body,
-            &name,
-            12,
-            (height + body.ascent) / 2 - 2,
-            colors.text,
-            font.coverage,
-        );
-        Some((index, buffer_from(&canvas), (width, height)))
+        canvas
     }
 
     /// Render elements, front to back.
@@ -744,12 +763,13 @@ impl Launcher {
         let mut place = |buffer: &MemoryRenderBuffer,
                          location: Point<f64, Logical>,
                          origin: Point<f64, Logical>,
-                         scale: f64| {
+                         scale: f64,
+                         alpha: Option<f32>| {
             let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
                 location.to_physical(1.0),
                 buffer,
-                None,
+                alpha,
                 None,
                 None,
                 Kind::Unspecified,
@@ -774,44 +794,92 @@ impl Launcher {
                 Point::from((frame.x, frame.y)),
                 Point::from((frame.x, frame.y)),
                 1.0,
+                None,
             );
             return elements;
         }
-        let spots = self.spots(now);
-        if let Some((index, buffer, (_, height))) = &self.tooltip {
-            if let Some(spot) = spots.iter().find(|spot| spot.index == *index) {
-                let (x, _, w, _) = self.panel_rect();
-                let at = Point::from((
-                    x + w + ICON * MAGNIFY * RISE + 14.0,
-                    spot.center.1 - f64::from(*height) / 2.0,
-                ));
-                place(buffer, at, at, 1.0);
-            }
-        }
-        // The icon under the pointer in front of its neighbours.
-        let mut ordered = spots.clone();
-        ordered.sort_by(|a, b| b.size.total_cmp(&a.size));
+        let (x, y, _, _) = self.panel_rect();
         let half = f64::from(ICON_SIZE) / 2.0;
-        for spot in ordered {
+        for spot in self.spots(now) {
             let Some(tile) = self.tiles.get(&self.apps[spot.index].app_id) else {
                 continue;
             };
+            if let Some(label) = &tile.label {
+                let at = Point::from((
+                    x + label_left(),
+                    (spot.center.1 - f64::from(label.canvas.height) / 2.0).round(),
+                ));
+                place(&label.buffer, at, at, 1.0, None);
+            }
             let center = Point::from(spot.center);
             place(
                 &tile.buffer,
                 Point::from((spot.center.0 - half, spot.center.1 - half)),
                 center,
                 spot.size / f64::from(ICON_SIZE),
+                None,
             );
         }
-        let (x, y, _, _) = self.panel_rect();
+        let strength = (self.hover.position() / 100.0).clamp(0.0, 1.0);
+        if self.hovered.is_some() && strength > 0.01 {
+            let at = Point::from((
+                x + INSET,
+                (self.glide.position() - (SLOT - 4.0) / 2.0).round(),
+            ));
+            place(&self.highlight, at, at, 1.0, Some(strength as f32));
+        }
         place(
             &self.background,
             Point::from((x, y)),
             Point::from((x, y)),
             1.0,
+            None,
         );
         elements
+    }
+}
+
+/// Where the names start, from the panel's left edge.
+fn label_left() -> f64 {
+    ICON_LEFT + ICON + LABEL_GAP
+}
+
+/// An app's name in the label face, cut to the room beside the icon.
+fn label_for(name: &str, colors: &Colors) -> Option<Label> {
+    let font = font()?;
+    let face = font.label();
+    let room = (f64::from(PANEL_WIDTH) - label_left() - INSET - 10.0) as i32;
+    let text = ellipsize(face, name, room);
+    let width = face.measure(&text).max(1) + 2;
+    let height = face.line_height.max(1);
+    let mut canvas = Canvas::new(width, height);
+    canvas.text(face, &text, 1, face.ascent, colors.text, font.coverage);
+    Some(Label {
+        buffer: buffer_from(&canvas),
+        canvas,
+    })
+}
+
+/// Composite `source` over `canvas` (both premultiplied) at (`left`, `top`).
+fn blit(canvas: &mut Canvas, source: &Canvas, left: i32, top: i32) {
+    for y in 0..source.height {
+        for x in 0..source.width {
+            let (cx, cy) = (left + x, top + y);
+            if cx < 0 || cy < 0 || cx >= canvas.width || cy >= canvas.height {
+                continue;
+            }
+            let from = ((y * source.width + x) * 4) as usize;
+            let alpha = u32::from(source.pixels[from + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            let to = ((cy * canvas.width + cx) * 4) as usize;
+            for channel in 0..4 {
+                let below = u32::from(canvas.pixels[to + channel]);
+                let top = u32::from(source.pixels[from + channel]);
+                canvas.pixels[to + channel] = (top + below * (255 - alpha) / 255).min(255) as u8;
+            }
+        }
     }
 }
 
@@ -970,11 +1038,13 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_under_the_pointer_grows_rises_and_stays_put() {
+    fn the_row_under_the_pointer_lights_up_and_its_icon_grows_a_little() {
         let (mut launcher, mut now) = open_launcher(12);
         assert!(launcher.settled_open());
         let rest = center_of(&launcher, 4, now);
-        launcher.pointer_moved(rest, now);
+        // Over the name, far right of the icon: the same row.
+        launcher.pointer_moved(Point::from((rest.x + 120.0, rest.y)), now);
+        assert_eq!(launcher.hovered, Some(4));
         for _ in 0..60 {
             now += Duration::from_millis(16);
             launcher.tick(now, 0.016);
@@ -982,23 +1052,35 @@ mod tests {
         let spots = launcher.spots(now);
         let hovered = spots.iter().find(|spot| spot.index == 4).expect("hovered");
         let neighbour = spots.iter().find(|spot| spot.index == 5).expect("next");
-        let far = spots.iter().find(|spot| spot.index == 10).expect("far");
         assert!(
-            (hovered.size - ICON * (1.0 + MAGNIFY)).abs() < 0.5,
+            (hovered.size - ICON * (1.0 + GROW)).abs() < 0.5,
             "{}",
             hovered.size
         );
-        assert!(neighbour.size > ICON && neighbour.size < hovered.size);
-        assert!((far.size - ICON).abs() < 0.5);
-        assert!(hovered.center.0 > rest.x + 5.0, "it rises out of the panel");
-        assert!(
-            (hovered.center.1 - rest.y).abs() < 1.0,
-            "it stays under the pointer"
-        );
-        assert!(
-            neighbour.center.1 - hovered.center.1 > SLOT,
-            "its neighbours make room"
-        );
+        assert!((neighbour.size - ICON).abs() < 0.01, "neighbours stay");
+        assert!((hovered.center.1 - rest.y).abs() < 0.01, "rows never move");
+        assert!((launcher.glide.position() - rest.y).abs() < 0.5);
+        // The highlight glides to the next row.
+        let next = center_of(&launcher, 6, now);
+        launcher.pointer_moved(next, now);
+        now += Duration::from_millis(16);
+        launcher.tick(now, 0.016);
+        let between = launcher.glide.position();
+        assert!(between > rest.y && between < next.y, "{between}");
+    }
+
+    #[test]
+    fn every_app_has_its_name_beside_the_icon() {
+        let (launcher, _) = open_launcher(3);
+        if font().is_none() {
+            return;
+        }
+        for app in &launcher.apps {
+            let tile = launcher.tiles.get(&app.app_id).expect("tile");
+            let label = tile.label.as_ref().expect("a name");
+            assert!(label.canvas.width > 10);
+            assert!(f64::from(label.canvas.width) + label_left() <= f64::from(PANEL_WIDTH));
+        }
     }
 
     #[test]
@@ -1012,7 +1094,7 @@ mod tests {
         // Half-way through the recoil it is smaller than at rest.
         launcher.tick(now + RECOIL / 2, 0.016);
         let spot = launcher.spots(now + RECOIL / 2)[2];
-        assert!(spot.size < ICON * (1.0 + MAGNIFY));
+        assert!(spot.size < ICON * (1.0 + GROW));
         // Then the panel goes back into the sphere.
         for _ in 0..80 {
             now += Duration::from_millis(16);

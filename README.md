@@ -575,10 +575,10 @@ fullscreen). The lite edition keeps the dot described above.
 - **Tap `super`** (with no `behavior.launcher` of your own), or rest the
   pointer on the sphere's corner in the expanded state, and the app launcher
   unrolls out of the sphere like a magic lamp: a tall panel down the left
-  side with the installed apps as icons (from your icon theme, PNG or SVG;
-  the initial when an app has none). Icons near the pointer grow and rise
-  out of the panel like a dock; the name shows beside the one under it. The
-  wheel scrolls the list. Click an app: its icon recoils, the panel rolls
+  side with the installed apps, one per row: the icon (from your icon theme,
+  PNG or SVG; the initial when an app has none) and the name beside it. A
+  highlight glides behind the row under the pointer and its icon grows a
+  little. The wheel scrolls the list. Click an app: its icon recoils, the panel rolls
   back into the sphere and the app starts. A click elsewhere, or another
   tap, closes it.
 
