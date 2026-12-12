@@ -455,10 +455,18 @@ keyboard_variant = "abnt2"
 ### Settings app
 
 `veyron-settings` (`super+s`, or "Veyron Settings" in the launcher) edits
-`veyron.toml` from a window: appearance and theme,
-window arrangement and gaps, behaviour (launcher, super tap, focus, gestures,
-XWayland) and keyboard, mouse and touchpad. It speaks Portuguese or English
-from your locale and wears Veyron's own Material You colours.
+`veyron.toml` from a window, every setting of it: appearance and theme (with
+a live look at the scheme and the window style), windows, layout, motion,
+behaviour, keyboard and mouse, the bars and the sphere with its menu, the
+dashboard and its widgets, volume, wallpaper folders, shortcuts, hot
+corners, workspaces, window rules, profiles and startup commands. The search
+at the top finds any setting on any page. A shortcut is recorded by clicking
+it and pressing the keys (a chord Veyron already uses never reaches the app:
+type it instead); a chord taken by another shortcut is refused. Lists of
+entries (rules, profiles, workspaces, menu items, widgets) add, edit,
+reorder and remove entries field by field. Tiled beside another window, the
+sidebar keeps only its icons. It speaks Portuguese or English from your
+locale, wears Veyron's own Material You colours and embeds Inter (OFL).
 
 Every change is checked with the compositor's own parser and saved at once,
 keeping your comments; Veyron applies it in a moment (`super+r` in the lite
@@ -647,8 +655,8 @@ image = "~/Imagens/Wallpapers/mar.jpg"
 folders = []
 ```
 
-The settings app has a **Menu and wallpaper** page (`veyron-settings --page
-menu`) for the menu mode, the floating bars and the picture.
+The settings app has a **Wallpaper** page (`veyron-settings --page
+wallpaper`) for the picture and the folders the picker reads.
 `veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it
 for the session. Pictures are decoded on worker threads; thumbnails are cached
 in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still

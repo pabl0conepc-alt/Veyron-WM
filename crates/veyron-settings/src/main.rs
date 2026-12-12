@@ -12,12 +12,11 @@ mod store;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{platform::Key, Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
-use catalog::{Kind, Special, PAGES};
+use catalog::{Entry, FieldKind, Kind, List, Words, PAGES};
 use store::{Setting, Store};
 
-/// The code Slint generates from `ui/app.slint`.
 #[allow(
     missing_debug_implementations,
     clippy::unwrap_used,
@@ -27,9 +26,8 @@ use store::{Setting, Store};
 mod ui {
     slint::include_modules!();
 }
-use ui::{App, PageInfo, Pair, Row, Theme};
+use ui::{App, FieldRow, PageInfo, Pair, Row, TableItem, Theme};
 
-/// Interface language, from the locale (Portuguese or English).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Lang {
     En,
@@ -49,13 +47,31 @@ impl Lang {
         }
     }
 
-    fn pick(self, (en, pt): (&'static str, &'static str)) -> &'static str {
+    fn pick(self, (en, pt): Words) -> &'static str {
         match self {
             Lang::En => en,
             Lang::Pt => pt,
         }
     }
 }
+
+/// What the window shows besides the file: the page, the search and the
+/// filter of the bindings.
+#[derive(Debug, Default)]
+struct View {
+    search: String,
+    filter: String,
+    /// A chord recorded for the binding about to be added.
+    new_chord: String,
+}
+
+struct Shared {
+    store: Store,
+    view: View,
+    lang: Lang,
+}
+
+type State = Rc<RefCell<Shared>>;
 
 fn config_path() -> PathBuf {
     std::env::args()
@@ -65,74 +81,140 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(veyron_core::Config::default_path)
 }
 
-/// The rows of `page` as the interface shows them.
-fn rows(store: &Store, page: usize, lang: Lang) -> Vec<Row> {
-    PAGES[page]
-        .entries
-        .iter()
-        .map(|entry| {
-            let value = store.get(entry.key);
-            let mut row = Row {
-                label: lang.pick(entry.label).into(),
-                help: lang.pick(entry.help).into(),
-                is_set: store.is_set(entry.key),
-                ..Row::default()
-            };
-            match entry.kind {
-                Kind::Toggle => {
-                    row.kind = 0;
-                    row.on = matches!(value, Some(Setting::Bool(true)));
-                }
-                Kind::Choice(options) => {
-                    row.kind = 1;
-                    let current = match &value {
-                        Some(Setting::Text(text)) => text.clone(),
-                        _ => String::new(),
-                    };
-                    let mut labels: Vec<SharedString> = options
-                        .iter()
-                        .map(|(_, en, pt)| lang.pick((en, pt)).into())
-                        .collect();
-                    row.choice = match options.iter().position(|(stored, _, _)| *stored == current)
-                    {
-                        Some(index) => index as i32,
-                        // A value the list does not know (a custom colour):
-                        // show it as an extra choice.
-                        None => {
-                            labels.push(current.as_str().into());
-                            labels.len() as i32 - 1
-                        }
-                    };
-                    row.options = ModelRc::new(VecModel::from(labels));
-                }
-                Kind::Int { min, max, step } => {
-                    row.kind = 2;
-                    row.number = match value {
-                        Some(Setting::Int(number)) => number as f32,
-                        _ => min as f32,
-                    };
-                    (row.min, row.max, row.step) = (min as f32, max as f32, step as f32);
-                }
-                Kind::Float { min, max, step } => {
-                    row.kind = 3;
-                    row.number = match value {
-                        Some(Setting::Float(number)) => number as f32,
-                        Some(Setting::Int(number)) => number as f32,
-                        _ => min as f32,
-                    };
-                    (row.min, row.max, row.step) = (min as f32, max as f32, step as f32);
-                }
-                Kind::Text => {
-                    row.kind = 4;
-                    row.text = match value {
-                        Some(Setting::Text(text)) => text.into(),
-                        _ => SharedString::new(),
-                    };
-                }
-            }
-            row
+/// Lower case without accents, so "animacoes" finds "Animações".
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'ê' | 'è' => 'e',
+            'í' | 'î' => 'i',
+            'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ü' => 'u',
+            'ç' => 'c',
+            other => other,
         })
         .collect()
+}
+
+/// The card of one entry.
+fn row(store: &Store, page: usize, index: usize, entry: &Entry, lang: Lang, where_: &str) -> Row {
+    let value = store.get(entry.key);
+    let mut row = Row {
+        page: page as i32,
+        index: index as i32,
+        label: lang.pick(entry.label).into(),
+        help: lang.pick(entry.help).into(),
+        r#where: where_.into(),
+        is_set: store.is_set(entry.key),
+        ..Row::default()
+    };
+    match entry.kind {
+        Kind::Toggle => {
+            row.kind = 0;
+            row.on = matches!(value, Some(Setting::Bool(true)));
+        }
+        Kind::Choice(options) => {
+            row.kind = 1;
+            let current = match &value {
+                Some(Setting::Text(text)) => text.clone(),
+                _ => String::new(),
+            };
+            let mut labels: Vec<SharedString> = options
+                .iter()
+                .map(|(_, en, pt)| lang.pick((en, pt)).into())
+                .collect();
+            row.choice = match options.iter().position(|(stored, _, _)| *stored == current) {
+                Some(index) => index as i32,
+                // A value the list does not know (a custom colour): show it
+                // as an extra choice.
+                None => {
+                    labels.push(current.as_str().into());
+                    labels.len() as i32 - 1
+                }
+            };
+            row.options = ModelRc::new(VecModel::from(labels));
+        }
+        Kind::Int { min, max, step } => {
+            row.kind = 2;
+            row.number = match value {
+                Some(Setting::Int(number)) => number as f32,
+                _ => min as f32,
+            };
+            (row.min, row.max, row.step) = (min as f32, max as f32, step as f32);
+        }
+        Kind::Float { min, max, step } => {
+            row.kind = 3;
+            row.number = match value {
+                Some(Setting::Float(number)) => number as f32,
+                Some(Setting::Int(number)) => number as f32,
+                _ => min as f32,
+            };
+            (row.min, row.max, row.step) = (min as f32, max as f32, step as f32);
+        }
+        Kind::Text => {
+            row.kind = 4;
+            row.text = match value {
+                Some(Setting::Text(text)) => text.into(),
+                _ => SharedString::new(),
+            };
+        }
+    }
+    row
+}
+
+/// The cards on screen: the page's, or every match of the search.
+fn rows(state: &Shared, page: usize) -> Vec<Row> {
+    let lang = state.lang;
+    let query = fold(state.view.search.trim());
+    if query.is_empty() {
+        return PAGES[page]
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| row(&state.store, page, index, entry, lang, ""))
+            .collect();
+    }
+    catalog::all_entries()
+        .filter(|(page, _, entry)| {
+            [
+                entry.label.0,
+                entry.label.1,
+                entry.help.0,
+                entry.help.1,
+                PAGES[*page].title.0,
+                PAGES[*page].title.1,
+            ]
+            .iter()
+            .any(|text| fold(text).contains(&query))
+                || entry.key.join(".").contains(&query)
+        })
+        .map(|(page, index, entry)| {
+            row(
+                &state.store,
+                page,
+                index,
+                entry,
+                lang,
+                lang.pick(PAGES[page].title),
+            )
+        })
+        .collect()
+}
+
+/// `super+shift+b` as `Super + Shift + B`.
+fn pretty_chord(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 /// The window colours: the Material You scheme the configuration describes.
@@ -153,15 +235,210 @@ fn theme(store: &Store) -> Theme {
         surface_high: colour("surface_container_highest"),
         primary: colour("primary"),
         on_primary: colour("on_primary"),
+        secondary: colour("secondary"),
+        tertiary: colour("tertiary"),
         on_surface: colour("on_surface"),
         on_surface_variant: colour("on_surface_variant"),
         outline: colour("outline"),
     }
 }
 
-/// Apply one edit: validate and save, or put the file back and explain.
-fn commit(app: &App, store: &mut Store, lang: Lang) {
-    match store.save() {
+fn current_page(app: &App) -> usize {
+    (app.get_current_page().max(0) as usize).min(PAGES.len() - 1)
+}
+
+/// A field of a list entry as the card shows it.
+fn field_row(table: &toml_edit::Table, field: &catalog::Field, lang: Lang) -> FieldRow {
+    let value = store::field(table, field.key);
+    let unset = lang.pick(("—", "—"));
+    let mut row = FieldRow {
+        label: lang.pick(field.label).into(),
+        ..FieldRow::default()
+    };
+    let choice = |options: Vec<SharedString>, index: usize| -> (ModelRc<SharedString>, i32) {
+        (ModelRc::new(VecModel::from(options)), index as i32)
+    };
+    match field.kind {
+        FieldKind::Text | FieldKind::Int | FieldKind::Float => {
+            row.kind = 0;
+            row.text = match value {
+                Some(Setting::Text(text)) => text.into(),
+                Some(Setting::Int(number)) => number.to_string().into(),
+                Some(Setting::Float(number)) => number.to_string().into(),
+                Some(Setting::Bool(on)) => on.to_string().into(),
+                None => SharedString::new(),
+            };
+        }
+        FieldKind::Bool => {
+            row.kind = 1;
+            let options = vec![
+                unset.into(),
+                lang.pick(("On", "Ligado")).into(),
+                lang.pick(("Off", "Desligado")).into(),
+            ];
+            let index = match value {
+                Some(Setting::Bool(true)) => 1,
+                Some(Setting::Bool(false)) => 2,
+                _ => 0,
+            };
+            (row.options, row.choice) = choice(options, index);
+        }
+        FieldKind::Choice(options) => {
+            row.kind = 1;
+            let current = match value {
+                Some(Setting::Text(text)) => text,
+                _ => String::new(),
+            };
+            let mut labels: Vec<SharedString> = vec![unset.into()];
+            labels.extend(
+                options
+                    .iter()
+                    .map(|(_, en, pt)| SharedString::from(lang.pick((en, pt)))),
+            );
+            let index = options
+                .iter()
+                .position(|(stored, _, _)| *stored == current)
+                .map_or(0, |index| index + 1);
+            (row.options, row.choice) = choice(labels, index);
+        }
+    }
+    row
+}
+
+fn refresh(app: &App, state: &Shared) {
+    let lang = state.lang;
+    let page = current_page(app);
+    let searching = !state.view.search.trim().is_empty();
+    app.set_searching(searching);
+    let rows = rows(state, page);
+    if searching {
+        app.set_heading(lang.pick(("Search", "Busca")).into());
+        app.set_subtitle(SharedString::new());
+    } else {
+        app.set_heading(lang.pick(PAGES[page].title).into());
+        let changed = PAGES[page]
+            .entries
+            .iter()
+            .filter(|entry| state.store.is_set(entry.key))
+            .count();
+        app.set_subtitle(match changed {
+            0 => SharedString::new(),
+            1 => lang.pick(("1 setting changed", "1 ajuste alterado")).into(),
+            n => format!(
+                "{n} {}",
+                lang.pick(("settings changed", "ajustes alterados"))
+            )
+            .into(),
+        });
+    }
+    app.set_rows(ModelRc::new(VecModel::from(rows)));
+    app.set_show_preview(PAGES[page].id == "appearance" || PAGES[page].id == "windows");
+    if let Ok(config) = state.store.validate() {
+        let design = config.theme.design();
+        app.set_preview_radius(design.corner_radius);
+        app.set_preview_border(design.border_width);
+    }
+
+    let (mode, pairs, items, first, second, add): (
+        i32,
+        Vec<Pair>,
+        Vec<TableItem>,
+        Words,
+        Words,
+        Words,
+    ) = match PAGES[page].list {
+        List::None => (
+            0,
+            Vec::new(),
+            Vec::new(),
+            ("", ""),
+            ("", ""),
+            ("Add", "Adicionar"),
+        ),
+        List::Bindings => {
+            let filter = fold(state.view.filter.trim());
+            let pairs = state
+                .store
+                .bindings()
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (chord, action))| {
+                    filter.is_empty()
+                        || fold(chord).contains(&filter)
+                        || fold(action).contains(&filter)
+                })
+                .map(|(index, (chord, action))| Pair {
+                    index: index as i32,
+                    shown: pretty_chord(&chord).into(),
+                    first: chord.into(),
+                    second: action.into(),
+                })
+                .collect();
+            (
+                1,
+                pairs,
+                Vec::new(),
+                ("", ""),
+                ("Action, e.g. spawn firefox", "Ação, ex. spawn firefox"),
+                ("Add", "Adicionar"),
+            )
+        }
+        List::Strings { key, hint } => {
+            let pairs = state
+                .store
+                .strings(key)
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| Pair {
+                    index: index as i32,
+                    first: text.into(),
+                    ..Pair::default()
+                })
+                .collect();
+            (2, pairs, Vec::new(), hint, ("", ""), ("Add", "Adicionar"))
+        }
+        List::Tables {
+            key,
+            fields,
+            title,
+            add,
+            ..
+        } => {
+            let items = state
+                .store
+                .tables(key)
+                .iter()
+                .enumerate()
+                .map(|(index, table)| TableItem {
+                    title: match store::field(table, title) {
+                        Some(Setting::Text(text)) if !text.is_empty() => text.into(),
+                        _ => format!("#{}", index + 1).into(),
+                    },
+                    fields: ModelRc::new(VecModel::from(
+                        fields
+                            .iter()
+                            .map(|field| field_row(table, field, lang))
+                            .collect::<Vec<_>>(),
+                    )),
+                })
+                .collect();
+            (3, Vec::new(), items, ("", ""), ("", ""), add)
+        }
+    };
+    app.set_list_mode(mode);
+    app.set_pairs(ModelRc::new(VecModel::from(pairs)));
+    app.set_items(ModelRc::new(VecModel::from(items)));
+    app.set_first_hint(lang.pick(first).into());
+    app.set_second_hint(lang.pick(second).into());
+    app.set_add_label(lang.pick(add).into());
+    app.set_new_chord(pretty_chord(&state.view.new_chord).into());
+    app.set_theme(theme(&state.store));
+}
+
+/// Validate and save, or put the file back and explain.
+fn commit(app: &App, state: &mut Shared) {
+    let lang = state.lang;
+    match state.store.save() {
         Ok(()) => {
             app.set_status(
                 lang.pick((
@@ -173,99 +450,190 @@ fn commit(app: &App, store: &mut Store, lang: Lang) {
             app.set_status_error(false);
         }
         Err(error) => {
-            if let Ok(previous) = Store::load(store.path()) {
-                *store = previous;
+            if let Ok(previous) = Store::load(state.store.path()) {
+                state.store = previous;
             }
             app.set_status(error.into());
             app.set_status_error(true);
         }
     }
-    refresh(app, store, lang);
+    refresh(app, state);
 }
 
-fn refresh(app: &App, store: &Store, lang: Lang) {
-    let page = current_page(app);
-    app.set_heading(lang.pick(PAGES[page].title).into());
-    app.set_rows(ModelRc::new(VecModel::from(rows(store, page, lang))));
-    let (mode, pairs, first, second) = match PAGES[page].special {
-        Special::None => (0, Vec::new(), ("", ""), ("", "")),
-        Special::Bindings => (
-            1,
-            store
-                .bindings()
-                .into_iter()
-                .map(|(chord, action)| Pair {
-                    first: chord.into(),
-                    second: action.into(),
-                })
-                .collect(),
-            ("Keys, e.g. super+shift+b", "Teclas, ex. super+shift+b"),
-            ("Action, e.g. spawn firefox", "Ação, ex. spawn firefox"),
-        ),
-        Special::Startup => (
-            2,
-            store
-                .startup()
-                .into_iter()
-                .map(|command| Pair {
-                    first: command.into(),
-                    second: SharedString::new(),
-                })
-                .collect(),
-            ("Command, e.g. waybar", "Comando, ex. waybar"),
-            ("", ""),
-        ),
-    };
-    app.set_page_mode(mode);
-    app.set_pairs(ModelRc::new(VecModel::from(pairs)));
-    app.set_first_hint(lang.pick(first).into());
-    app.set_second_hint(lang.pick(second).into());
-    app.set_theme(theme(store));
+fn refuse(app: &App, message: String) {
+    app.set_status(message.into());
+    app.set_status_error(true);
 }
 
-fn current_page(app: &App) -> usize {
-    (app.get_current_page().max(0) as usize).min(PAGES.len() - 1)
-}
-
-/// Read the list of the current page, let `edit` change it, write it back.
-fn edit_list(
-    app: &App,
-    store: &mut Store,
-    lang: Lang,
-    edit: impl FnOnce(&mut Vec<(String, String)>),
-) {
-    match PAGES[current_page(app)].special {
-        Special::Bindings => {
-            let mut bindings = store.bindings();
+/// Read the simple list of the current page, let `edit` change it, write it.
+fn edit_list(app: &App, state: &mut Shared, edit: impl FnOnce(&mut Vec<(String, String)>)) {
+    match PAGES[current_page(app)].list {
+        List::Bindings => {
+            let mut bindings = state.store.bindings();
             edit(&mut bindings);
-            store.set_bindings(&bindings);
+            state.store.set_bindings(&bindings);
         }
-        Special::Startup => {
-            let mut commands: Vec<(String, String)> = store
-                .startup()
+        List::Strings { key, .. } => {
+            let mut list: Vec<(String, String)> = state
+                .store
+                .strings(key)
                 .into_iter()
-                .map(|command| (command, String::new()))
+                .map(|text| (text, String::new()))
                 .collect();
-            edit(&mut commands);
-            let commands: Vec<String> = commands.into_iter().map(|(command, _)| command).collect();
-            store.set_startup(&commands);
+            edit(&mut list);
+            let list: Vec<String> = list.into_iter().map(|(text, _)| text).collect();
+            state.store.set_strings(key, &list);
         }
-        Special::None => return,
+        _ => return,
     }
-    commit(app, store, lang);
+    commit(app, state);
 }
 
-fn icon(name: &str) -> &'static str {
-    match name {
-        "palette" => "◐",
-        "grid" => "▦",
-        "tune" => "⚙",
-        "keyboard" => "⌨",
-        "keys" => "⌘",
-        "rocket" => "▶",
-        "menu" => "◉",
-        _ => "•",
+/// Read the list of tables of the current page, let `edit` change it, write it.
+fn edit_tables(
+    app: &App,
+    state: &mut Shared,
+    edit: impl FnOnce(&mut Vec<toml_edit::Table>, &'static [catalog::Field]),
+) {
+    let List::Tables { key, fields, .. } = PAGES[current_page(app)].list else {
+        return;
+    };
+    let mut tables = state.store.tables(key);
+    edit(&mut tables, fields);
+    state.store.set_tables(key, tables);
+    commit(app, state);
+}
+
+/// The binding a key press makes, or `None` while only modifiers are down.
+/// `Some(Err)` means the recording was cancelled (Escape alone).
+fn chord_of(
+    text: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+) -> Option<Result<String, ()>> {
+    let ch = text.chars().next()?;
+    let special = |key: Key| ch == char::from(key);
+    let modifiers = [
+        Key::Shift,
+        Key::ShiftR,
+        Key::Control,
+        Key::ControlR,
+        Key::Alt,
+        Key::AltGr,
+        Key::Meta,
+        Key::MetaR,
+    ];
+    if modifiers.into_iter().any(special) {
+        return None;
     }
+    if special(Key::Escape) && !(ctrl || alt || shift || meta) {
+        return Some(Err(()));
+    }
+    let named = [
+        (Key::Return, "return"),
+        (Key::Tab, "tab"),
+        (Key::Backspace, "backspace"),
+        (Key::Delete, "delete"),
+        (Key::Escape, "escape"),
+        (Key::Home, "home"),
+        (Key::End, "end"),
+        (Key::PageUp, "prior"),
+        (Key::PageDown, "next"),
+        (Key::LeftArrow, "left"),
+        (Key::RightArrow, "right"),
+        (Key::UpArrow, "up"),
+        (Key::DownArrow, "down"),
+        (Key::Insert, "insert"),
+        (Key::Space, "space"),
+        (Key::F1, "f1"),
+        (Key::F2, "f2"),
+        (Key::F3, "f3"),
+        (Key::F4, "f4"),
+        (Key::F5, "f5"),
+        (Key::F6, "f6"),
+        (Key::F7, "f7"),
+        (Key::F8, "f8"),
+        (Key::F9, "f9"),
+        (Key::F10, "f10"),
+        (Key::F11, "f11"),
+        (Key::F12, "f12"),
+    ];
+    let name: String = if let Some((_, name)) = named.iter().find(|(key, _)| special(*key)) {
+        (*name).to_string()
+    } else {
+        // Shift changes the character; bindings name the key itself.
+        let base = match ch {
+            '!' => '1',
+            '@' => '2',
+            '#' => '3',
+            '$' => '4',
+            '%' => '5',
+            '^' => '6',
+            '&' => '7',
+            '*' => '8',
+            '(' => '9',
+            ')' => '0',
+            '_' => '-',
+            '+' => '=',
+            '{' => '[',
+            '}' => ']',
+            '|' => '\\',
+            ':' => ';',
+            '"' => '\'',
+            '<' => ',',
+            '>' => '.',
+            '?' => '/',
+            '~' => '`',
+            other => other.to_lowercase().next().unwrap_or(other),
+        };
+        match base {
+            '-' => "minus".into(),
+            '=' => "equal".into(),
+            '[' => "bracketleft".into(),
+            ']' => "bracketright".into(),
+            '\\' => "backslash".into(),
+            ';' => "semicolon".into(),
+            '\'' => "apostrophe".into(),
+            ',' => "comma".into(),
+            '.' => "period".into(),
+            '/' => "slash".into(),
+            '`' => "grave".into(),
+            'ç' => "ccedilla".into(),
+            c if c.is_alphanumeric() => c.to_string(),
+            // Keys Slint names with private characters we do not know.
+            _ => return None,
+        }
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    if meta {
+        parts.push("super");
+    }
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    parts.push(&name);
+    Some(Ok(parts.join("+")))
+}
+
+/// Parse what was typed into a field of a list entry; `None` clears it.
+fn parse_field(kind: FieldKind, text: &str) -> Result<Option<Setting>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(match kind {
+        FieldKind::Int => Setting::Int(text.parse().map_err(|_| ())?),
+        FieldKind::Float => Setting::Float(text.replace(',', ".").parse().map_err(|_| ())?),
+        _ => Setting::Text(text.to_string()),
+    }))
 }
 
 const HELP: &str = "\
@@ -275,8 +643,9 @@ Usage: veyron-settings [OPTIONS]
 
 Options:
   -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)
-  -p, --page <ID>       Open on a page: appearance, windows, behavior, input,
-                        menu, shortcuts, startup
+  -p, --page <ID>       Open on a page: appearance, windows, layout, motion,
+                        behavior, input, menu, dashboard, volume, wallpaper,
+                        shortcuts, corners, workspaces, rules, profiles, startup
   -h, --help            Print this help
   -V, --version         Print the version
 ";
@@ -293,7 +662,10 @@ fn start_page(args: &[String]) -> Option<usize> {
         "theme" | "look" => "appearance",
         "keyboard" | "mouse" => "input",
         "bindings" | "keys" => "shortcuts",
-        "wallpaper" | "dashboard" => "menu",
+        "orb" | "sphere" => "menu",
+        "widgets" => "dashboard",
+        "osd" | "sound" => "volume",
+        "hot-corners" => "corners",
         other => other,
     };
     PAGES.iter().position(|page| {
@@ -316,7 +688,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let lang = Lang::detect();
     let path = config_path();
-    let store = Rc::new(RefCell::new(Store::load(&path)?));
+    let state: State = Rc::new(RefCell::new(Shared {
+        store: Store::load(&path)?,
+        view: View::default(),
+        lang,
+    }));
     let app = App::new()?;
 
     app.set_pages(ModelRc::new(VecModel::from(
@@ -324,7 +700,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .map(|page| PageInfo {
                 title: lang.pick(page.title).into(),
-                icon: icon(page.icon).into(),
+                icon: page.icon.into(),
             })
             .collect::<Vec<_>>(),
     )));
@@ -334,42 +710,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     app.set_config_path(path.display().to_string().into());
     app.set_reset_label(lang.pick(("Reset to default", "Voltar ao padrão")).into());
-    app.set_add_label(lang.pick(("Add", "Adicionar")).into());
     app.set_reset_all_label(lang.pick(("Restore defaults", "Restaurar padrões")).into());
-    refresh(&app, &store.borrow(), lang);
+    app.set_search_hint(lang.pick(("Search settings", "Buscar ajustes")).into());
+    app.set_nothing_found(lang.pick(("Nothing found.", "Nada encontrado.")).into());
+    app.set_empty_label(
+        lang.pick((
+            "Nothing here yet: add the first one below.",
+            "Nada aqui ainda: adicione o primeiro abaixo.",
+        ))
+        .into(),
+    );
+    app.set_filter_hint(lang.pick(("Filter shortcuts", "Filtrar atalhos")).into());
+    app.set_record_label(
+        lang.pick(("Click and press keys", "Clique e aperte as teclas"))
+            .into(),
+    );
+    app.set_record_hint(
+        lang.pick((
+            "Press the keys… (Esc cancels)",
+            "Aperte as teclas… (Esc cancela)",
+        ))
+        .into(),
+    );
+    refresh(&app, &state.borrow());
 
-    // Every callback edits the entry at `index` of the current page.
-    let entry = |app: &App, index: i32| {
-        let page = (app.get_current_page().max(0) as usize).min(PAGES.len() - 1);
-        PAGES[page].entries.get(index.max(0) as usize).copied()
+    // Each callback runs with the app and the state.
+    macro_rules! on {
+        ($setter:ident, |$app:ident, $state:ident $(, $arg:ident)*| $body:block) => {{
+            let weak = app.as_weak();
+            let shared = state.clone();
+            app.$setter(move |$($arg),*| {
+                let Some($app) = weak.upgrade() else { return };
+                let $state = &mut *shared.borrow_mut();
+                $body
+            });
+        }};
+    }
+    let entry_at = |page: i32, index: i32| -> Option<&'static Entry> {
+        PAGES
+            .get(page.max(0) as usize)?
+            .entries
+            .get(index.max(0) as usize)
     };
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_page_selected(move |_| {
-        if let Some(app) = weak.upgrade() {
-            app.set_status(SharedString::new());
-            refresh(&app, &shared.borrow(), lang);
-        }
+    on!(on_page_selected, |app, state, _page| {
+        state.view.search.clear();
+        state.view.filter.clear();
+        state.view.new_chord.clear();
+        app.set_recording(-1);
+        app.set_status(SharedString::new());
+        refresh(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_toggled(move |index, on| {
-        let Some(app) = weak.upgrade() else { return };
-        let Some(entry) = entry(&app, index) else {
+    on!(on_search_changed, |app, state, text| {
+        state.view.search = text.to_string();
+        refresh(&app, state);
+    });
+
+    on!(on_filter_changed, |app, state, text| {
+        state.view.filter = text.to_string();
+        refresh(&app, state);
+    });
+
+    on!(on_toggled, |app, state, page, index, on| {
+        let Some(entry) = entry_at(page, index) else {
             return;
         };
-        let mut store = shared.borrow_mut();
-        store.set(entry.key, &Setting::Bool(on));
-        commit(&app, &mut store, lang);
+        state.store.set(entry.key, &Setting::Bool(on));
+        commit(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_chosen(move |index, choice| {
-        let Some(app) = weak.upgrade() else { return };
-        let Some(entry) = entry(&app, index) else {
+    on!(on_chosen, |app, state, page, index, choice| {
+        let Some(entry) = entry_at(page, index) else {
             return;
         };
         let Kind::Choice(options) = entry.kind else {
@@ -379,16 +791,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some((stored, _, _)) = options.get(choice.max(0) as usize) else {
             return;
         };
-        let mut store = shared.borrow_mut();
-        store.set(entry.key, &Setting::Text((*stored).to_string()));
-        commit(&app, &mut store, lang);
+        state
+            .store
+            .set(entry.key, &Setting::Text((*stored).to_string()));
+        commit(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_number(move |index, value| {
-        let Some(app) = weak.upgrade() else { return };
-        let Some(entry) = entry(&app, index) else {
+    on!(on_number, |app, state, page, index, value| {
+        let Some(entry) = entry_at(page, index) else {
             return;
         };
         let setting = match entry.kind {
@@ -402,53 +812,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => return,
         };
-        let mut store = shared.borrow_mut();
-        store.set(entry.key, &setting);
-        commit(&app, &mut store, lang);
+        state.store.set(entry.key, &setting);
+        commit(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_edited(move |index, text| {
-        let Some(app) = weak.upgrade() else { return };
-        let Some(entry) = entry(&app, index) else {
+    on!(on_edited, |app, state, page, index, text| {
+        let Some(entry) = entry_at(page, index) else {
             return;
         };
-        let mut store = shared.borrow_mut();
-        store.set(entry.key, &Setting::Text(text.trim().to_string()));
-        commit(&app, &mut store, lang);
+        let text = text.trim();
+        // A key without a default (a hot corner) goes when emptied.
+        if text.is_empty() && catalog::OPTIONAL.contains(&entry.key) {
+            state.store.reset(entry.key);
+        } else {
+            state.store.set(entry.key, &Setting::Text(text.to_string()));
+        }
+        commit(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_reset(move |index| {
-        let Some(app) = weak.upgrade() else { return };
-        let Some(entry) = entry(&app, index) else {
+    on!(on_reset, |app, state, page, index| {
+        let Some(entry) = entry_at(page, index) else {
             return;
         };
-        let mut store = shared.borrow_mut();
-        store.reset(entry.key);
-        commit(&app, &mut store, lang);
+        state.store.reset(entry.key);
+        commit(&app, state);
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_pair_edited(move |index, first, second| {
-        let Some(app) = weak.upgrade() else { return };
-        let mut store = shared.borrow_mut();
-        edit_list(&app, &mut store, lang, |list| {
+    on!(on_pair_edited, |app, state, index, first, second| {
+        edit_list(&app, state, |list| {
             if let Some(pair) = list.get_mut(index.max(0) as usize) {
                 *pair = (first.trim().to_string(), second.trim().to_string());
             }
         });
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_pair_removed(move |index| {
-        let Some(app) = weak.upgrade() else { return };
-        let mut store = shared.borrow_mut();
-        edit_list(&app, &mut store, lang, |list| {
+    on!(on_pair_removed, |app, state, index| {
+        edit_list(&app, state, |list| {
             let index = index.max(0) as usize;
             if index < list.len() {
                 list.remove(index);
@@ -456,30 +855,204 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_pair_added(move |first, second| {
-        let Some(app) = weak.upgrade() else { return };
-        if first.trim().is_empty() {
+    on!(on_pair_added, |app, state, _shown, text| {
+        let text = text.trim().to_string();
+        let lang = state.lang;
+        match PAGES[current_page(&app)].list {
+            List::Bindings => {
+                let chord = state.view.new_chord.clone();
+                if chord.is_empty() {
+                    refuse(
+                        &app,
+                        lang.pick(("Record the keys first.", "Grave as teclas primeiro."))
+                            .to_string(),
+                    );
+                    return;
+                }
+                if text.is_empty() {
+                    refuse(
+                        &app,
+                        lang.pick(("Type the action.", "Digite a ação."))
+                            .to_string(),
+                    );
+                    return;
+                }
+                if let Some((_, action)) = state
+                    .store
+                    .bindings()
+                    .into_iter()
+                    .find(|(used, _)| *used == chord)
+                {
+                    refuse(
+                        &app,
+                        format!(
+                            "{} {action}",
+                            lang.pick(("Already used by", "Já usado por"))
+                        ),
+                    );
+                    return;
+                }
+                state.view.new_chord.clear();
+                edit_list(&app, state, |list| list.push((chord, text)));
+            }
+            List::Strings { .. } if !text.is_empty() => {
+                edit_list(&app, state, |list| list.push((text, String::new())));
+            }
+            _ => {}
+        }
+    });
+
+    on!(on_pairs_reset, |app, state| {
+        match PAGES[current_page(&app)].list {
+            List::Bindings => state.store.reset(&["bindings"]),
+            List::Strings { key, .. } => state.store.set_strings(key, &[]),
+            _ => return,
+        }
+        commit(&app, state);
+    });
+
+    on!(on_key_recorded, |app,
+                          state,
+                          text,
+                          ctrl,
+                          alt,
+                          shift,
+                          meta| {
+        let target = app.get_recording();
+        let Some(result) = chord_of(&text, ctrl, alt, shift, meta) else {
+            return;
+        };
+        app.set_recording(-1);
+        let Ok(chord) = result else {
+            refresh(&app, state);
+            return;
+        };
+        let lang = state.lang;
+        let bindings = state.store.bindings();
+        if let Some((index, (_, action))) = bindings
+            .iter()
+            .enumerate()
+            .find(|(_, (used, _))| *used == chord)
+        {
+            if index as i32 != target {
+                refuse(
+                    &app,
+                    format!(
+                        "{}: {} {action}",
+                        pretty_chord(&chord),
+                        lang.pick(("already used by", "já usado por"))
+                    ),
+                );
+            }
             return;
         }
-        let mut store = shared.borrow_mut();
-        edit_list(&app, &mut store, lang, |list| {
-            list.push((first.trim().to_string(), second.trim().to_string()));
+        if target == -2 {
+            state.view.new_chord = chord;
+            refresh(&app, state);
+        } else if target >= 0 {
+            edit_list(&app, state, |list| {
+                if let Some(pair) = list.get_mut(target as usize) {
+                    pair.0 = chord;
+                }
+            });
+        }
+    });
+
+    on!(on_field_text, |app, state, item, field, text| {
+        let lang = state.lang;
+        let List::Tables { fields, .. } = PAGES[current_page(&app)].list else {
+            return;
+        };
+        let Some(spec) = fields.get(field.max(0) as usize) else {
+            return;
+        };
+        let Ok(value) = parse_field(spec.kind, &text) else {
+            refuse(
+                &app,
+                format!(
+                    "{}: {}",
+                    lang.pick(spec.label),
+                    lang.pick(("not a number", "não é um número"))
+                ),
+            );
+            return;
+        };
+        edit_tables(&app, state, |tables, fields| {
+            if let (Some(table), Some(spec)) = (
+                tables.get_mut(item.max(0) as usize),
+                fields.get(field.max(0) as usize),
+            ) {
+                store::set_field(table, spec.key, value.as_ref());
+            }
         });
     });
 
-    let weak = app.as_weak();
-    let shared = store.clone();
-    app.on_pairs_reset(move || {
-        let Some(app) = weak.upgrade() else { return };
-        let mut store = shared.borrow_mut();
-        match PAGES[current_page(&app)].special {
-            Special::Bindings => store.reset(&["bindings"]),
-            Special::Startup => store.set_startup(&[]),
-            Special::None => return,
-        }
-        commit(&app, &mut store, lang);
+    on!(on_field_choice, |app, state, item, field, choice| {
+        edit_tables(&app, state, |tables, fields| {
+            let (Some(table), Some(spec)) = (
+                tables.get_mut(item.max(0) as usize),
+                fields.get(field.max(0) as usize),
+            ) else {
+                return;
+            };
+            let value = match (spec.kind, choice) {
+                (_, 0) => None,
+                (FieldKind::Bool, 1) => Some(Setting::Bool(true)),
+                (FieldKind::Bool, _) => Some(Setting::Bool(false)),
+                (FieldKind::Choice(options), n) => options
+                    .get(n as usize - 1)
+                    .map(|(stored, _, _)| Setting::Text((*stored).to_string())),
+                _ => return,
+            };
+            store::set_field(table, spec.key, value.as_ref());
+        });
+    });
+
+    on!(on_item_added, |app, state| {
+        let List::Tables {
+            template, title, ..
+        } = PAGES[current_page(&app)].list
+        else {
+            return;
+        };
+        edit_tables(&app, state, |tables, _| {
+            let mut entry = store::template(template);
+            // A name already taken gets a number, so the entry is valid.
+            if let Some(Setting::Text(name)) = store::field(&entry, title) {
+                let taken = |candidate: &str| {
+                    tables.iter().any(|table| {
+                        store::field(table, title) == Some(Setting::Text(candidate.to_string()))
+                    })
+                };
+                let mut candidate = name.clone();
+                let mut number = 2;
+                while taken(&candidate) {
+                    candidate = format!("{name}-{number}");
+                    number += 1;
+                }
+                store::set_field(&mut entry, title, Some(&Setting::Text(candidate)));
+            }
+            tables.push(entry);
+        });
+    });
+
+    on!(on_item_removed, |app, state, item| {
+        edit_tables(&app, state, |tables, _| {
+            let item = item.max(0) as usize;
+            if item < tables.len() {
+                tables.remove(item);
+            }
+        });
+    });
+
+    on!(on_item_moved, |app, state, item, delta| {
+        edit_tables(&app, state, |tables, _| {
+            let from = item.max(0) as usize;
+            let to = from as i64 + i64::from(delta);
+            if from < tables.len() && (0..tables.len() as i64).contains(&to) {
+                tables.swap(from, to as usize);
+            }
+        });
     });
 
     app.run()?;
@@ -504,8 +1077,8 @@ mod tests {
             id("menu")
         );
         assert_eq!(
-            start_page(&args(&["veyron-settings", "-p", "wallpaper"])),
-            id("menu")
+            start_page(&args(&["veyron-settings", "-p", "osd"])),
+            id("volume")
         );
         assert_eq!(
             start_page(&args(&["veyron-settings", "-p", "theme"])),
@@ -520,5 +1093,84 @@ mod tests {
             None
         );
         assert_eq!(start_page(&args(&["veyron-settings"])), None);
+    }
+
+    #[test]
+    fn key_presses_become_bindings() {
+        let key = |k: Key| String::from(char::from(k));
+        assert_eq!(
+            chord_of("q", false, false, false, true),
+            Some(Ok("super+q".into()))
+        );
+        assert_eq!(
+            chord_of("B", false, false, true, true),
+            Some(Ok("super+shift+b".into()))
+        );
+        assert_eq!(
+            chord_of("!", true, false, true, false),
+            Some(Ok("ctrl+shift+1".into()))
+        );
+        assert_eq!(
+            chord_of("-", false, true, false, true),
+            Some(Ok("super+alt+minus".into()))
+        );
+        assert_eq!(
+            chord_of(&key(Key::LeftArrow), false, false, false, true),
+            Some(Ok("super+left".into()))
+        );
+        assert_eq!(
+            chord_of(&key(Key::F5), false, false, false, false),
+            Some(Ok("f5".into()))
+        );
+        assert_eq!(chord_of(&key(Key::Meta), false, false, false, true), None);
+        assert_eq!(
+            chord_of(&key(Key::Escape), false, false, false, false),
+            Some(Err(()))
+        );
+        // Every recorded chord is one the compositor understands.
+        let mut store =
+            Store::load(std::path::Path::new("/nonexistent/veyron.toml")).expect("defaults");
+        let mut bindings = store.bindings();
+        for chord in [
+            "super+shift+b",
+            "ctrl+shift+1",
+            "super+alt+minus",
+            "super+left",
+            "f5",
+            "super+prior",
+        ] {
+            bindings.push((chord.into(), "terminal".into()));
+        }
+        store.set_bindings(&bindings);
+        store.validate().expect("valid chords");
+    }
+
+    #[test]
+    fn search_ignores_case_and_accents() {
+        let state = Shared {
+            store: Store::load(std::path::Path::new("/nonexistent/veyron.toml")).expect("defaults"),
+            view: View {
+                search: "ANIMAÇÕES".into(),
+                ..View::default()
+            },
+            lang: Lang::Pt,
+        };
+        let found = rows(&state, 0);
+        assert!(found.iter().any(|row| row.label == "Animações"));
+        assert!(found.iter().all(|row| !row.r#where.is_empty()));
+    }
+
+    #[test]
+    fn list_fields_parse_numbers_and_clear_when_empty() {
+        assert_eq!(
+            parse_field(FieldKind::Int, " 4 "),
+            Ok(Some(Setting::Int(4)))
+        );
+        assert_eq!(
+            parse_field(FieldKind::Float, "0,8"),
+            Ok(Some(Setting::Float(0.8)))
+        );
+        assert_eq!(parse_field(FieldKind::Text, ""), Ok(None));
+        assert!(parse_field(FieldKind::Int, "four").is_err());
     }
 }

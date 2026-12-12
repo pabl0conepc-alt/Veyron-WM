@@ -27,26 +27,124 @@ pub struct Entry {
     pub help: (&'static str, &'static str),
 }
 
-/// What a page shows besides plain setting cards.
+/// A label or a line of help, in English and Portuguese.
+pub type Words = (&'static str, &'static str);
+
+/// One field of an entry in a list of tables (a window rule, a profile).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Special {
-    /// Setting cards from `entries`.
+pub struct Field {
+    /// Path inside the entry, for example `["layout", "gap"]`.
+    pub key: &'static [&'static str],
+    pub kind: FieldKind,
+    pub label: Words,
+}
+
+/// How a field of a list entry is edited. Every field may be left empty
+/// (unset), so on/off fields have three states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FieldKind {
+    Text,
+    Int,
+    Float,
+    Bool,
+    Choice(&'static [(&'static str, &'static str, &'static str)]),
+}
+
+/// The list a page shows under its setting cards, if any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum List {
     None,
-    /// The key binding table (chord, action).
+    /// The key binding table (chord, action), with recording.
     Bindings,
-    /// The startup command list.
-    Startup,
+    /// A list of strings (commands, folders).
+    Strings {
+        key: &'static [&'static str],
+        hint: Words,
+    },
+    /// A list of tables (`[[rules]]`). `template` is the TOML of a new entry
+    /// (an inline table) and `title` the field that names an entry.
+    Tables {
+        key: &'static [&'static str],
+        fields: &'static [Field],
+        template: &'static str,
+        title: &'static [&'static str],
+        add: Words,
+    },
 }
 
 /// A page of the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Page {
     pub id: &'static str,
-    pub special: Special,
-    /// Material Symbols-like glyph name drawn as the page icon.
+    /// Glyph drawn as the page icon.
     pub icon: &'static str,
-    pub title: (&'static str, &'static str),
+    pub title: Words,
     pub entries: &'static [Entry],
+    pub list: List,
+}
+
+const fn toggle(key: &'static [&'static str], label: Words, help: Words) -> Entry {
+    Entry {
+        key,
+        kind: Kind::Toggle,
+        label,
+        help,
+    }
+}
+
+const fn text(key: &'static [&'static str], label: Words, help: Words) -> Entry {
+    Entry {
+        key,
+        kind: Kind::Text,
+        label,
+        help,
+    }
+}
+
+const fn choice(
+    key: &'static [&'static str],
+    options: &'static [(&'static str, &'static str, &'static str)],
+    label: Words,
+    help: Words,
+) -> Entry {
+    Entry {
+        key,
+        kind: Kind::Choice(options),
+        label,
+        help,
+    }
+}
+
+const fn int(
+    key: &'static [&'static str],
+    (min, max, step): (i64, i64, i64),
+    label: Words,
+    help: Words,
+) -> Entry {
+    Entry {
+        key,
+        kind: Kind::Int { min, max, step },
+        label,
+        help,
+    }
+}
+
+const fn float(
+    key: &'static [&'static str],
+    (min, max, step): (f64, f64, f64),
+    label: Words,
+    help: Words,
+) -> Entry {
+    Entry {
+        key,
+        kind: Kind::Float { min, max, step },
+        label,
+        help,
+    }
+}
+
+const fn field(key: &'static [&'static str], kind: FieldKind, label: Words) -> Field {
+    Field { key, kind, label }
 }
 
 const MODES: &[(&str, &str, &str)] = &[("dark", "Dark", "Escuro"), ("light", "Light", "Claro")];
@@ -118,446 +216,830 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
     ("auto", "Automatic", "Automático"),
 ];
 
+const CENTERING: &[(&str, &str, &str)] = &[
+    ("never", "Never", "Nunca"),
+    ("always", "Always", "Sempre"),
+    ("on-overflow", "When it does not fit", "Quando não cabe"),
+];
+
+const SPHERES: &[(&str, &str, &str)] = &[
+    ("liquid", "Liquid drop", "Gota líquida"),
+    ("pearl", "Glass pearl", "Pérola de vidro"),
+    ("flat", "Flat disc", "Disco plano"),
+    ("classic", "Classic", "Clássica"),
+];
+
+const OSD_STYLES: &[(&str, &str, &str)] = &[
+    (
+        "compact",
+        "Compact bar at the top",
+        "Barra compacta no topo",
+    ),
+    ("expanded", "Classic square", "Quadrado clássico"),
+];
+
+const AUDIO: &[(&str, &str, &str)] = &[
+    ("auto", "Automatic", "Automático"),
+    ("pipewire", "PipeWire (wpctl)", "PipeWire (wpctl)"),
+    ("pulseaudio", "PulseAudio (pactl)", "PulseAudio (pactl)"),
+];
+
+const RULE_FIELDS: &[Field] = &[
+    field(&["app_id"], FieldKind::Text, ("App id", "App id")),
+    field(&["title"], FieldKind::Text, ("Title", "Título")),
+    field(&["floating"], FieldKind::Bool, ("Floating", "Flutuante")),
+    field(&["opacity"], FieldKind::Float, ("Opacity", "Opacidade")),
+    field(&["blur"], FieldKind::Bool, ("Blur", "Desfoque")),
+    field(
+        &["scratchpad"],
+        FieldKind::Bool,
+        ("Scratchpad", "Scratchpad"),
+    ),
+    field(&["workspace"], FieldKind::Text, ("Workspace", "Workspace")),
+    field(
+        &["layout"],
+        FieldKind::Choice(LAYOUTS),
+        ("Layout", "Layout"),
+    ),
+    field(&["animation"], FieldKind::Bool, ("Animation", "Animação")),
+];
+
+const PROFILE_FIELDS: &[Field] = &[
+    field(&["name"], FieldKind::Text, ("Name", "Nome")),
+    field(
+        &["layout", "mode"],
+        FieldKind::Choice(LAYOUTS),
+        ("Layout", "Layout"),
+    ),
+    field(&["layout", "gap"], FieldKind::Int, ("Gap", "Espaço")),
+    field(
+        &["layout", "outer_margin"],
+        FieldKind::Int,
+        ("Outer margin", "Margem externa"),
+    ),
+    field(
+        &["layout", "smart_gaps"],
+        FieldKind::Bool,
+        ("Smart gaps", "Espaço inteligente"),
+    ),
+    field(
+        &["layout", "master_ratio"],
+        FieldKind::Float,
+        ("Master ratio", "Proporção do mestre"),
+    ),
+    field(
+        &["motion", "enabled"],
+        FieldKind::Bool,
+        ("Animations", "Animações"),
+    ),
+    field(
+        &["motion", "duration_ms"],
+        FieldKind::Int,
+        ("Duration (ms)", "Duração (ms)"),
+    ),
+];
+
+const WORKSPACE_FIELDS: &[Field] = &[
+    field(&["name"], FieldKind::Text, ("Name", "Nome")),
+    field(&["x"], FieldKind::Int, ("Column (x)", "Coluna (x)")),
+    field(&["y"], FieldKind::Int, ("Row (y)", "Linha (y)")),
+    field(
+        &["layout"],
+        FieldKind::Choice(LAYOUTS),
+        ("Layout", "Layout"),
+    ),
+];
+
+const ORB_ITEM_FIELDS: &[Field] = &[
+    field(&["label"], FieldKind::Text, ("Label", "Nome")),
+    field(&["action"], FieldKind::Text, ("Action", "Ação")),
+];
+
+const WIDGET_FIELDS: &[Field] = &[
+    field(&["name"], FieldKind::Text, ("Name", "Nome")),
+    field(&["command"], FieldKind::Text, ("Command", "Comando")),
+    field(&["every"], FieldKind::Int, ("Every (s)", "A cada (s)")),
+];
+
 pub const PAGES: &[Page] = &[
     Page {
-        special: Special::None,
         id: "appearance",
-        icon: "palette",
+        icon: "◐",
         title: ("Appearance", "Aparência"),
+        list: List::None,
         entries: &[
-            Entry {
-                key: &["theme", "mode"],
-                kind: Kind::Choice(MODES),
-                label: ("Mode", "Modo"),
-                help: (
+            choice(
+                &["theme", "mode"],
+                MODES,
+                ("Mode", "Modo"),
+                (
                     "Dark or light colours everywhere.",
                     "Cores escuras ou claras em tudo.",
                 ),
-            },
-            Entry {
-                key: &["theme", "seed"],
-                kind: Kind::Choice(SEEDS),
-                label: ("Accent colour", "Cor de destaque"),
-                help: (
+            ),
+            choice(
+                &["theme", "seed"],
+                SEEDS,
+                ("Accent colour", "Cor de destaque"),
+                (
                     "The colour the whole Material You scheme grows from.",
                     "A cor de onde nasce todo o esquema Material You.",
                 ),
-            },
-            Entry {
-                key: &["theme", "variant"],
-                kind: Kind::Choice(VARIANTS),
-                label: ("Scheme style", "Estilo do esquema"),
-                help: (
-                    "How colourful the generated scheme is (full edition).",
-                    "O quanto o esquema gerado é colorido (edição completa).",
+            ),
+            choice(
+                &["theme", "variant"],
+                VARIANTS,
+                ("Scheme style", "Estilo do esquema"),
+                (
+                    "How colourful the generated scheme is.",
+                    "O quanto o esquema gerado é colorido.",
                 ),
-            },
-            Entry {
-                key: &["theme", "design"],
-                kind: Kind::Choice(DESIGNS),
-                label: ("Window style", "Estilo das janelas"),
-                help: (
-                    "Borders, corners and shadows of windows.",
-                    "Bordas, cantos e sombras das janelas.",
+            ),
+            float(
+                &["theme", "contrast"],
+                (-1.0, 1.0, 0.1),
+                ("Contrast", "Contraste"),
+                (
+                    "Lower or raise the contrast of the scheme.",
+                    "Diminui ou aumenta o contraste do esquema.",
                 ),
-            },
-            Entry {
-                key: &["theme", "corner_radius"],
-                kind: Kind::Int {
-                    min: 0,
-                    max: 64,
-                    step: 2,
-                },
-                label: ("Corner radius", "Arredondamento"),
-                help: (
-                    "Rounded window corners, in pixels.",
+            ),
+            toggle(
+                &["theme", "use_surface_background"],
+                ("Scheme background", "Fundo do esquema"),
+                (
+                    "Paint the background with the scheme instead of the colour below.",
+                    "Pinta o fundo com o esquema em vez da cor abaixo.",
+                ),
+            ),
+            text(
+                &["appearance", "background"],
+                ("Background colour", "Cor de fundo"),
+                (
+                    "Shown where there is no wallpaper, like #101014.",
+                    "Aparece onde não há papel de parede, como #101014.",
+                ),
+            ),
+            toggle(
+                &["theme", "export"],
+                ("Share the colours", "Compartilhar as cores"),
+                (
+                    "Write the scheme for GTK, Qt, terminals and bars.",
+                    "Grava o esquema para GTK, Qt, terminais e barras.",
+                ),
+            ),
+        ],
+    },
+    Page {
+        id: "windows",
+        icon: "▢",
+        title: ("Windows", "Janelas"),
+        list: List::None,
+        entries: &[
+            choice(
+                &["theme", "design"],
+                DESIGNS,
+                ("Window style", "Estilo das janelas"),
+                (
+                    "Borders, corners and shadows, all at once.",
+                    "Bordas, cantos e sombras de uma vez.",
+                ),
+            ),
+            int(
+                &["theme", "corner_radius"],
+                (0, 64, 2),
+                ("Corner radius", "Arredondamento"),
+                (
+                    "Rounded corners, in pixels.",
                     "Cantos arredondados, em pixels.",
                 ),
-            },
-            Entry {
-                key: &["theme", "border_width"],
-                kind: Kind::Int {
-                    min: 0,
-                    max: 32,
-                    step: 1,
-                },
-                label: ("Border width", "Largura da borda"),
-                help: ("0 hides window borders.", "0 esconde as bordas."),
-            },
-            Entry {
-                key: &["theme", "inactive_opacity"],
-                kind: Kind::Float {
-                    min: 0.1,
-                    max: 1.0,
-                    step: 0.05,
-                },
-                label: ("Unfocused opacity", "Opacidade sem foco"),
-                help: (
-                    "Make windows without focus see-through.",
-                    "Deixa as janelas sem foco transparentes.",
+            ),
+            int(
+                &["theme", "border_width"],
+                (0, 32, 1),
+                ("Border width", "Largura da borda"),
+                ("0 hides it.", "0 esconde a borda."),
+            ),
+            int(
+                &["theme", "shadow_size"],
+                (0, 96, 2),
+                ("Shadow size", "Tamanho da sombra"),
+                (
+                    "How far the shadow spreads, in pixels.",
+                    "Até onde a sombra vai, em pixels.",
                 ),
-            },
-            Entry {
-                key: &["theme", "dim_inactive"],
-                kind: Kind::Float {
-                    min: 0.0,
-                    max: 0.9,
-                    step: 0.05,
-                },
-                label: ("Dim unfocused", "Escurecer sem foco"),
-                help: (
+            ),
+            float(
+                &["theme", "shadow_opacity"],
+                (0.0, 1.0, 0.05),
+                ("Shadow strength", "Força da sombra"),
+                ("0 is no shadow at all.", "0 é sem sombra."),
+            ),
+            float(
+                &["theme", "inactive_opacity"],
+                (0.1, 1.0, 0.05),
+                ("Unfocused opacity", "Opacidade sem foco"),
+                (
+                    "Windows without focus become see-through.",
+                    "Janelas sem foco ficam transparentes.",
+                ),
+            ),
+            float(
+                &["theme", "dim_inactive"],
+                (0.0, 0.9, 0.05),
+                ("Dim unfocused", "Escurecer sem foco"),
+                (
                     "Darken windows without focus.",
                     "Escurece as janelas sem foco.",
                 ),
-            },
+            ),
         ],
     },
     Page {
-        special: Special::None,
-        id: "windows",
-        icon: "grid",
-        title: ("Windows", "Janelas"),
+        id: "layout",
+        icon: "▦",
+        title: ("Layout", "Layout"),
+        list: List::None,
         entries: &[
-            Entry {
-                key: &["layout", "mode"],
-                kind: Kind::Choice(LAYOUTS),
-                label: ("Arrangement", "Organização"),
-                help: (
-                    "How new workspaces arrange windows (super+alt+0..8 changes it live).",
-                    "Como os workspaces novos organizam as janelas (super+alt+0..8 muda na hora).",
+            choice(
+                &["layout", "mode"],
+                LAYOUTS,
+                ("Layout", "Layout"),
+                (
+                    "How new windows are arranged.",
+                    "Como as janelas novas se organizam.",
                 ),
-            },
-            Entry {
-                key: &["layout", "gap"],
-                kind: Kind::Int {
-                    min: 0,
-                    max: 64,
-                    step: 2,
-                },
-                label: ("Gap between windows", "Espaço entre janelas"),
-                help: ("In pixels.", "Em pixels."),
-            },
-            Entry {
-                key: &["layout", "outer_margin"],
-                kind: Kind::Int {
-                    min: 0,
-                    max: 64,
-                    step: 2,
-                },
-                label: ("Screen margin", "Margem da tela"),
-                help: (
-                    "Space around the screen edges.",
-                    "Espaço nas bordas da tela.",
+            ),
+            int(
+                &["layout", "gap"],
+                (0, 64, 2),
+                ("Gap", "Espaço entre janelas"),
+                (
+                    "Between windows, in pixels.",
+                    "Entre as janelas, em pixels.",
                 ),
-            },
-            Entry {
-                key: &["layout", "smart_gaps"],
-                kind: Kind::Toggle,
-                label: ("Smart gaps", "Espaços inteligentes"),
-                help: (
-                    "No gaps when a single window is on screen.",
-                    "Sem espaços quando há só uma janela.",
+            ),
+            int(
+                &["layout", "outer_margin"],
+                (0, 64, 2),
+                ("Outer margin", "Margem externa"),
+                (
+                    "Between windows and the screen edge.",
+                    "Entre as janelas e a borda da tela.",
                 ),
-            },
-            Entry {
-                key: &["layout", "master_ratio"],
-                kind: Kind::Float {
-                    min: 0.1,
-                    max: 0.9,
-                    step: 0.05,
-                },
-                label: ("Master size", "Tamanho do mestre"),
-                help: (
-                    "Share of the screen for the master window.",
-                    "Parte da tela da janela mestre.",
+            ),
+            toggle(
+                &["layout", "smart_gaps"],
+                ("Smart gaps", "Espaço inteligente"),
+                (
+                    "No gaps when a window is alone.",
+                    "Sem espaço quando há uma janela só.",
                 ),
-            },
-            Entry {
-                key: &["motion", "enabled"],
-                kind: Kind::Toggle,
-                label: ("Animations", "Animações"),
-                help: (
-                    "Animate windows moving and opening (full edition).",
-                    "Anima janelas se movendo e abrindo (edição completa).",
+            ),
+            float(
+                &["layout", "master_ratio"],
+                (0.1, 0.9, 0.05),
+                ("Master size", "Tamanho do mestre"),
+                (
+                    "Share of the screen of the main window.",
+                    "Parte da tela da janela principal.",
                 ),
-            },
+            ),
+            float(
+                &["layout", "default_column_ratio"],
+                (0.2, 1.0, 0.05),
+                ("New column width", "Largura da coluna nova"),
+                (
+                    "Scrolling columns: share of the screen.",
+                    "Colunas com rolagem: parte da tela.",
+                ),
+            ),
+            float(
+                &["layout", "min_column_ratio"],
+                (0.1, 0.5, 0.05),
+                ("Narrowest column", "Coluna mais estreita"),
+                ("Resizing stops here.", "O redimensionamento para aqui."),
+            ),
+            float(
+                &["layout", "max_column_ratio"],
+                (0.5, 1.0, 0.05),
+                ("Widest column", "Coluna mais larga"),
+                ("Resizing stops here.", "O redimensionamento para aqui."),
+            ),
+            choice(
+                &["layout", "center_focused_column"],
+                CENTERING,
+                ("Centre the focused column", "Centralizar a coluna em foco"),
+                ("Scrolling columns only.", "Só nas colunas com rolagem."),
+            ),
         ],
     },
     Page {
-        special: Special::None,
+        id: "motion",
+        icon: "≈",
+        title: ("Motion", "Movimento"),
+        list: List::None,
+        entries: &[
+            toggle(
+                &["motion", "enabled"],
+                ("Animations", "Animações"),
+                (
+                    "Windows glide instead of jumping.",
+                    "Janelas deslizam em vez de pular.",
+                ),
+            ),
+            int(
+                &["motion", "duration_ms"],
+                (0, 1000, 10),
+                ("Duration", "Duração"),
+                (
+                    "Of each animation, in milliseconds.",
+                    "De cada animação, em milissegundos.",
+                ),
+            ),
+            toggle(
+                &["motion", "reduce_motion"],
+                ("Reduce motion", "Reduzir movimento"),
+                ("Fades instead of slides.", "Esmaecer em vez de deslizar."),
+            ),
+            float(
+                &["motion", "spring", "stiffness"],
+                (50.0, 600.0, 10.0),
+                ("Spring stiffness", "Rigidez da mola"),
+                ("Higher is faster.", "Mais alto é mais rápido."),
+            ),
+            float(
+                &["motion", "spring", "damping"],
+                (5.0, 60.0, 1.0),
+                ("Spring damping", "Amortecimento da mola"),
+                ("Lower bounces more.", "Mais baixo balança mais."),
+            ),
+            float(
+                &["motion", "spring", "mass"],
+                (0.5, 3.0, 0.1),
+                ("Spring mass", "Massa da mola"),
+                ("Higher feels heavier.", "Mais alto parece mais pesado."),
+            ),
+        ],
+    },
+    Page {
         id: "behavior",
-        icon: "tune",
+        icon: "⚙",
         title: ("Behaviour", "Comportamento"),
+        list: List::None,
         entries: &[
-            Entry {
-                key: &["behavior", "super_tap"],
-                kind: Kind::Text,
-                label: ("Tap on super", "Toque no super"),
-                help: (
+            text(
+                &["behavior", "super_tap"],
+                ("Tap on super", "Toque no super"),
+                (
                     "Action of a lone super tap; empty does nothing.",
                     "Ação de um toque só no super; vazio não faz nada.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "launcher"],
-                kind: Kind::Text,
-                label: ("App launcher", "Lançador de apps"),
-                help: (
-                    "Command to run; empty picks fuzzel, wofi, rofi or bemenu.",
-                    "Comando a rodar; vazio escolhe fuzzel, wofi, rofi ou bemenu.",
+            ),
+            text(
+                &["behavior", "super_shift_tap"],
+                ("Tap on super+shift", "Toque no super+shift"),
+                (
+                    "Action of a lone super+shift tap.",
+                    "Ação de um toque só no super+shift.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "focus_follows_mouse"],
-                kind: Kind::Toggle,
-                label: ("Focus follows mouse", "Foco segue o mouse"),
-                help: (
-                    "Focus the window under the pointer without clicking.",
-                    "Foca a janela sob o ponteiro sem clicar.",
+            ),
+            text(
+                &["behavior", "launcher"],
+                ("Launcher command", "Comando do lançador"),
+                (
+                    "Empty uses the built-in launcher.",
+                    "Vazio usa o lançador embutido.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "cursor_hide_after"],
-                kind: Kind::Int {
-                    min: 0,
-                    max: 3600,
-                    step: 1,
-                },
-                label: ("Hide idle pointer", "Esconder ponteiro parado"),
-                help: ("Seconds; 0 never hides it.", "Segundos; 0 nunca esconde."),
-            },
-            Entry {
-                key: &["behavior", "notifications"],
-                kind: Kind::Toggle,
-                label: ("Notifications", "Notificações"),
-                help: (
-                    "Cards in the top-left corner when the colours, layout or canvas change.",
-                    "Avisos no canto superior esquerdo quando cores, layout ou canvas mudam.",
+            ),
+            toggle(
+                &["behavior", "focus_follows_mouse"],
+                ("Focus follows the mouse", "Foco segue o mouse"),
+                (
+                    "The window under the pointer gets the keyboard.",
+                    "A janela sob o ponteiro recebe o teclado.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "notification_timeout"],
-                kind: Kind::Int {
-                    min: 1,
-                    max: 60,
-                    step: 1,
-                },
-                label: ("Notification time", "Tempo das notificações"),
-                help: (
-                    "Seconds before a notification rises and fades away.",
-                    "Segundos até a notificação subir e sumir.",
+            ),
+            toggle(
+                &["behavior", "smart_workspace"],
+                ("Smart workspaces", "Workspaces inteligentes"),
+                (
+                    "Open apps on the workspace their rules name.",
+                    "Abre apps no workspace das regras.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "touchpad_gestures"],
-                kind: Kind::Toggle,
-                label: ("Touchpad gestures", "Gestos do touchpad"),
-                help: (
-                    "Swipes switch columns and workspaces, pinch zooms.",
-                    "Deslizar troca colunas e workspaces, pinça dá zoom.",
+            ),
+            int(
+                &["behavior", "cursor_hide_after"],
+                (0, 3600, 1),
+                ("Hide the pointer after", "Esconder o ponteiro após"),
+                (
+                    "Seconds without moving; 0 never hides.",
+                    "Segundos parado; 0 nunca esconde.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "remove_empty_workspaces"],
-                kind: Kind::Toggle,
-                label: ("Remove empty workspaces", "Remover workspaces vazios"),
-                help: (
-                    "Empty workspaces you walked through go away.",
-                    "Workspaces vazios por onde você passou somem.",
+            ),
+            toggle(
+                &["behavior", "notifications"],
+                ("Notifications", "Notificações"),
+                (
+                    "Show notifications from apps.",
+                    "Mostra as notificações dos apps.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "remember_geometry"],
-                kind: Kind::Toggle,
-                label: ("Remember window size", "Lembrar tamanho das janelas"),
-                help: (
+            ),
+            int(
+                &["behavior", "notification_timeout"],
+                (1, 60, 1),
+                ("Notifications last", "Notificações duram"),
+                ("Seconds on screen.", "Segundos na tela."),
+            ),
+            toggle(
+                &["behavior", "touchpad_gestures"],
+                ("Touchpad gestures", "Gestos do touchpad"),
+                (
+                    "Swipe to change workspace and more.",
+                    "Deslizar para trocar de workspace e mais.",
+                ),
+            ),
+            toggle(
+                &["behavior", "remove_empty_workspaces"],
+                ("Remove empty workspaces", "Remover workspaces vazios"),
+                (
+                    "A workspace goes when its last window closes.",
+                    "O workspace some quando a última janela fecha.",
+                ),
+            ),
+            toggle(
+                &["behavior", "remember_geometry"],
+                ("Remember window sizes", "Lembrar tamanho das janelas"),
+                (
                     "Floating windows reopen where they were.",
                     "Janelas flutuantes reabrem onde estavam.",
                 ),
-            },
-            Entry {
-                key: &["behavior", "xwayland"],
-                kind: Kind::Toggle,
-                label: ("X11 apps (XWayland)", "Apps X11 (XWayland)"),
-                help: (
-                    "Run X11 apps through xwayland-satellite (full edition).",
-                    "Roda apps X11 pelo xwayland-satellite (edição completa).",
+            ),
+            toggle(
+                &["behavior", "xwayland"],
+                ("X11 apps", "Apps X11"),
+                (
+                    "Run older X11 apps through Xwayland.",
+                    "Roda apps X11 antigos pelo Xwayland.",
                 ),
-            },
+            ),
         ],
     },
     Page {
-        special: Special::None,
         id: "input",
-        icon: "keyboard",
+        icon: "⌨",
         title: ("Keyboard and mouse", "Teclado e mouse"),
+        list: List::None,
         entries: &[
-            Entry {
-                key: &["input", "keyboard_layout"],
-                kind: Kind::Text,
-                label: ("Keyboard layout", "Layout do teclado"),
-                help: (
-                    "For example br, us; empty follows the system.",
-                    "Por exemplo br, us; vazio segue o sistema.",
+            text(
+                &["input", "keyboard_layout"],
+                ("Keyboard layout", "Layout do teclado"),
+                ("Like br, us or us,br.", "Como br, us ou us,br."),
+            ),
+            text(
+                &["input", "keyboard_variant"],
+                ("Layout variant", "Variante do layout"),
+                ("Like abnt2 or intl.", "Como abnt2 ou intl."),
+            ),
+            text(
+                &["input", "keyboard_model"],
+                ("Keyboard model", "Modelo do teclado"),
+                (
+                    "Like pc105; empty for the default.",
+                    "Como pc105; vazio para o padrão.",
                 ),
-            },
-            Entry {
-                key: &["input", "keyboard_variant"],
-                kind: Kind::Text,
-                label: ("Layout variant", "Variante do layout"),
-                help: ("For example abnt2, intl.", "Por exemplo abnt2, intl."),
-            },
-            Entry {
-                key: &["input", "repeat_delay"],
-                kind: Kind::Int {
-                    min: 100,
-                    max: 2000,
-                    step: 25,
-                },
-                label: ("Key repeat delay", "Atraso da repetição"),
-                help: (
+            ),
+            text(
+                &["input", "keyboard_options"],
+                ("Keyboard options", "Opções do teclado"),
+                (
+                    "XKB options, like caps:escape.",
+                    "Opções do XKB, como caps:escape.",
+                ),
+            ),
+            int(
+                &["input", "repeat_delay"],
+                (100, 2000, 25),
+                ("Repeat delay", "Atraso da repetição"),
+                (
                     "Milliseconds before a held key repeats.",
-                    "Milissegundos até a tecla repetir.",
+                    "Milissegundos até a tecla segura repetir.",
                 ),
-            },
-            Entry {
-                key: &["input", "repeat_rate"],
-                kind: Kind::Int {
-                    min: 1,
-                    max: 100,
-                    step: 1,
-                },
-                label: ("Key repeat rate", "Velocidade da repetição"),
-                help: ("Repeats per second.", "Repetições por segundo."),
-            },
-            Entry {
-                key: &["input", "pointer_speed"],
-                kind: Kind::Float {
-                    min: -1.0,
-                    max: 1.0,
-                    step: 0.1,
-                },
-                label: ("Pointer speed", "Velocidade do ponteiro"),
-                help: ("-1 slowest, 1 fastest.", "-1 mais lento, 1 mais rápido."),
-            },
-            Entry {
-                key: &["input", "tap_to_click"],
-                kind: Kind::Toggle,
-                label: ("Tap to click", "Tocar para clicar"),
-                help: ("Touchpad taps click.", "Toques no touchpad clicam."),
-            },
-            Entry {
-                key: &["input", "natural_scroll"],
-                kind: Kind::Toggle,
-                label: ("Natural scrolling", "Rolagem natural"),
-                help: ("Content follows the fingers.", "O conteúdo segue os dedos."),
-            },
-            Entry {
-                key: &["input", "disable_while_typing"],
-                kind: Kind::Toggle,
-                label: (
-                    "Disable touchpad while typing",
-                    "Desligar touchpad ao digitar",
+            ),
+            int(
+                &["input", "repeat_rate"],
+                (1, 100, 1),
+                ("Repeat rate", "Velocidade da repetição"),
+                ("Repeats per second.", "Repetições por segundo."),
+            ),
+            float(
+                &["input", "pointer_speed"],
+                (-1.0, 1.0, 0.1),
+                ("Pointer speed", "Velocidade do ponteiro"),
+                ("From slow to fast.", "Do lento ao rápido."),
+            ),
+            toggle(
+                &["input", "flat_acceleration"],
+                ("Flat acceleration", "Aceleração plana"),
+                (
+                    "The pointer moves as much as the mouse.",
+                    "O ponteiro anda o mesmo que o mouse.",
                 ),
-                help: ("Avoid accidental touches.", "Evita toques acidentais."),
-            },
+            ),
+            toggle(
+                &["input", "tap_to_click"],
+                ("Tap to click", "Tocar para clicar"),
+                (
+                    "Touchpad taps are clicks.",
+                    "Toques no touchpad são cliques.",
+                ),
+            ),
+            toggle(
+                &["input", "natural_scroll"],
+                ("Natural scrolling", "Rolagem natural"),
+                ("Content follows the fingers.", "O conteúdo segue os dedos."),
+            ),
+            toggle(
+                &["input", "disable_while_typing"],
+                ("Touchpad off while typing", "Touchpad parado ao digitar"),
+                (
+                    "Ignore the touchpad while keys are pressed.",
+                    "Ignora o touchpad enquanto digita.",
+                ),
+            ),
         ],
     },
     Page {
-        special: Special::None,
         id: "menu",
-        icon: "menu",
-        title: ("Menu and wallpaper", "Menu e papel de parede"),
+        icon: "◉",
+        title: ("Bars and sphere", "Barras e esfera"),
+        list: List::Tables {
+            key: &["menu", "orb", "items"],
+            fields: ORB_ITEM_FIELDS,
+            template: r#"{ label = "Terminal", action = "terminal" }"#,
+            title: &["label"],
+            add: ("Add a menu item", "Adicionar item ao menu"),
+        },
         entries: &[
-            Entry {
-                key: &["menu", "mode"],
-                kind: Kind::Choice(MENU_MODES),
-                label: ("Menu", "Menu"),
-                help: (
-                    "Compact: only the dot (lite) or the sphere (full). Expanded: the full edition hangs three pieces from the top: apps, dashboard, clock. Super+Shift+M switches.",
-                    "Compacto: só a bolinha (lite) ou a esfera (completo). Expandido: o completo pendura três peças no topo: apps, painel e relógio. Super+Shift+M alterna.",
+            choice(
+                &["menu", "mode"],
+                MENU_MODES,
+                ("Top of the screen", "Topo da tela"),
+                (
+                    "Only the sphere, or the pieces too.",
+                    "Só a esfera, ou as peças também.",
                 ),
-            },
-            Entry {
-                key: &["menu", "orb", "sway"],
-                kind: Kind::Toggle,
-                label: ("Sphere sways", "Esfera balançando"),
-                help: (
-                    "Full edition: the sphere floats gently while you are near it.",
-                    "Completo: a esfera flutua de leve quando você está perto dela.",
+            ),
+            toggle(
+                &["menu", "autohide"],
+                ("Hide behind windows", "Esconder atrás das janelas"),
+                (
+                    "Pieces leave when a window touches them; the top edge brings them back.",
+                    "As peças saem quando uma janela encosta; a borda de cima traz de volta.",
                 ),
-            },
-            Entry {
-                key: &["menu", "orb", "radius"],
-                kind: Kind::Float {
-                    min: 8.0,
-                    max: 40.0,
-                    step: 1.0,
-                },
-                label: ("Sphere size", "Tamanho da esfera"),
-                help: ("Radius in pixels.", "Raio em pixels."),
-            },
-            Entry {
-                key: &["menu", "orb", "clock_card"],
-                kind: Kind::Toggle,
-                label: ("Dashboard: time", "Painel: hora"),
-                help: (
-                    "The big clock, the date and the uptime.",
-                    "O relógio grande, a data e há quanto tempo está ligado.",
+            ),
+            toggle(
+                &["menu", "float"],
+                ("Floating pieces", "Peças flutuantes"),
+                (
+                    "Pieces float over windows instead of taking space.",
+                    "Peças flutuam sobre as janelas em vez de ocupar espaço.",
                 ),
-            },
-            Entry {
-                key: &["menu", "orb", "meters_card"],
-                kind: Kind::Toggle,
-                label: ("Dashboard: usage rings", "Painel: anéis de uso"),
-                help: (
-                    "Processor, memory and battery.",
-                    "Processador, memória e bateria.",
+            ),
+            choice(
+                &["menu", "orb", "style"],
+                SPHERES,
+                ("Sphere look", "Visual da esfera"),
+                (
+                    "The ball in the top-left corner.",
+                    "A bola do canto superior esquerdo.",
                 ),
-            },
-            Entry {
-                key: &["menu", "orb", "system_card"],
-                kind: Kind::Toggle,
-                label: ("Dashboard: system", "Painel: sistema"),
-                help: (
-                    "Machine, kernel and the latest notification.",
-                    "Máquina, kernel e a última notificação.",
-                ),
-            },
-            Entry {
-                key: &["menu", "float"],
-                kind: Kind::Toggle,
-                label: ("Floating bars", "Barras flutuando"),
-                help: (
-                    "The open bars drift up and down a little.",
-                    "As barras abertas balançam de leve para cima e para baixo.",
-                ),
-            },
-            Entry {
-                key: &["wallpaper", "image"],
-                kind: Kind::Text,
-                label: ("Wallpaper", "Papel de parede"),
-                help: (
-                    "PNG, JPEG or WebP file; empty uses the background colour. The picker (Super+W) sets it too.",
-                    "Arquivo PNG, JPEG ou WebP; vazio usa a cor de fundo. O seletor (Super+W) também define.",
-                ),
-            },
+            ),
+            float(
+                &["menu", "orb", "radius"],
+                (8.0, 40.0, 1.0),
+                ("Sphere size", "Tamanho da esfera"),
+                ("Radius at rest, in pixels.", "Raio parado, em pixels."),
+            ),
+            toggle(
+                &["menu", "orb", "sway"],
+                ("Sphere sways", "Esfera balança"),
+                ("It breathes gently.", "Ela respira de leve."),
+            ),
         ],
     },
     Page {
-        special: Special::Bindings,
+        id: "dashboard",
+        icon: "▤",
+        title: ("Dashboard", "Painel"),
+        list: List::Tables {
+            key: &["menu", "widgets"],
+            fields: WIDGET_FIELDS,
+            template: r#"{ name = "weather", command = "curl -s 'wttr.in?format=3'", every = 900 }"#,
+            title: &["name"],
+            add: ("Add a widget", "Adicionar widget"),
+        },
+        entries: &[
+            toggle(
+                &["menu", "orb", "clock_card"],
+                ("Clock card", "Cartão do relógio"),
+                ("The time and the date.", "A hora e a data."),
+            ),
+            toggle(
+                &["menu", "orb", "meters_card"],
+                ("Meters card", "Cartão de medidores"),
+                (
+                    "Processor, memory and battery rings.",
+                    "Anéis de processador, memória e bateria.",
+                ),
+            ),
+            toggle(
+                &["menu", "orb", "system_card"],
+                ("System card", "Cartão do sistema"),
+                ("The latest notifications.", "As últimas notificações."),
+            ),
+        ],
+    },
+    Page {
+        id: "volume",
+        icon: "♪",
+        title: ("Volume", "Volume"),
+        list: List::None,
+        entries: &[
+            choice(
+                &["osd", "style"],
+                OSD_STYLES,
+                ("On-screen volume", "Volume na tela"),
+                (
+                    "What the volume keys show.",
+                    "O que as teclas de volume mostram.",
+                ),
+            ),
+            choice(
+                &["osd", "backend"],
+                AUDIO,
+                ("Sound server", "Servidor de som"),
+                (
+                    "Automatic picks PipeWire, else PulseAudio.",
+                    "Automático escolhe PipeWire, senão PulseAudio.",
+                ),
+            ),
+            int(
+                &["osd", "step"],
+                (1, 25, 1),
+                ("Step", "Passo"),
+                ("Percent per key press.", "Porcento por toque na tecla."),
+            ),
+            int(
+                &["osd", "max"],
+                (100, 200, 5),
+                ("Maximum", "Máximo"),
+                (
+                    "Above 100% the bar turns red.",
+                    "Acima de 100% a barra fica vermelha.",
+                ),
+            ),
+            float(
+                &["osd", "timeout"],
+                (0.3, 10.0, 0.1),
+                ("Stays for", "Fica por"),
+                ("Seconds on screen.", "Segundos na tela."),
+            ),
+        ],
+    },
+    Page {
+        id: "wallpaper",
+        icon: "▨",
+        title: ("Wallpaper", "Papel de parede"),
+        list: List::Strings {
+            key: &["wallpaper", "folders"],
+            hint: (
+                "Folder, e.g. ~/Pictures/Wallpapers",
+                "Pasta, ex. ~/Imagens/Wallpapers",
+            ),
+        },
+        entries: &[text(
+            &["wallpaper", "image"],
+            ("Picture", "Imagem"),
+            (
+                "The file in use; the picker in the menu changes it.",
+                "O arquivo em uso; o seletor no menu troca.",
+            ),
+        )],
+    },
+    Page {
         id: "shortcuts",
-        icon: "keys",
+        icon: "⌘",
         title: ("Shortcuts", "Atalhos"),
+        list: List::Bindings,
         entries: &[],
     },
     Page {
-        special: Special::Startup,
-        id: "startup",
-        icon: "rocket",
-        title: ("Startup", "Inicialização"),
+        id: "corners",
+        icon: "◰",
+        title: ("Hot corners", "Cantos ativos"),
+        list: List::None,
+        entries: &[
+            text(
+                &["hot_corners", "top_left"],
+                ("Top left", "Superior esquerdo"),
+                (
+                    "Action when the pointer is pushed there, like overview.",
+                    "Ação ao empurrar o ponteiro ali, como overview.",
+                ),
+            ),
+            text(
+                &["hot_corners", "top_right"],
+                ("Top right", "Superior direito"),
+                ("Empty does nothing.", "Vazio não faz nada."),
+            ),
+            text(
+                &["hot_corners", "bottom_left"],
+                ("Bottom left", "Inferior esquerdo"),
+                ("Empty does nothing.", "Vazio não faz nada."),
+            ),
+            text(
+                &["hot_corners", "bottom_right"],
+                ("Bottom right", "Inferior direito"),
+                ("Empty does nothing.", "Vazio não faz nada."),
+            ),
+        ],
+    },
+    Page {
+        id: "workspaces",
+        icon: "▣",
+        title: ("Workspaces", "Workspaces"),
+        list: List::Tables {
+            key: &["workspaces"],
+            fields: WORKSPACE_FIELDS,
+            template: r#"{ name = "web" }"#,
+            title: &["name"],
+            add: ("Add a workspace", "Adicionar workspace"),
+        },
         entries: &[],
     },
+    Page {
+        id: "rules",
+        icon: "☰",
+        title: ("Window rules", "Regras de janela"),
+        list: List::Tables {
+            key: &["rules"],
+            fields: RULE_FIELDS,
+            template: r#"{ app_id = "pavucontrol", floating = true }"#,
+            title: &["app_id"],
+            add: ("Add a rule", "Adicionar regra"),
+        },
+        entries: &[],
+    },
+    Page {
+        id: "profiles",
+        icon: "◇",
+        title: ("Profiles", "Perfis"),
+        list: List::Tables {
+            key: &["profiles"],
+            fields: PROFILE_FIELDS,
+            template: r#"{ name = "focus", layout = { mode = "monocle" } }"#,
+            title: &["name"],
+            add: ("Add a profile", "Adicionar perfil"),
+        },
+        entries: &[text(
+            &["default_profile"],
+            ("Profile at start", "Perfil ao iniciar"),
+            (
+                "Name of a profile below; empty uses none.",
+                "Nome de um perfil abaixo; vazio não usa nenhum.",
+            ),
+        )],
+    },
+    Page {
+        id: "startup",
+        icon: "▶",
+        title: ("Startup", "Inicialização"),
+        list: List::Strings {
+            key: &["startup"],
+            hint: ("Command, e.g. waybar", "Comando, ex. waybar"),
+        },
+        entries: &[],
+    },
+];
+
+/// Every entry of every page with where it is: (page, index, entry).
+pub fn all_entries() -> impl Iterator<Item = (usize, usize, &'static Entry)> {
+    PAGES.iter().enumerate().flat_map(|(page, p)| {
+        p.entries
+            .iter()
+            .enumerate()
+            .map(move |(index, entry)| (page, index, entry))
+    })
+}
+
+/// Keys with no default value: the entry shows empty until it is set.
+pub const OPTIONAL: &[&[&str]] = &[
+    &["hot_corners", "top_left"],
+    &["hot_corners", "top_right"],
+    &["hot_corners", "bottom_left"],
+    &["hot_corners", "bottom_right"],
+    &["default_profile"],
 ];
 
 #[cfg(test)]
@@ -577,6 +1059,7 @@ mod tests {
                     (Kind::Int { .. }, Some(Setting::Int(_))) => true,
                     (Kind::Float { .. }, Some(Setting::Float(_))) => true,
                     (Kind::Text, Some(Setting::Text(_))) => true,
+                    (Kind::Text, None) => OPTIONAL.contains(&entry.key),
                     (Kind::Choice(options), Some(Setting::Text(text))) => {
                         options.iter().any(|(stored, _, _)| stored == text)
                     }
@@ -586,6 +1069,89 @@ mod tests {
                     ok,
                     "{:?}: default {value:?} does not fit {:?}",
                     entry.key, entry.kind
+                );
+            }
+        }
+    }
+
+    /// Every setting the compositor reads has a place in the app: a new
+    /// field in the configuration fails here until it gets one.
+    #[test]
+    fn every_setting_of_the_configuration_has_a_place() {
+        fn walk(table: &toml_edit::Table, path: &mut Vec<String>, out: &mut Vec<String>) {
+            for (key, item) in table.iter() {
+                path.push(key.to_string());
+                match item {
+                    toml_edit::Item::Table(table) => walk(table, path, out),
+                    _ => out.push(path.join(".")),
+                }
+                path.pop();
+            }
+        }
+        let defaults: toml_edit::DocumentMut = veyron_core::Config::default()
+            .to_toml_string()
+            .expect("defaults serialize")
+            .parse()
+            .expect("defaults parse");
+        let mut keys = Vec::new();
+        walk(defaults.as_table(), &mut Vec::new(), &mut keys);
+        let mut covered: Vec<String> = all_entries()
+            .map(|(_, _, entry)| entry.key.join("."))
+            .collect();
+        for page in PAGES {
+            match page.list {
+                List::Strings { key, .. } | List::Tables { key, .. } => covered.push(key.join(".")),
+                List::Bindings => covered.push("bindings".into()),
+                List::None => {}
+            }
+        }
+        let missing: Vec<&String> = keys
+            .iter()
+            .filter(|key| !covered.contains(key) && !key.starts_with("bindings."))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "settings without a place in the app: {missing:?}"
+        );
+        // The lists that are empty by default (so absent above) too.
+        for list in [
+            "menu.orb.items",
+            "menu.widgets",
+            "wallpaper.folders",
+            "rules",
+            "profiles",
+            "workspaces",
+            "startup",
+        ] {
+            assert!(covered.contains(&list.to_string()), "{list}");
+        }
+    }
+
+    #[test]
+    fn every_new_list_entry_is_accepted_by_the_compositor() {
+        let path = std::path::Path::new("/nonexistent/veyron.toml");
+        for page in PAGES {
+            if let List::Tables {
+                key,
+                template,
+                fields,
+                ..
+            } = page.list
+            {
+                let mut store = Store::load(path).expect("defaults load");
+                let entry = crate::store::template(template);
+                assert!(!entry.is_empty(), "{template}");
+                for (name, _) in entry.iter() {
+                    assert!(
+                        fields.iter().any(|field| field.key[0] == name),
+                        "{name} of {template} has no field"
+                    );
+                }
+                store.set_tables(key, vec![entry]);
+                assert!(
+                    store.validate().is_ok(),
+                    "{template}: {:?}",
+                    store.validate().err()
                 );
             }
         }
