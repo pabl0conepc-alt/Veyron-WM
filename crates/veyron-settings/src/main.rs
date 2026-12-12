@@ -14,7 +14,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use slint::{platform::Key, Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
-use catalog::{Entry, FieldKind, Kind, List, Words, PAGES};
+use catalog::{Entry, FieldKind, Kind, List, Preset, Value, Words, PAGES, PRESETS};
 use store::{Setting, Store};
 
 #[allow(
@@ -26,7 +26,7 @@ use store::{Setting, Store};
 mod ui {
     slint::include_modules!();
 }
-use ui::{App, FieldRow, PageInfo, Pair, Row, TableItem, Theme};
+use ui::{App, FieldRow, PageInfo, Pair, PresetCard, Row, TableItem, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Lang {
@@ -217,6 +217,51 @@ fn pretty_chord(chord: &str) -> String {
         .join(" + ")
 }
 
+/// The setting a preset value writes.
+fn setting_of(value: Value) -> Setting {
+    match value {
+        Value::Text(text) => Setting::Text(text.to_string()),
+        Value::Int(number) => Setting::Int(number),
+        Value::Float(number) => Setting::Float(number),
+    }
+}
+
+fn apply_preset(store: &mut Store, preset: &Preset) {
+    for (key, value) in preset.values {
+        store.set(key, &setting_of(*value));
+    }
+}
+
+/// A card for every preset, in the colours it would give.
+fn preset_cards(store: &Store, lang: Lang) -> Vec<PresetCard> {
+    PRESETS
+        .iter()
+        .map(|preset| {
+            let mut trial = store.clone();
+            apply_preset(&mut trial, preset);
+            let active = preset
+                .values
+                .iter()
+                .all(|(key, value)| store.get(key) == Some(setting_of(*value)));
+            let radius = preset
+                .values
+                .iter()
+                .find_map(|(key, value)| match (key, value) {
+                    (["theme", "corner_radius"], Value::Int(radius)) => Some(*radius as i32),
+                    _ => None,
+                })
+                .unwrap_or(12);
+            PresetCard {
+                name: preset.name.into(),
+                about: lang.pick(preset.about).into(),
+                active,
+                radius,
+                colours: theme(&trial),
+            }
+        })
+        .collect()
+}
+
 /// The window colours: the Material You scheme the configuration describes.
 fn theme(store: &Store) -> Theme {
     let palette = store
@@ -355,6 +400,14 @@ fn refresh(app: &App, state: &Shared) {
             ("", ""),
             ("Add", "Adicionar"),
         ),
+        List::Presets => (
+            4,
+            Vec::new(),
+            Vec::new(),
+            ("", ""),
+            ("", ""),
+            ("Apply", "Aplicar"),
+        ),
         List::Bindings => {
             let filter = fold(state.view.filter.trim());
             let pairs = state
@@ -426,6 +479,11 @@ fn refresh(app: &App, state: &Shared) {
         }
     };
     app.set_list_mode(mode);
+    app.set_presets(ModelRc::new(VecModel::from(if mode == 4 {
+        preset_cards(&state.store, lang)
+    } else {
+        Vec::new()
+    })));
     app.set_pairs(ModelRc::new(VecModel::from(pairs)));
     app.set_items(ModelRc::new(VecModel::from(items)));
     app.set_first_hint(lang.pick(first).into());
@@ -643,7 +701,7 @@ Usage: veyron-settings [OPTIONS]
 
 Options:
   -c, --config <PATH>   Configuration file (default: $XDG_CONFIG_HOME/veyron/veyron.toml)
-  -p, --page <ID>       Open on a page: appearance, windows, layout, motion,
+  -p, --page <ID>       Open on a page: themes, appearance, windows, layout, motion,
                         behavior, input, menu, dashboard, volume, wallpaper,
                         shortcuts, corners, workspaces, rules, profiles, startup
   -h, --help            Print this help
@@ -713,6 +771,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_reset_all_label(lang.pick(("Restore defaults", "Restaurar padrões")).into());
     app.set_search_hint(lang.pick(("Search settings", "Buscar ajustes")).into());
     app.set_nothing_found(lang.pick(("Nothing found.", "Nada encontrado.")).into());
+    app.set_in_use_label(lang.pick(("In use", "Em uso")).into());
     app.set_empty_label(
         lang.pick((
             "Nothing here yet: add the first one below.",
@@ -1034,6 +1093,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             tables.push(entry);
         });
+    });
+
+    on!(on_preset_applied, |app, state, index| {
+        let Some(preset) = PRESETS.get(index.max(0) as usize) else {
+            return;
+        };
+        apply_preset(&mut state.store, preset);
+        commit(&app, state);
     });
 
     on!(on_item_removed, |app, state, item| {

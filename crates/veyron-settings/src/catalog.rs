@@ -56,6 +56,8 @@ pub enum List {
     None,
     /// The key binding table (chord, action), with recording.
     Bindings,
+    /// The theme presets.
+    Presets,
     /// A list of strings (commands, folders).
     Strings {
         key: &'static [&'static str],
@@ -70,6 +72,22 @@ pub enum List {
         title: &'static [&'static str],
         add: Words,
     },
+}
+
+/// A value a theme preset writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value {
+    Text(&'static str),
+    Int(i64),
+    Float(f64),
+}
+
+/// A ready-made look: several settings written at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preset {
+    pub name: &'static str,
+    pub about: Words,
+    pub values: &'static [(&'static [&'static str], Value)],
 }
 
 /// A page of the sidebar.
@@ -321,7 +339,94 @@ const WIDGET_FIELDS: &[Field] = &[
     field(&["every"], FieldKind::Int, ("Every (s)", "A cada (s)")),
 ];
 
+/// Settings every preset writes, so applying one replaces the last fully.
+macro_rules! look {
+    ($seed:expr, $variant:expr, $mode:expr, $design:expr, $radius:expr, $border:expr,
+     $shadow:expr, $shadow_opacity:expr, $inactive:expr, $sphere:expr, $osd:expr, $gap:expr) => {
+        &[
+            (&["theme", "seed"], Value::Text($seed)),
+            (&["theme", "variant"], Value::Text($variant)),
+            (&["theme", "mode"], Value::Text($mode)),
+            (&["theme", "design"], Value::Text($design)),
+            (&["theme", "corner_radius"], Value::Int($radius)),
+            (&["theme", "border_width"], Value::Int($border)),
+            (&["theme", "shadow_size"], Value::Int($shadow)),
+            (&["theme", "shadow_opacity"], Value::Float($shadow_opacity)),
+            (&["theme", "inactive_opacity"], Value::Float($inactive)),
+            (&["menu", "orb", "style"], Value::Text($sphere)),
+            (&["osd", "style"], Value::Text($osd)),
+            (&["layout", "gap"], Value::Int($gap)),
+        ]
+    };
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Liquid Glass",
+        about: (
+            "Translucent glass, large soft corners, gentle shadows, the classic volume square: inspired by macOS.",
+            "Vidro translúcido, cantos grandes e suaves, sombras leves, o quadrado clássico de volume: inspirado no macOS.",
+        ),
+        values: look!("#0a84ff", "content", "dark", "glass", 16, 1, 40, 0.35, 0.92, "pearl", "expanded", 10),
+    },
+    Preset {
+        name: "Breeze",
+        about: (
+            "KDE Plasma's blue, thin borders and small corners.",
+            "O azul do KDE Plasma, bordas finas e cantos pequenos.",
+        ),
+        values: look!("#3daee9", "tonal-spot", "dark", "flat", 6, 1, 16, 0.3, 1.0, "flat", "compact", 6),
+    },
+    Preset {
+        name: "Adwaita",
+        about: (
+            "GNOME's blue, round corners, no borders.",
+            "O azul do GNOME, cantos redondos, sem bordas.",
+        ),
+        values: look!("#3584e4", "tonal-spot", "dark", "material", 12, 0, 24, 0.4, 1.0, "flat", "compact", 8),
+    },
+    Preset {
+        name: "Nord",
+        about: (
+            "Frosty blue-grey, calm and low in contrast.",
+            "Azul-acinzentado gelado, calmo e de pouco contraste.",
+        ),
+        values: look!("#88c0d0", "neutral", "dark", "minimal", 8, 2, 12, 0.25, 0.95, "flat", "compact", 8),
+    },
+    Preset {
+        name: "Catppuccin",
+        about: (
+            "Soft pastel mauve, cosy and rounded.",
+            "Malva pastel suave, aconchegante e arredondado.",
+        ),
+        values: look!("#cba6f7", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 0.95, "liquid", "compact", 10),
+    },
+    Preset {
+        name: "Dracula",
+        about: (
+            "Vivid purple and pink on deep dark.",
+            "Roxo e rosa vivos no escuro profundo.",
+        ),
+        values: look!("#bd93f9", "vibrant", "dark", "neon", 8, 2, 20, 0.4, 0.95, "liquid", "compact", 8),
+    },
+    Preset {
+        name: "Material You",
+        about: (
+            "Veyron's own: violet tonal scheme, the liquid sphere.",
+            "O do Veyron: esquema tonal violeta, a esfera líquida.",
+        ),
+        values: look!("material", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 1.0, "liquid", "compact", 8),
+    },
+];
+
 pub const PAGES: &[Page] = &[
+    Page {
+        id: "themes",
+        icon: "◆",
+        title: ("Themes", "Temas"),
+        list: List::Presets,
+        entries: &[],
+    },
     Page {
         id: "appearance",
         icon: "◐",
@@ -1102,7 +1207,7 @@ mod tests {
             match page.list {
                 List::Strings { key, .. } | List::Tables { key, .. } => covered.push(key.join(".")),
                 List::Bindings => covered.push("bindings".into()),
-                List::None => {}
+                List::None | List::Presets => {}
             }
         }
         let missing: Vec<&String> = keys
@@ -1154,6 +1259,29 @@ mod tests {
                     store.validate().err()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_preset_is_accepted_and_names_known_settings() {
+        let path = std::path::Path::new("/nonexistent/veyron.toml");
+        let known: Vec<&[&str]> = all_entries().map(|(_, _, entry)| entry.key).collect();
+        for preset in PRESETS {
+            let mut store = Store::load(path).expect("defaults load");
+            for (key, value) in preset.values {
+                assert!(
+                    known.contains(key),
+                    "{}: {key:?} is not a setting",
+                    preset.name
+                );
+                store.set(key, &crate::setting_of(*value));
+            }
+            assert!(
+                store.validate().is_ok(),
+                "{}: {:?}",
+                preset.name,
+                store.validate().err()
+            );
         }
     }
 

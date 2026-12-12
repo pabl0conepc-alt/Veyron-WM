@@ -455,7 +455,9 @@ keyboard_variant = "abnt2"
 ### Settings app
 
 `veyron-settings` (`super+s`, or "Veyron Settings" in the launcher) edits
-`veyron.toml` from a window, every setting of it: appearance and theme (with
+`veyron.toml` from a window, every setting of it: ready-made themes (Liquid
+Glass, Breeze, Adwaita, Nord, Catppuccin, Dracula, Material You; one click
+writes the colours, window style, sphere and volume look), appearance and theme (with
 a live look at the scheme and the window style), windows, layout, motion,
 behaviour, keyboard and mouse, the bars and the sphere with its menu, the
 dashboard and its widgets, volume, wallpaper folders, shortcuts, hot

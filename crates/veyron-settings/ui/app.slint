@@ -64,6 +64,14 @@ export struct TableItem {
     fields: [FieldRow],
 }
 
+export struct PresetCard {
+    name: string,
+    about: string,
+    active: bool,
+    radius: int,
+    colours: Theme,
+}
+
 component IconButton inherits Rectangle {
     in property <string> glyph;
     in property <Theme> theme;
@@ -362,6 +370,8 @@ export component App inherits Window {
     in-out property <int> recording: -1;
     in property <string> new-chord;
     in property <bool> show-preview;
+    in property <[PresetCard]> presets;
+    in property <string> in-use-label;
     in property <int> preview-radius;
     in property <int> preview-border;
 
@@ -383,10 +393,11 @@ export component App inherits Window {
     callback item-added();
     callback item-removed(int);
     callback item-moved(int, int);
+    callback preset-applied(int);
 
     background: root.theme.background;
 
-    property <length> item-step: root.narrow ? 40px : 44px;
+    property <length> item-step: root.narrow ? 36px : 42px;
     // Tiled beside another window: icons only in the sidebar.
     property <bool> narrow: root.width < 900px;
 
@@ -425,10 +436,11 @@ export component App inherits Window {
                     padding-left: root.narrow ? 9px : 8px;
                     padding-top: 4px;
                     spacing: 10px;
+                    alignment: start;
+                    height: 34px;
                     Rectangle {
                         width: 22px;
                         height: 22px;
-                        y: 2px;
                         border-radius: 11px;
                         background: @radial-gradient(circle, root.theme.tertiary 0%, root.theme.primary 55%, root.theme.primary.darker(40%) 100%);
                     }
@@ -475,6 +487,7 @@ export component App inherits Window {
                             narrow: root.narrow;
                             theme: root.theme;
                             clicked => {
+                                content.content-y = 0px;
                                 root.search-text = "";
                                 root.current-page = index;
                                 root.page-selected(index);
@@ -528,7 +541,7 @@ export component App inherits Window {
                 }
             }
 
-            ScrollView {
+            content := ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     alignment: start;
@@ -730,6 +743,74 @@ export component App inherits Window {
                                     glyph: "✕";
                                     theme: root.theme;
                                     clicked => { root.pair-removed(pair.index); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Theme presets: each card in the colours it gives.
+                    if root.list-mode == 4 && !root.searching: VerticalLayout {
+                        spacing: 10px;
+                        for preset[preset-index] in root.presets: Rectangle {
+                            height: 112px;
+                            border-radius: 22px;
+                            background: root.theme.surface;
+                            border-width: preset.active ? 2px : 0px;
+                            border-color: root.theme.primary;
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 16px;
+                                Rectangle {
+                                    width: root.narrow ? 110px : 140px;
+                                    border-radius: 14px;
+                                    clip: true;
+                                    background: @linear-gradient(135deg, preset.colours.primary.darker(45%) 0%, preset.colours.tertiary.darker(55%) 100%);
+                                    Rectangle {
+                                        x: 14px;
+                                        y: 14px;
+                                        width: parent.width - 28px;
+                                        height: parent.height - 28px;
+                                        border-radius: min(preset.radius * 1px, 24px) * 0.6;
+                                        background: preset.colours.surface;
+                                        opacity: preset.name == "Liquid Glass" ? 0.78 : 1;
+                                        border-width: 1px;
+                                        border-color: preset.colours.primary;
+                                        drop-shadow-blur: 10px;
+                                        drop-shadow-color: #0007;
+                                        for swatch[swatch-index] in [preset.colours.primary, preset.colours.secondary, preset.colours.tertiary]: Rectangle {
+                                            x: 10px + swatch-index * 19px;
+                                            y: 10px;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: swatch;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text {
+                                        text: preset.name;
+                                        font-size: 17px;
+                                        font-weight: 700;
+                                        color: root.theme.on-surface;
+                                    }
+                                    Text {
+                                        text: preset.about;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                        color: root.theme.on-surface-variant;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: preset.active ? root.in-use-label : root.add-label;
+                                        primary: !preset.active;
+                                        theme: root.theme;
+                                        clicked => { root.preset-applied(preset-index); }
+                                    }
                                 }
                             }
                         }

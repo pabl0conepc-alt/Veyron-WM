@@ -47,7 +47,7 @@ impl Setting {
 }
 
 /// The user's file plus the built-in defaults it falls back to.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
     doc: DocumentMut,
