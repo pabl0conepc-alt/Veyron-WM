@@ -462,7 +462,10 @@ a live look at the scheme and the window style), windows, layout, motion,
 behaviour, keyboard and mouse, the bars and the sphere with its menu, the
 dashboard and its widgets, volume, wallpaper folders, shortcuts, hot
 corners, workspaces, window rules, profiles and startup commands. The search
-at the top finds any setting on any page. A shortcut is recorded by clicking
+at the top finds any setting on any page. Every shortcut shows what it does in words, and the
+filter finds it by that too ("open terminal"); the **Shortcuts** row of the
+sphere's power panel opens this page with the cursor in the filter
+(`veyron-settings --page shortcuts --search`). A shortcut is recorded by clicking
 it and pressing the keys (a chord Veyron already uses never reaches the app:
 type it instead); a chord taken by another shortcut is refused. Lists of
 entries (rules, profiles, workspaces, menu items, widgets) add, edit,

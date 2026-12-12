@@ -7,6 +7,7 @@
 // No `forbid(unsafe_code)`: the code Slint generates allows it locally. The
 // workspace lint (`deny`) still rejects unsafe code written here.
 
+mod actions;
 mod catalog;
 mod store;
 
@@ -415,16 +416,23 @@ fn refresh(app: &App, state: &Shared) {
                 .bindings()
                 .into_iter()
                 .enumerate()
-                .filter(|(_, (chord, action))| {
+                .map(|(index, (chord, action))| {
+                    let about = actions::describe(&action, lang == Lang::Pt);
+                    (index, chord, action, about)
+                })
+                .filter(|(_, chord, action, about)| {
                     filter.is_empty()
                         || fold(chord).contains(&filter)
                         || fold(action).contains(&filter)
+                        || fold(about).contains(&filter)
+                        || fold(&pretty_chord(chord)).contains(&filter)
                 })
-                .map(|(index, (chord, action))| Pair {
+                .map(|(index, chord, action, about)| Pair {
                     index: index as i32,
                     shown: pretty_chord(&chord).into(),
                     first: chord.into(),
                     second: action.into(),
+                    about: about.into(),
                 })
                 .collect();
             (
@@ -704,6 +712,7 @@ Options:
   -p, --page <ID>       Open on a page: themes, appearance, windows, layout, motion,
                         behavior, input, menu, dashboard, volume, wallpaper,
                         shortcuts, corners, workspaces, rules, profiles, startup
+      --search          Put the cursor in the shortcuts filter
   -h, --help            Print this help
   -V, --version         Print the version
 ";
@@ -766,6 +775,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(page) = start_page(&args) {
         app.set_current_page(page as i32);
     }
+    // `--search`: straight to the filter (the sphere's "Shortcuts" row).
+    app.set_focus_filter(args.iter().any(|argument| argument == "--search"));
     app.set_config_path(path.display().to_string().into());
     app.set_reset_label(lang.pick(("Reset to default", "Voltar ao padrão")).into());
     app.set_reset_all_label(lang.pick(("Restore defaults", "Restaurar padrões")).into());

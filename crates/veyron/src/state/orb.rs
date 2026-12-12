@@ -159,11 +159,12 @@ fn panel_spring(open: bool) -> &'static SpringConfig {
 }
 
 /// The power panel, in the order of the specification.
-const POWER: [MenuAction; 4] = [
+const POWER: [MenuAction; 5] = [
     MenuAction::PowerOff,
     MenuAction::Reboot,
     MenuAction::Hibernate,
     MenuAction::Lock,
+    MenuAction::Shortcuts,
 ];
 
 /// What a pointer press did.
@@ -2043,6 +2044,21 @@ fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: 
             let outer = (px - cx).hypot(py - cy) - 7.0;
             let inner = (px - (cx + 4.0)).hypot(py - (cy - 3.0)) - 6.0;
             0.5 - outer.max(-inner)
+        }),
+        MenuAction::Shortcuts => fill_in(canvas, near, color, |px, py| {
+            // A keyboard: a rounded outline, two rows of keys, a space bar.
+            let frame = rounded_rect(px, py, cx - 8.5, cy - 6.0, cx + 8.5, cy + 6.0, 2.5).abs()
+                - stroke / 2.0;
+            let mut keys = f32::MAX;
+            for row in 0..2 {
+                for column in 0..4 {
+                    let kx = cx - 4.8 + column as f32 * 3.2;
+                    let ky = cy - 2.6 + row as f32 * 2.8;
+                    keys = keys.min((px - kx).hypot(py - ky) - 0.9);
+                }
+            }
+            let space = segment(px, py, (cx - 3.5, cy + 3.2), (cx + 3.5, cy + 3.2));
+            0.5 - frame.min(keys).min(space)
         }),
         _ => fill_in(canvas, near, color, |px, py| {
             // Lock: a rounded body and a shackle above it.

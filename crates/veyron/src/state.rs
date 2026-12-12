@@ -2421,6 +2421,25 @@ impl Veyron {
             menu::MenuAction::Hibernate => {
                 spawn("systemctl hibernate");
             }
+            #[cfg(feature = "orb-shell")]
+            menu::MenuAction::Shortcuts => {
+                if on_path("veyron-settings") {
+                    spawn("veyron-settings --page shortcuts --search");
+                } else {
+                    let (title, body) = if crate::notify::portuguese() {
+                        (
+                            "O app de configurações não está instalado",
+                            "A lista de atalhos fica nele.",
+                        )
+                    } else {
+                        (
+                            "Veyron Settings is not installed",
+                            "The list of shortcuts lives in it.",
+                        )
+                    };
+                    self.notify_always(title, Some(body));
+                }
+            }
         }
     }
 

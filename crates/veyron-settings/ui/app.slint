@@ -48,6 +48,7 @@ export struct Pair {
     first: string,
     shown: string,
     second: string,
+    about: string,
 }
 
 // A field of an entry in a list of tables. kind: 0 text, 1 choice.
@@ -370,6 +371,7 @@ export component App inherits Window {
     in-out property <int> recording: -1;
     in property <string> new-chord;
     in property <bool> show-preview;
+    in property <bool> focus-filter;
     in property <[PresetCard]> presets;
     in property <string> in-use-label;
     in property <int> preview-radius;
@@ -537,6 +539,11 @@ export component App inherits Window {
                 if root.list-mode == 1 && !root.searching: LineEdit {
                     width: root.narrow ? 170px : 260px;
                     placeholder-text: root.filter-hint;
+                    init => {
+                        if (root.focus-filter) {
+                            self.focus();
+                        }
+                    }
                     edited(text) => { root.filter-changed(text); }
                 }
             }
@@ -710,7 +717,7 @@ export component App inherits Window {
                     if (root.list-mode == 1 || root.list-mode == 2) && !root.searching: VerticalLayout {
                         spacing: 6px;
                         for pair in root.pairs: Rectangle {
-                            height: 54px;
+                            height: pair.about != "" ? 68px : 54px;
                             border-radius: 16px;
                             background: root.theme.surface;
                             HorizontalLayout {
@@ -728,6 +735,16 @@ export component App inherits Window {
                                         recorder.focus();
                                     }
                                 }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    if pair.about != "": Text {
+                                        text: pair.about;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        color: root.theme.primary;
+                                    }
                                 Field {
                                     value: root.list-mode == 1 ? pair.second : pair.first;
                                     commit(text) => {
@@ -737,6 +754,7 @@ export component App inherits Window {
                                             root.pair-edited(pair.index, text, "");
                                         }
                                     }
+                                }
                                 }
                                 IconButton {
                                     y: (parent.height - self.height) / 2;
