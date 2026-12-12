@@ -574,9 +574,16 @@ fullscreen). The lite edition keeps the dot described above.
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
   pieces hang from the top edge, fused to it with concave corners: the
   sphere's own on the left, the date in the centre and the clock on the
-  right. Hover the centre and the dashboard (the bars above, edit mode
-  included) comes down; move away and it folds back. Hover the clock and the
-  power panel unrolls from it: shut down, restart, hibernate and lock.
+  right. Hover the centre and the dashboard comes down; move away and it
+  folds back. Its first row has the time, rings for processor, memory and
+  battery, and the system with the latest notifications; the second the
+  music playing (any MPRIS player, read with `busctl`; previous, play/pause
+  and next buttons), the month with today marked and the weather (wttr.in
+  through `curl`, fetched at most every 30 minutes and only while the
+  dashboard opens). Each card can be turned off in `[menu.orb]`
+  (`clock_card`, `meters_card`, `system_card`, `media_card`,
+  `calendar_card`, `weather_card`). Hover the clock and the power panel
+  unrolls from it: shut down, restart, hibernate, lock and Shortcuts.
   Restarting, shutting down and hibernating ask for a second click.
 - **Hiding** (`[menu] autohide = true`, the default): expanded, the pieces
   slide up out of the way while a window touches them; compact, they are

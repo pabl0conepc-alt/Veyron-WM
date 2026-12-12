@@ -963,6 +963,27 @@ pub const PAGES: &[Page] = &[
                 ("System card", "Cartão do sistema"),
                 ("The latest notifications.", "As últimas notificações."),
             ),
+            toggle(
+                &["menu", "orb", "media_card"],
+                ("Music card", "Cartão de música"),
+                (
+                    "What is playing, with its buttons.",
+                    "O que está tocando, com os botões.",
+                ),
+            ),
+            toggle(
+                &["menu", "orb", "calendar_card"],
+                ("Calendar card", "Cartão do calendário"),
+                ("The month, today marked.", "O mês, com hoje marcado."),
+            ),
+            toggle(
+                &["menu", "orb", "weather_card"],
+                ("Weather card", "Cartão do clima"),
+                (
+                    "From wttr.in, every 30 minutes.",
+                    "Do wttr.in, a cada 30 minutos.",
+                ),
+            ),
         ],
     },
     Page {

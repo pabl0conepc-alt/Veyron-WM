@@ -22,6 +22,7 @@
 //! sleeps), and stops while a window is in fullscreen.
 
 mod dashboard;
+mod feeds;
 mod icons;
 mod lamp;
 mod launcher;
@@ -195,6 +196,8 @@ enum Held {
     Power(Option<MenuAction>),
     Pill,
     Launcher,
+    /// A media button of the dashboard.
+    Dash(Option<feeds::Control>),
 }
 
 /// A panel that grows out of something and folds back into it.
@@ -502,6 +505,9 @@ impl Orb {
                 self.config.clock_card,
                 self.config.meters_card,
                 self.config.system_card,
+                self.config.media_card,
+                self.config.calendar_card,
+                self.config.weather_card,
             ]);
             self.dash.dirty = true;
             self.sphere_dirty = true;
@@ -649,10 +655,17 @@ impl Orb {
         self.dash.dirty = true;
     }
 
+    /// The media button under `point`, in screen coordinates.
+    fn control_at(&self, point: Point<f64, Logical>) -> Option<feeds::Control> {
+        let (x, y, _, _) = self.dash_rect();
+        self.dashboard
+            .control_at(point.x - x + f64::from(FILLET), point.y - y)
+    }
+
     fn dash_rect(&self) -> (f64, f64, f64, f64) {
         let width = self.dashboard.width();
         let x = (f64::from(self.output.0) - f64::from(width)) / 2.0;
-        (x, 0.0, f64::from(width), f64::from(dashboard::HEIGHT))
+        (x, 0.0, f64::from(width), f64::from(self.dashboard.height()))
     }
 
     /// Whether the sphere may sway at all.
@@ -1363,6 +1376,10 @@ impl Orb {
             self.held = Some(Held::Power(self.power_action_at(point)));
             return OrbPress::Taken;
         }
+        if self.dash.open && self.dash.progress() > 0.5 && inside(point, self.dash_rect()) {
+            self.held = Some(Held::Dash(self.control_at(point)));
+            return OrbPress::Taken;
+        }
         if self.pieces_down()
             && [self.center_rect(), self.clock_rect(), self.left_rect()]
                 .into_iter()
@@ -1436,6 +1453,14 @@ impl Orb {
                 Some(OrbOutput::Power(action))
             }
             Held::Launcher => self.launcher.release(point, now).map(OrbOutput::Launch),
+            Held::Dash(Some(control)) => {
+                if self.control_at(point) == Some(control) {
+                    self.dashboard.feeds.control(control);
+                    self.dash.dirty = true;
+                }
+                None
+            }
+            Held::Dash(None) => None,
             Held::Second(None) | Held::Power(None) | Held::Pill => None,
         }
     }
@@ -1512,7 +1537,7 @@ impl Orb {
         if d > 0.01 && self.expand_progress() > 0.01 {
             let (x, _, w, _) = self.dash_rect();
             let from_w = f64::from(CENTER_WIDTH) / w;
-            let from_h = f64::from(PILL_HEIGHT) / f64::from(dashboard::HEIGHT);
+            let from_h = f64::from(PILL_HEIGHT) / f64::from(self.dashboard.height());
             let grow = |from: f64| from + (1.0 - from) * d;
             push(
                 &mut elements,
@@ -2782,9 +2807,26 @@ mod preview {
             orb.dashboard.tick(at, 0.016);
         }
         orb.dashboard.note("Download concluído", at);
+        orb.dashboard.feeds.media = Some(feeds::Media {
+            player: "org.mpris.MediaPlayer2.preview".into(),
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            playing: true,
+        });
+        orb.dashboard.feeds.weather = Some(feeds::Weather {
+            icon: "⛅".into(),
+            temperature: "24°C".into(),
+            condition: "Parcialmente nublado".into(),
+        });
+        orb.dashboard.feeds.weather_known = true;
+        orb.dashboard
+            .set_month_for_preview(feeds::Month::of(2026, 12, 12));
         let colors = orb.colors();
         orb.dashboard.redraw(&colors, true, 1.0, at);
-        let size = (orb.dashboard.width() + 2 * FILLET as i32, dashboard::HEIGHT);
+        let size = (
+            orb.dashboard.width() + 2 * FILLET as i32,
+            orb.dashboard.height(),
+        );
         save(&mut orb.dashboard.buffer, size, "dashboard");
         // In the colours of the configuration in use, when there is one.
         let theme = veyron_core::Config::load_or_default(&veyron_core::Config::default_path())
