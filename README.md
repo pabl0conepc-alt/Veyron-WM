@@ -644,6 +644,27 @@ in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still
 draws above Veyron's. The lite edition has no wallpaper support and keeps the
 plain `appearance.background` colour.
 
+### Volume
+
+The media keys (`XF86AudioRaiseVolume`, `XF86AudioLowerVolume`,
+`XF86AudioMute`) run the `volume up`, `volume down` and `volume mute`
+actions: Veyron changes the default output through PipeWire (`wpctl`) or
+PulseAudio (`pactl`) and shows the level. Holding a key repeats at the
+keyboard's rate. Above 100 % the bar grows out of its place and turns red,
+up to `max`.
+
+```toml
+[osd]
+style = "compact"   # a bar hanging from the top edge; "expanded": a square low on the screen
+backend = "auto"    # "pipewire", "pulseaudio"; auto picks wpctl, then pactl
+step = 5            # percent per press (1-25)
+max = 150           # ceiling in percent (100-200)
+timeout = 1.5       # seconds on screen after the last change
+```
+
+A `[bindings]` table of your own replaces the defaults: add the three keys to
+it to keep them.
+
 ### Arranging windows
 
 Each workspace is either tiled automatically or an infinite canvas:

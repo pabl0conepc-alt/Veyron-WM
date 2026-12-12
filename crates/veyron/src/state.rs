@@ -127,13 +127,27 @@ macro_rules! shell_elements {
         #[cfg(feature = "orb-shell")]
         {
             let renderer: &mut GlesRenderer = &mut *$renderer;
-            let mut elements: Vec<ZoomElement> = $state.orb.elements(renderer, $now);
+            let mut elements: Vec<ZoomElement> = $state
+                .osd
+                .elements(renderer)
+                .into_iter()
+                .map(|osd| ZoomElement::from(SceneElement::from(osd)))
+                .collect();
+            elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
             elements
         }
         #[cfg(not(feature = "orb-shell"))]
         {
-            $state.menu.elements(&mut *$renderer, $now)
+            let renderer: &mut GlesRenderer = &mut *$renderer;
+            let mut elements: Vec<ZoomElement> = $state
+                .osd
+                .elements(renderer)
+                .into_iter()
+                .map(|osd| ZoomElement::from(SceneElement::from(osd)))
+                .collect();
+            elements.extend($state.menu.elements(renderer, $now));
+            elements
         }
     }};
 }
@@ -146,9 +160,19 @@ mod menu;
 mod menu_layout;
 #[cfg(feature = "orb-shell")]
 mod orb;
+mod osd;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
+
+/// A volume key held down: the change repeats like a typed key.
+#[derive(Debug, Clone, Copy)]
+struct VolumeRepeat {
+    key: smithay::backend::input::Keycode,
+    op: veyron_core::VolumeOp,
+    next: Instant,
+    every: Duration,
+}
 
 /// Where frames go and input comes from.
 pub enum Backend {
@@ -580,6 +604,10 @@ pub struct Veyron {
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
     notifications: Notifications,
+    /// The volume on screen (`volume` actions, the media keys).
+    osd: osd::Osd,
+    /// A volume key held down, repeating.
+    volume_repeat: Option<VolumeRepeat>,
     /// Veyron's menu: the dot and the bars it opens into.
     menu: menu::Menu,
     /// The wallpaper, its picker and the wave between pictures.
@@ -888,6 +916,8 @@ impl Veyron {
             orb: orb::Orb::default(),
             launcher: None,
             notifications: Notifications::default(),
+            osd: osd::Osd::default(),
+            volume_repeat: None,
             menu: menu::Menu::default(),
             wallpaper: wallpaper::Wallpaper::default(),
             wallpaper_button: None,
@@ -923,6 +953,8 @@ impl Veyron {
         }
 
         state.configure_shell(state.wm.config().menu.clone());
+        state.osd.configure(&state.wm.config().osd);
+        state.osd.restyle(&state.palette);
         state.menu.load_layout();
         state.menu.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
@@ -966,6 +998,25 @@ impl Veyron {
             && self.notifications.tick(now, self.notification_origin())
         {
             self.needs_redraw = true;
+        }
+        if let Some(held) = &mut self.volume_repeat {
+            if now >= held.next {
+                held.next = now + held.every;
+                let op = held.op;
+                self.osd.request(op, now);
+            }
+        }
+        if self.osd.tick(now, self.output_logical_size()) {
+            self.needs_redraw = true;
+        }
+        if let Some(error) = self.osd.take_error() {
+            tracing::warn!(%error, "volume");
+            let title = if crate::notify::portuguese() {
+                "Não deu para mudar o volume"
+            } else {
+                "Could not change the volume"
+            };
+            self.notify(title, Some(&error));
         }
         #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked() {
@@ -1041,6 +1092,17 @@ impl Veyron {
         };
         // The menu wakes the loop only while it moves (or floats, or its
         // dashboard is due for a refresh).
+        let held = self
+            .volume_repeat
+            .map(|held| held.next.saturating_duration_since(Instant::now()));
+        let idle_wait = match (idle_wait, held) {
+            (Some(wait), Some(held)) => Some(wait.min(held)),
+            (wait, held) => wait.or(held),
+        };
+        let idle_wait = match (idle_wait, self.osd.next_wake(Instant::now())) {
+            (Some(wait), Some(osd)) => Some(wait.min(osd)),
+            (wait, osd) => wait.or(osd),
+        };
         let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
             (Some(wait), Some(menu)) => Some(wait.min(menu)),
             (wait, menu) => wait.or(menu),
@@ -1309,6 +1371,7 @@ impl Veyron {
     /// client. Keys held while switching VT (Ctrl and Alt at least) are
     /// released on the other terminal, so their release never reaches us.
     fn release_pressed_keys(&mut self) {
+        self.volume_repeat = None;
         let keyboard = self.keyboard.clone();
         let time = self.start.elapsed().as_millis() as u32;
         for key in keyboard.pressed_keys() {
@@ -1436,8 +1499,34 @@ impl Veyron {
                 self.apply_action(action);
             }
         }
+        // Holding a volume key keeps changing the volume at the keyboard's
+        // repeat rate; letting go (or any other key) stops it.
+        if key_state == KeyState::Released
+            && self
+                .volume_repeat
+                .is_some_and(|held| held.key == event.key_code())
+        {
+            self.volume_repeat = None;
+        }
         match action {
-            Some(KeyAction::Action(action)) => self.apply_action(action),
+            Some(KeyAction::Action(action)) => {
+                self.volume_repeat = match action {
+                    Action::Volume {
+                        op: op @ (veyron_core::VolumeOp::Up | veyron_core::VolumeOp::Down),
+                    } => {
+                        let input = &self.wm.config().input;
+                        (input.repeat_rate > 0).then(|| VolumeRepeat {
+                            key: event.key_code(),
+                            op,
+                            next: Instant::now()
+                                + Duration::from_millis(u64::from(input.repeat_delay)),
+                            every: Duration::from_secs_f64(1.0 / f64::from(input.repeat_rate)),
+                        })
+                    }
+                    _ => None,
+                };
+                self.apply_action(action);
+            }
             Some(KeyAction::SwitchVt(vt)) => {
                 if let Backend::Drm(drm) = &mut self.backend {
                     drm.change_vt(vt);
@@ -2433,6 +2522,10 @@ impl Veyron {
         if let Some((title, body)) = &effects.notify {
             self.notify_always(title, body.as_deref());
         }
+        if let Some(op) = effects.volume {
+            self.osd.request(op, Instant::now());
+            self.needs_redraw = true;
+        }
 
         if effects.spawn_terminal {
             let preferred = std::env::var("TERMINAL").ok();
@@ -2531,6 +2624,7 @@ impl Veyron {
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
         self.notifications.restyle(&self.palette);
+        self.osd.restyle(&self.palette);
         self.menu.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.orb.restyle(&self.palette);
@@ -2582,6 +2676,7 @@ impl Veyron {
                 let wallpaper_config = config.wallpaper.clone();
                 self.wm.set_config(config);
                 self.configure_shell(menu_config);
+                self.osd.configure(&self.wm.config().osd.clone());
                 self.wallpaper.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();

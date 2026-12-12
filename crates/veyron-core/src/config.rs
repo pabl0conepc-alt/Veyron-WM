@@ -433,6 +433,73 @@ impl WallpaperConfig {
     }
 }
 
+/// How the volume shows on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OsdStyle {
+    /// A thin bar hanging from the top edge of the screen.
+    #[default]
+    Compact,
+    /// A square with a speaker and a row of segments, low in the middle of
+    /// the screen.
+    Expanded,
+}
+
+/// Which sound server the volume keys talk to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioBackend {
+    /// PipeWire (`wpctl`) when installed, PulseAudio (`pactl`) otherwise.
+    #[default]
+    Auto,
+    Pipewire,
+    Pulseaudio,
+}
+
+/// `[osd]`: the volume shown on screen by the `volume` actions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsdConfig {
+    pub style: OsdStyle,
+    pub backend: AudioBackend,
+    /// Percent per key press (1–25).
+    pub step: u32,
+    /// Highest volume in percent (100–200). Above 100 the bar turns red.
+    pub max: u32,
+    /// Seconds the volume stays on screen after the last change (0.3–10).
+    pub timeout: f64,
+}
+
+impl Default for OsdConfig {
+    fn default() -> Self {
+        Self {
+            style: OsdStyle::Compact,
+            backend: AudioBackend::Auto,
+            step: 5,
+            max: 150,
+            timeout: 1.5,
+        }
+    }
+}
+
+impl OsdConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=25).contains(&self.step) {
+            return Err(format!("osd.step is 1 to 25 percent, got {}", self.step));
+        }
+        if !(100..=200).contains(&self.max) {
+            return Err(format!("osd.max is 100 to 200 percent, got {}", self.max));
+        }
+        if !(0.3..=10.0).contains(&self.timeout) {
+            return Err(format!(
+                "osd.timeout is 0.3 to 10 seconds, got {}",
+                self.timeout
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `~/` is the home directory.
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
@@ -456,6 +523,8 @@ pub struct Config {
     pub input: InputConfig,
     pub menu: MenuConfig,
     pub wallpaper: WallpaperConfig,
+    /// The volume on screen and the sound server behind it.
+    pub osd: OsdConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -566,6 +635,10 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+m", "maximize"),
     // The wallpaper picker opens only with this shortcut.
     ("super+w", "wallpaper-picker"),
+    // Media keys: the volume of the default output, shown on screen.
+    ("xf86audioraisevolume", "volume up"),
+    ("xf86audiolowervolume", "volume down"),
+    ("xf86audiomute", "volume mute"),
     // The menu: compact (only the dot or sphere) or expanded.
     ("super+shift+m", "menu"),
     ("super+o", "pin"),
@@ -588,6 +661,7 @@ impl Default for Config {
             input: InputConfig::default(),
             menu: MenuConfig::default(),
             wallpaper: WallpaperConfig::default(),
+            osd: OsdConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -715,6 +789,8 @@ impl Config {
         let hot_corners = raw.hot_corners.unwrap_or_default().validate()?;
         let input = raw.input.unwrap_or_default();
         input.validate().map_err(ConfigError::Invalid)?;
+        let osd = raw.osd.unwrap_or_default();
+        osd.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -725,6 +801,7 @@ impl Config {
             input,
             menu,
             wallpaper: raw.wallpaper.unwrap_or_default(),
+            osd,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -798,6 +875,7 @@ impl Config {
             input: &'a InputConfig,
             menu: &'a MenuConfig,
             wallpaper: &'a WallpaperConfig,
+            osd: &'a OsdConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -815,6 +893,7 @@ impl Config {
             input: &self.input,
             menu: &self.menu,
             wallpaper: &self.wallpaper,
+            osd: &self.osd,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -852,6 +931,7 @@ struct RawConfig {
     input: Option<InputConfig>,
     menu: Option<MenuConfig>,
     wallpaper: Option<WallpaperConfig>,
+    osd: Option<OsdConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -1046,6 +1126,42 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn the_osd_section_parses_validates_and_round_trips() {
+        assert_eq!(Config::default().osd, OsdConfig::default());
+        let config = Config::from_toml_str(
+            "[osd]\nstyle = \"expanded\"\nbackend = \"pulseaudio\"\nstep = 10\nmax = 120\n",
+        )
+        .expect("valid osd section");
+        assert_eq!(config.osd.style, OsdStyle::Expanded);
+        assert_eq!(config.osd.backend, AudioBackend::Pulseaudio);
+        assert_eq!((config.osd.step, config.osd.max), (10, 120));
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.osd, config.osd);
+        for bad in [
+            "step = 0",
+            "step = 30",
+            "max = 99",
+            "max = 201",
+            "timeout = 0.1",
+        ] {
+            assert!(
+                Config::from_toml_str(&format!("[osd]\n{bad}\n")).is_err(),
+                "should reject {bad}"
+            );
+        }
+        let volume = Config::default()
+            .lookup(Modifiers::default(), "xf86audioraisevolume")
+            .cloned();
+        assert_eq!(
+            volume,
+            Some(Action::Volume {
+                op: crate::action::VolumeOp::Up
+            })
+        );
     }
 
     #[test]

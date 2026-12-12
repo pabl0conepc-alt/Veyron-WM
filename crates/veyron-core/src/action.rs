@@ -34,6 +34,26 @@ impl fmt::Display for ZoomOp {
     }
 }
 
+/// Output volume (`volume up`, `volume down`, `volume mute`): the step and
+/// the ceiling come from `[osd]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VolumeOp {
+    Up,
+    Down,
+    Mute,
+}
+
+impl fmt::Display for VolumeOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            VolumeOp::Up => "up",
+            VolumeOp::Down => "down",
+            VolumeOp::Mute => "mute",
+        })
+    }
+}
+
 /// Runtime theme changes (`theme <op>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -314,6 +334,9 @@ pub enum Action {
     SetWallpaper { path: String },
     /// Show an on-screen notification (`notify Title | optional description`).
     Notify { title: String, body: Option<String> },
+    /// Raise, lower or mute the default audio output and show the volume
+    /// on screen (PipeWire or PulseAudio, `[osd]`).
+    Volume { op: VolumeOp },
     /// Run a shell command.
     Spawn { command: String },
     /// Reload the configuration file.
@@ -604,6 +627,14 @@ impl Action {
                     path: rest.to_string(),
                 })
             }
+            "volume" => Ok(Action::Volume {
+                op: match rest.to_ascii_lowercase().as_str() {
+                    "up" | "+" | "raise" => VolumeOp::Up,
+                    "down" | "-" | "lower" => VolumeOp::Down,
+                    "mute" | "toggle-mute" => VolumeOp::Mute,
+                    _ => return Err(ActionParseError::new("volume takes up, down or mute")),
+                },
+            }),
             "spawn" | "exec" => {
                 if rest.is_empty() {
                     return Err(ActionParseError::new("spawn needs a command"));
@@ -718,6 +749,7 @@ impl fmt::Display for Action {
                 title,
                 body: Some(body),
             } => write!(f, "notify {title} | {body}"),
+            Action::Volume { op } => write!(f, "volume {op}"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
             Action::Quit => f.write_str("quit"),
@@ -873,6 +905,9 @@ mod tests {
                 op: ThemeOp::NextDesign,
             },
             Action::Terminal,
+            Action::Volume { op: VolumeOp::Up },
+            Action::Volume { op: VolumeOp::Down },
+            Action::Volume { op: VolumeOp::Mute },
             Action::Spawn {
                 command: "alacritty --class veyron".into(),
             },
@@ -1033,6 +1068,8 @@ mod tests {
             "focus sideways",
             "workspace 0",
             "spawn",
+            "volume",
+            "volume louder",
             "quit now",
             "nope",
         ] {

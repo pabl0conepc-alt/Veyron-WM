@@ -238,6 +238,8 @@ pub struct Effects {
     pub zoom: Option<crate::action::ZoomOp>,
     /// Show a notification: title and optional description.
     pub notify: Option<(String, Option<String>)>,
+    /// Change the output volume; the compositor talks to the sound server.
+    pub volume: Option<crate::action::VolumeOp>,
 }
 
 impl Effects {
@@ -1322,6 +1324,7 @@ impl Wm {
             Action::ReloadConfig => effects.reload_config = true,
             Action::Spawn { command } => effects.spawn.push(command),
             Action::Notify { title, body } => effects.notify = Some((title, body)),
+            Action::Volume { op } => effects.volume = Some(op),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
             Action::ToggleMenu => effects.toggle_menu = true,
