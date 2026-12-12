@@ -811,7 +811,7 @@ impl Wallpaper {
                     "Add pictures with +"
                 };
                 let left = PAD + THUMB.0 + GAP + 6;
-                let text = ellipsize(face, &text, size.0 - left - PAD);
+                let text = ellipsize(face, text, size.0 - left - PAD);
                 let baseline = (size.1 + face.ascent) / 2 - 2;
                 canvas.text(face, &text, left, baseline, colors.muted, font.coverage);
             }
