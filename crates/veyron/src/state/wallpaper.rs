@@ -68,6 +68,8 @@ const SUPPORTED: bool = cfg!(feature = "wallpaper");
 const FRAME: Duration = Duration::from_millis(16);
 /// While pictures load on other threads, look for results this often.
 const POLL: Duration = Duration::from_millis(40);
+/// While the + button's file chooser is open.
+const ADD_POLL: Duration = Duration::from_millis(250);
 
 const OPEN: SpringConfig = SpringConfig {
     stiffness: 260.0,
@@ -113,6 +115,11 @@ enum Loaded {
         scan: u64,
         index: usize,
         pixels: Option<Pixels>,
+    },
+    /// Pictures picked with the + button, copied into the first folder.
+    Added {
+        copied: Vec<PathBuf>,
+        error: Option<String>,
     },
 }
 
@@ -160,6 +167,10 @@ pub struct Wallpaper {
     panel_dirty: bool,
     ring: MemoryRenderBuffer,
     hover_ring: MemoryRenderBuffer,
+    /// The + button at the end of the row.
+    add_tile: MemoryRenderBuffer,
+    /// The file chooser of the + button is open.
+    adding: bool,
     last_tick: Instant,
 }
 
@@ -192,6 +203,8 @@ impl Default for Wallpaper {
             panel_dirty: true,
             ring: empty_buffer(),
             hover_ring: empty_buffer(),
+            add_tile: empty_buffer(),
+            adding: false,
             last_tick: Instant::now(),
         }
     }
@@ -372,13 +385,33 @@ impl Wallpaper {
                         entry.thumb = Some(pixels.buffer());
                     }
                 }
+                Loaded::Added { copied, error } => {
+                    self.adding = false;
+                    if let Some(error) = error {
+                        self.errors.push(error);
+                    }
+                    if !copied.is_empty() {
+                        self.rescan();
+                        // Show the first new picture.
+                        if let Some(index) = self
+                            .entries
+                            .iter()
+                            .position(|entry| copied.contains(&entry.path))
+                        {
+                            let step = f64::from(THUMB.0 + GAP);
+                            self.scroll_target =
+                                (index as f64 * step).clamp(0.0, self.max_scroll());
+                        }
+                    }
+                }
             }
         }
         changed
     }
 
+    /// The thumbnails and the + button after them.
     fn content_width(&self) -> f64 {
-        let count = self.entries.len() as i32;
+        let count = self.entries.len() as i32 + 1;
         f64::from((count * (THUMB.0 + GAP) - GAP).max(0))
     }
 
@@ -387,7 +420,7 @@ impl Wallpaper {
         let (width, height) = self.output;
         let content = self.content_width() as i32;
         let wanted = if self.entries.is_empty() {
-            420
+            460
         } else {
             content + PAD * 2
         };
@@ -437,7 +470,8 @@ impl Wallpaper {
         }
         let step = f64::from(THUMB.0 + GAP);
         let index = (x / step).floor() as usize;
-        (x - index as f64 * step < f64::from(THUMB.0) && index < self.entries.len())
+        // One past the last picture is the + button.
+        (x - index as f64 * step < f64::from(THUMB.0) && index <= self.entries.len())
             .then_some(index)
     }
 
@@ -481,9 +515,40 @@ impl Wallpaper {
         if dragged {
             return None;
         }
-        let path = self.entries.get(self.thumb_at(point)?)?.path.clone();
+        let index = self.thumb_at(point)?;
+        if index == self.entries.len() {
+            self.add_pictures();
+            return None;
+        }
+        let path = self.entries.get(index)?.path.clone();
         self.select(path.clone());
         Some(path)
+    }
+
+    /// The + button: a file chooser (kdialog, else zenity) on a thread of its
+    /// own; the pictures picked are copied into the first folder and the row
+    /// is read again.
+    fn add_pictures(&mut self) {
+        if self.adding {
+            return;
+        }
+        let Some(folder) = self.folders.first().cloned() else {
+            return;
+        };
+        self.adding = true;
+        let sender = self.sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("veyron-add-wallpapers".into())
+            .spawn(move || {
+                let (copied, error) = match choose_pictures() {
+                    Ok(picked) => copy_into(&picked, &folder),
+                    Err(error) => (Vec::new(), Some(error)),
+                };
+                let _ = sender.send(Loaded::Added { copied, error });
+            });
+        if spawned.is_err() {
+            self.adding = false;
+        }
     }
 
     /// Wheel over the picker scrolls it. Returns whether it took the wheel.
@@ -543,7 +608,11 @@ impl Wallpaper {
         {
             return Some(FRAME);
         }
-        (self.loads > 0).then_some(POLL)
+        if self.loads > 0 {
+            return Some(POLL);
+        }
+        // The file chooser is open: someone is picking, a slow look is enough.
+        self.adding.then_some(ADD_POLL)
     }
 
     /// The picker, front to back, for the top of the frame.
@@ -562,6 +631,31 @@ impl Wallpaper {
             .entries
             .iter()
             .position(|entry| Some(&entry.path) == self.want.as_ref());
+        // The + button after the last picture.
+        {
+            let index = self.entries.len();
+            let x = left + index as f64 * f64::from(THUMB.0 + GAP) - self.scroll.position();
+            if self.hovered == Some(index) {
+                let at = Point::from((x - 3.0, top - 3.0));
+                let size = (THUMB.0 + 6, THUMB.1 + 6);
+                if let Some(element) = clipped(
+                    renderer,
+                    &self.hover_ring,
+                    size,
+                    at,
+                    left - 3.0,
+                    right + 3.0,
+                    alpha,
+                ) {
+                    elements.push(element);
+                }
+            }
+            let at = Point::from((x, top));
+            if let Some(element) = clipped(renderer, &self.add_tile, THUMB, at, left, right, alpha)
+            {
+                elements.push(element);
+            }
+        }
         for (index, entry) in self.entries.iter().enumerate() {
             let x = left + index as f64 * f64::from(THUMB.0 + GAP) - self.scroll.position();
             let ring = if selected == Some(index) {
@@ -707,26 +801,181 @@ impl Wallpaper {
             }
         }
         if self.entries.is_empty() {
+            // Beside the + button.
             if let Some(font) = font() {
                 let face = &font.faces[0];
                 let pt = crate::notify::portuguese();
                 let text = if pt {
-                    "Nenhuma imagem em ~/Imagens/Wallpapers"
+                    "Adicione imagens com +"
                 } else {
-                    "No pictures in ~/Pictures/Wallpapers"
+                    "Add pictures with +"
                 };
-                let text = ellipsize(face, text, size.0 - PAD * 2);
-                let x = (size.0 - face.measure(&text)) / 2;
+                let left = PAD + THUMB.0 + GAP + 6;
+                let text = ellipsize(face, &text, size.0 - left - PAD);
                 let baseline = (size.1 + face.ascent) / 2 - 2;
-                canvas.text(face, &text, x, baseline, colors.muted, font.coverage);
+                canvas.text(face, &text, left, baseline, colors.muted, font.coverage);
             }
         }
+        self.add_tile = buffer_from(&add_tile(&colors));
         self.panel = buffer_from(&canvas);
         self.ring = ring(colors.accent, 2.5);
         let mut hover = colors.text;
         hover[3] = 0.5;
         self.hover_ring = ring(hover, 1.5);
     }
+}
+
+/// The + button: a thumbnail-sized tile with a plus in the middle.
+fn add_tile(colors: &Colors) -> Canvas {
+    let mut canvas = Canvas::new(THUMB.0, THUMB.1);
+    let (w, h) = (THUMB.0 as f32, THUMB.1 as f32);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (arm, thick) = (15.0, 3.2);
+    // A faint tile of the text colour, so it reads in light and dark themes.
+    let mut tile_color = colors.text;
+    tile_color[3] = 0.08;
+    for y in 0..THUMB.1 {
+        for x in 0..THUMB.0 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let tile = (0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, THUMB_RADIUS)).clamp(0.0, 1.0);
+            if tile <= 0.0 {
+                continue;
+            }
+            canvas.blend(x, y, tile_color, tile);
+            let across = 0.5
+                - rounded_rect(
+                    px,
+                    py,
+                    cx - arm,
+                    cy - thick / 2.0,
+                    cx + arm,
+                    cy + thick / 2.0,
+                    1.6,
+                );
+            let down = 0.5
+                - rounded_rect(
+                    px,
+                    py,
+                    cx - thick / 2.0,
+                    cy - arm,
+                    cx + thick / 2.0,
+                    cy + arm,
+                    1.6,
+                );
+            let plus = across.max(down).clamp(0.0, 1.0);
+            if plus > 0.0 {
+                canvas.blend(x, y, colors.text, plus * tile);
+            }
+        }
+    }
+    canvas
+}
+
+/// Ask for pictures with the first file chooser installed. An empty list
+/// when nothing was picked.
+fn choose_pictures() -> Result<Vec<PathBuf>, String> {
+    let pt = crate::notify::portuguese();
+    let title = if pt {
+        "Adicionar papéis de parede"
+    } else {
+        "Add wallpapers"
+    };
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let output = if super::on_path("kdialog") {
+        super::child_command("kdialog")
+            .arg("--title")
+            .arg(title)
+            .arg("--getopenfilename")
+            .arg(&home)
+            .arg("*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP")
+            .args(["--multiple", "--separate-output"])
+            .stdin(std::process::Stdio::null())
+            .output()
+    } else if super::on_path("zenity") {
+        super::child_command("zenity")
+            .args(["--file-selection", "--multiple", "--separator=\n"])
+            .arg(format!("--title={title}"))
+            .arg("--file-filter=*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP")
+            .stdin(std::process::Stdio::null())
+            .output()
+    } else {
+        return Err(if pt {
+            "Instale kdialog (ou zenity) para escolher imagens".to_string()
+        } else {
+            "Install kdialog (or zenity) to pick pictures".to_string()
+        });
+    }
+    .map_err(|error| error.to_string())?;
+    // Cancelled: nothing picked, nothing to report.
+    if !output.status.success() {
+        return Ok(Vec::new());
+    }
+    Ok(picked_paths(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// One path per line; only pictures the wallpaper can show.
+fn picked_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| is_picture(path))
+        .collect()
+}
+
+/// Copy `pictures` into `folder` (created when missing). A name already
+/// taken by another file gets a number; the same file is not copied twice.
+/// Returns where they are now, and the first failure.
+fn copy_into(pictures: &[PathBuf], folder: &std::path::Path) -> (Vec<PathBuf>, Option<String>) {
+    let mut copied = Vec::new();
+    if pictures.is_empty() {
+        return (copied, None);
+    }
+    if let Err(error) = std::fs::create_dir_all(folder) {
+        return (copied, Some(format!("{}: {error}", folder.display())));
+    }
+    for picture in pictures {
+        let Some(name) = picture.file_name() else {
+            continue;
+        };
+        // Already in the folder: nothing to copy.
+        if picture.parent() == Some(folder) {
+            copied.push(picture.clone());
+            continue;
+        }
+        let mut target = folder.join(name);
+        let stem = picture
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let extension = picture
+            .extension()
+            .map(|ext| ext.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut number = 1;
+        while target.exists() {
+            if same_file(picture, &target) {
+                break;
+            }
+            target = folder.join(format!("{stem}-{number}.{extension}"));
+            number += 1;
+        }
+        if !target.exists() {
+            if let Err(error) = std::fs::copy(picture, &target) {
+                return (copied, Some(format!("{}: {error}", picture.display())));
+            }
+        }
+        copied.push(target);
+    }
+    (copied, None)
+}
+
+/// Whether two files have the same size and contents.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    ma.len() == mb.len() && std::fs::read(a).ok() == std::fs::read(b).ok()
 }
 
 /// How much of the row at height `y` the new picture covers (0 to 1, from
@@ -1119,6 +1368,61 @@ mod tests {
         for y in [0.0, 384.0, 768.0] {
             assert_eq!(wave_front(1.0, y, height), 1.0);
         }
+    }
+
+    #[test]
+    fn picked_pictures_are_copied_once_and_names_do_not_clash() {
+        let root = std::env::temp_dir().join(format!("veyron-add-{}", std::process::id()));
+        let from = root.join("Downloads");
+        let folder = root.join("Wallpapers");
+        std::fs::create_dir_all(&from).expect("dirs");
+        std::fs::write(from.join("mar.jpg"), b"sea").expect("file");
+        std::fs::write(from.join("notes.txt"), b"no").expect("file");
+        let picked = picked_paths(&format!(
+            "{}\n{}\n\n",
+            from.join("mar.jpg").display(),
+            from.join("notes.txt").display()
+        ));
+        assert_eq!(picked, vec![from.join("mar.jpg")], "only pictures");
+        let (copied, error) = copy_into(&picked, &folder);
+        assert_eq!(error, None);
+        assert_eq!(copied, vec![folder.join("mar.jpg")]);
+        // The same picture again: no second copy.
+        let (again, _) = copy_into(&picked, &folder);
+        assert_eq!(again, vec![folder.join("mar.jpg")]);
+        // Another picture with the same name gets a number.
+        let other = root.join("mar.jpg");
+        std::fs::write(&other, b"other sea").expect("file");
+        let (numbered, _) = copy_into(std::slice::from_ref(&other), &folder);
+        assert_eq!(numbered, vec![folder.join("mar-1.jpg")]);
+        let count = std::fs::read_dir(&folder).map_or(0, Iterator::count);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn the_plus_button_sits_after_the_last_picture() {
+        let mut wallpaper = Wallpaper::default();
+        wallpaper.set_output(1366, 768);
+        wallpaper.entries = (0..3)
+            .map(|i| Entry {
+                path: PathBuf::from(format!("/w/{i}.png")),
+                thumb: None,
+            })
+            .collect();
+        wallpaper.open = true;
+        wallpaper.rise.set_position(100.0);
+        let (_, origin) = wallpaper.panel_geometry();
+        let step = f64::from(THUMB.0 + GAP);
+        let y = origin.y + f64::from(PAD + THUMB.1 / 2);
+        let x = |slot: f64| origin.x + f64::from(PAD) + slot * step + 20.0;
+        assert_eq!(wallpaper.thumb_at((x(2.0), y).into()), Some(2));
+        assert_eq!(
+            wallpaper.thumb_at((x(3.0), y).into()),
+            Some(3),
+            "the + button"
+        );
+        assert_eq!(wallpaper.content_width(), 4.0 * step - f64::from(GAP));
     }
 
     #[test]

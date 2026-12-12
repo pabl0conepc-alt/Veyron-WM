@@ -631,7 +631,9 @@ screen. While the menu is open, a picker sits at the bottom centre: a row of
 thumbnails that scrolls sideways with the wheel or by dragging. Click one and
 the new picture sweeps in as a wave from the top-right corner to the
 bottom-left one. The choice is written to `[wallpaper] image` in the config
-file, keeping everything else in it.
+file, keeping everything else in it. The **+** tile at the end of the row opens a file
+chooser (`kdialog`, or `zenity`) and copies the pictures you pick into the
+first folder, so they join the row.
 
 ```toml
 [wallpaper]
