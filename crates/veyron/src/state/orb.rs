@@ -22,6 +22,7 @@
 //! sleeps), and stops while a window is in fullscreen.
 
 mod dashboard;
+mod feeds;
 mod icons;
 mod lamp;
 mod launcher;
@@ -159,11 +160,12 @@ fn panel_spring(open: bool) -> &'static SpringConfig {
 }
 
 /// The power panel, in the order of the specification.
-const POWER: [MenuAction; 4] = [
+const POWER: [MenuAction; 5] = [
     MenuAction::PowerOff,
     MenuAction::Reboot,
     MenuAction::Hibernate,
     MenuAction::Lock,
+    MenuAction::Shortcuts,
 ];
 
 /// What a pointer press did.
@@ -194,6 +196,8 @@ enum Held {
     Power(Option<MenuAction>),
     Pill,
     Launcher,
+    /// A media button of the dashboard.
+    Dash(Option<feeds::Control>),
 }
 
 /// A panel that grows out of something and folds back into it.
@@ -501,6 +505,9 @@ impl Orb {
                 self.config.clock_card,
                 self.config.meters_card,
                 self.config.system_card,
+                self.config.media_card,
+                self.config.calendar_card,
+                self.config.weather_card,
             ]);
             self.dash.dirty = true;
             self.sphere_dirty = true;
@@ -648,10 +655,17 @@ impl Orb {
         self.dash.dirty = true;
     }
 
+    /// The media button under `point`, in screen coordinates.
+    fn control_at(&self, point: Point<f64, Logical>) -> Option<feeds::Control> {
+        let (x, y, _, _) = self.dash_rect();
+        self.dashboard
+            .control_at(point.x - x + f64::from(FILLET), point.y - y)
+    }
+
     fn dash_rect(&self) -> (f64, f64, f64, f64) {
         let width = self.dashboard.width();
         let x = (f64::from(self.output.0) - f64::from(width)) / 2.0;
-        (x, 0.0, f64::from(width), f64::from(dashboard::HEIGHT))
+        (x, 0.0, f64::from(width), f64::from(self.dashboard.height()))
     }
 
     /// Whether the sphere may sway at all.
@@ -1362,6 +1376,10 @@ impl Orb {
             self.held = Some(Held::Power(self.power_action_at(point)));
             return OrbPress::Taken;
         }
+        if self.dash.open && self.dash.progress() > 0.5 && inside(point, self.dash_rect()) {
+            self.held = Some(Held::Dash(self.control_at(point)));
+            return OrbPress::Taken;
+        }
         if self.pieces_down()
             && [self.center_rect(), self.clock_rect(), self.left_rect()]
                 .into_iter()
@@ -1435,6 +1453,14 @@ impl Orb {
                 Some(OrbOutput::Power(action))
             }
             Held::Launcher => self.launcher.release(point, now).map(OrbOutput::Launch),
+            Held::Dash(Some(control)) => {
+                if self.control_at(point) == Some(control) {
+                    self.dashboard.feeds.control(control);
+                    self.dash.dirty = true;
+                }
+                None
+            }
+            Held::Dash(None) => None,
             Held::Second(None) | Held::Power(None) | Held::Pill => None,
         }
     }
@@ -1511,7 +1537,7 @@ impl Orb {
         if d > 0.01 && self.expand_progress() > 0.01 {
             let (x, _, w, _) = self.dash_rect();
             let from_w = f64::from(CENTER_WIDTH) / w;
-            let from_h = f64::from(PILL_HEIGHT) / f64::from(dashboard::HEIGHT);
+            let from_h = f64::from(PILL_HEIGHT) / f64::from(self.dashboard.height());
             let grow = |from: f64| from + (1.0 - from) * d;
             push(
                 &mut elements,
@@ -2043,6 +2069,21 @@ fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: 
             let outer = (px - cx).hypot(py - cy) - 7.0;
             let inner = (px - (cx + 4.0)).hypot(py - (cy - 3.0)) - 6.0;
             0.5 - outer.max(-inner)
+        }),
+        MenuAction::Shortcuts => fill_in(canvas, near, color, |px, py| {
+            // A keyboard: a rounded outline, two rows of keys, a space bar.
+            let frame = rounded_rect(px, py, cx - 8.5, cy - 6.0, cx + 8.5, cy + 6.0, 2.5).abs()
+                - stroke / 2.0;
+            let mut keys = f32::MAX;
+            for row in 0..2 {
+                for column in 0..4 {
+                    let kx = cx - 4.8 + column as f32 * 3.2;
+                    let ky = cy - 2.6 + row as f32 * 2.8;
+                    keys = keys.min((px - kx).hypot(py - ky) - 0.9);
+                }
+            }
+            let space = segment(px, py, (cx - 3.5, cy + 3.2), (cx + 3.5, cy + 3.2));
+            0.5 - frame.min(keys).min(space)
         }),
         _ => fill_in(canvas, near, color, |px, py| {
             // Lock: a rounded body and a shackle above it.
@@ -2766,9 +2807,26 @@ mod preview {
             orb.dashboard.tick(at, 0.016);
         }
         orb.dashboard.note("Download concluído", at);
+        orb.dashboard.feeds.media = Some(feeds::Media {
+            player: "org.mpris.MediaPlayer2.preview".into(),
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            playing: true,
+        });
+        orb.dashboard.feeds.weather = Some(feeds::Weather {
+            icon: "⛅".into(),
+            temperature: "24°C".into(),
+            condition: "Parcialmente nublado".into(),
+        });
+        orb.dashboard.feeds.weather_known = true;
+        orb.dashboard
+            .set_month_for_preview(feeds::Month::of(2026, 12, 12));
         let colors = orb.colors();
         orb.dashboard.redraw(&colors, true, 1.0, at);
-        let size = (orb.dashboard.width() + 2 * FILLET as i32, dashboard::HEIGHT);
+        let size = (
+            orb.dashboard.width() + 2 * FILLET as i32,
+            orb.dashboard.height(),
+        );
         save(&mut orb.dashboard.buffer, size, "dashboard");
         // In the colours of the configuration in use, when there is one.
         let theme = veyron_core::Config::load_or_default(&veyron_core::Config::default_path())

@@ -1,36 +1,9 @@
-// VEYRON WM settings: a sidebar of pages and a column of setting cards, in
-// the colours of Veyron's Material You theme (Caelestia-like).
+// Veyron Settings. Colours come from the Material You scheme of the
+// configuration being edited; Inter is embedded so the text looks the same
+// everywhere.
 
-import { Switch, ComboBox, Slider, LineEdit, ScrollView, Button } from "std-widgets.slint";
-
-export struct PageInfo {
-    title: string,
-    icon: string,
-}
-
-// One setting row. `kind`: 0 toggle, 1 choice, 2 whole number, 3 decimal,
-// 4 text.
-export struct Row {
-    label: string,
-    help: string,
-    kind: int,
-    on: bool,
-    text: string,
-    number: float,
-    min: float,
-    max: float,
-    step: float,
-    options: [string],
-    choice: int,
-    is-set: bool,
-}
-
-// One line of an editable list: a key binding (chord, action) or a startup
-// command (`second` unused).
-export struct Pair {
-    first: string,
-    second: string,
-}
+import { Switch, ComboBox, Slider, LineEdit, ScrollView } from "std-widgets.slint";
+import "fonts/Inter-VariableFont.ttf";
 
 export struct Theme {
     background: color,
@@ -38,41 +11,168 @@ export struct Theme {
     surface-high: color,
     primary: color,
     on-primary: color,
+    secondary: color,
+    tertiary: color,
     on-surface: color,
     on-surface-variant: color,
     outline: color,
+}
+
+export struct PageInfo {
+    title: string,
+    icon: string,
+}
+
+// One setting card. kind: 0 switch, 1 choice, 2 whole number, 3 decimal, 4 text.
+export struct Row {
+    page: int,
+    index: int,
+    kind: int,
+    label: string,
+    help: string,
+    where: string,
+    is-set: bool,
+    on: bool,
+    choice: int,
+    options: [string],
+    number: float,
+    min: float,
+    max: float,
+    step: float,
+    text: string,
+}
+
+// A line of a simple list: a key binding (chord, action) or a string.
+export struct Pair {
+    index: int,
+    first: string,
+    shown: string,
+    second: string,
+    about: string,
+}
+
+// A field of an entry in a list of tables. kind: 0 text, 1 choice.
+export struct FieldRow {
+    label: string,
+    kind: int,
+    text: string,
+    options: [string],
+    choice: int,
+}
+
+export struct TableItem {
+    title: string,
+    fields: [FieldRow],
+}
+
+export struct PresetCard {
+    name: string,
+    about: string,
+    active: bool,
+    radius: int,
+    colours: Theme,
+}
+
+component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <Theme> theme;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: touch.has-hover && root.enabled ? root.theme.surface-high : transparent;
+    opacity: root.enabled ? 1 : 0.35;
+    animate background { duration: 120ms; }
+    Text {
+        text: root.glyph;
+        font-size: 16px;
+        color: root.theme.on-surface-variant;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> text;
+    in property <Theme> theme;
+    in property <bool> primary;
+    callback clicked();
+    height: 38px;
+    min-width: label.preferred-width + 32px;
+    border-radius: 19px;
+    background: root.primary
+        ? (touch.pressed ? root.theme.primary.darker(15%) : root.theme.primary)
+        : (touch.has-hover ? root.theme.surface-high : root.theme.surface);
+    animate background { duration: 120ms; }
+    label := Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: 600;
+        color: root.primary ? root.theme.on-primary : root.theme.on-surface;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A text field that saves on Enter and when it loses focus.
+component Field inherits LineEdit {
+    in property <string> value;
+    callback commit(string);
+    text: root.value;
+    accepted(text) => { root.commit(text); }
+    changed has-focus => {
+        if (!self.has-focus && self.text != root.value) {
+            root.commit(self.text);
+        }
+    }
 }
 
 component SidebarItem inherits Rectangle {
     in property <string> icon;
     in property <string> title;
     in property <bool> active;
+    in property <bool> narrow;
     in property <Theme> theme;
     callback clicked();
-
-    height: 48px;
-    border-radius: 24px;
-    background: root.active ? root.theme.primary : touch.has-hover ? root.theme.surface-high : transparent;
-    animate background { duration: 150ms; }
-
+    border-radius: 20px;
+    background: touch.has-hover && !root.active ? root.theme.surface-high : transparent;
+    animate background { duration: 120ms; }
     HorizontalLayout {
-        padding-left: 18px;
+        padding-left: 16px;
+        padding-right: 12px;
         spacing: 14px;
         Text {
+            width: 20px;
             text: root.icon;
-            font-size: 18px;
+            font-size: 17px;
             vertical-alignment: center;
+            horizontal-alignment: center;
             color: root.active ? root.theme.on-primary : root.theme.on-surface-variant;
+            animate color { duration: 200ms; }
         }
-        Text {
+        if !root.narrow: Text {
             text: root.title;
             font-size: 14px;
-            font-weight: root.active ? 700 : 500;
+            font-weight: root.active ? 650 : 500;
             vertical-alignment: center;
+            overflow: elide;
             color: root.active ? root.theme.on-primary : root.theme.on-surface;
+            animate color { duration: 200ms; }
         }
     }
-
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -83,33 +183,53 @@ component SettingCard inherits Rectangle {
     in property <Row> item;
     in property <Theme> theme;
     in property <string> reset-label;
+    in property <bool> narrow;
     callback toggled(bool);
     callback chosen(int);
     callback number(float);
     callback edited(string);
     callback reset();
 
-    border-radius: 20px;
+    border-radius: 18px;
     background: root.theme.surface;
-    min-height: 76px;
+    min-height: 72px;
 
     HorizontalLayout {
-        padding: 16px;
-        padding-left: 22px;
+        padding: 14px;
+        padding-left: 20px;
         spacing: 16px;
 
         VerticalLayout {
             alignment: center;
-            spacing: 4px;
-            Text {
-                text: root.item.label;
-                font-size: 15px;
+            spacing: 3px;
+            if root.item.where != "": Text {
+                text: root.item.where;
+                font-size: 12px;
                 font-weight: 600;
-                color: root.theme.on-surface;
+                color: root.theme.primary;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: root.item.label;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                    min-width: 0px;
+                    color: root.theme.on-surface;
+                }
+                if root.item.is-set: Rectangle {
+                    y: (parent.height - 7px) / 2;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: root.theme.primary;
+                }
             }
             Text {
                 text: root.item.help;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
                 color: root.theme.on-surface-variant;
             }
@@ -117,15 +237,15 @@ component SettingCard inherits Rectangle {
 
         HorizontalLayout {
             alignment: end;
-            spacing: 10px;
-            width: 300px;
+            spacing: 8px;
+            width: root.narrow ? 236px : 320px;
 
             if root.item.kind == 0: Switch {
                 checked: root.item.on;
                 toggled => { root.toggled(self.checked); }
             }
             if root.item.kind == 1: ComboBox {
-                width: 240px;
+                width: root.narrow ? 190px : 250px;
                 model: root.item.options;
                 current-index: root.item.choice;
                 selected => { root.chosen(self.current-index); }
@@ -133,7 +253,7 @@ component SettingCard inherits Rectangle {
             if root.item.kind == 2 || root.item.kind == 3: HorizontalLayout {
                 spacing: 10px;
                 Slider {
-                    width: 180px;
+                    width: root.narrow ? 120px : 190px;
                     minimum: root.item.min;
                     maximum: root.item.max;
                     value: root.item.number;
@@ -142,34 +262,29 @@ component SettingCard inherits Rectangle {
                     }
                 }
                 Text {
-                    width: 54px;
+                    width: 52px;
                     vertical-alignment: center;
                     horizontal-alignment: right;
+                    font-size: 14px;
+                    font-weight: 600;
                     color: root.theme.on-surface;
                     text: root.item.kind == 2
                         ? Math.round(root.item.number)
                         : Math.round(root.item.number * 100) / 100;
                 }
             }
-            if root.item.kind == 4: LineEdit {
-                width: 240px;
-                text: root.item.text;
-                accepted(text) => { root.edited(text); }
+            if root.item.kind == 4: Field {
+                width: root.narrow ? 190px : 250px;
+                value: root.item.text;
+                commit(text) => { root.edited(text); }
             }
-            if root.item.is-set: Rectangle {
-                width: 32px;
-                height: 32px;
-                border-radius: 16px;
-                background: reset-touch.has-hover ? root.theme.surface-high : transparent;
-                Text {
-                    text: "↺";
-                    font-size: 18px;
-                    color: root.theme.on-surface-variant;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                reset-touch := TouchArea {
-                    mouse-cursor: pointer;
+            Rectangle {
+                width: 34px;
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    visible: root.item.is-set;
+                    glyph: "↺";
+                    theme: root.theme;
                     clicked => { root.reset(); }
                 }
             }
@@ -177,61 +292,43 @@ component SettingCard inherits Rectangle {
     }
 }
 
-component PairRow inherits Rectangle {
-    in property <Pair> pair;
-    in property <bool> two-fields;
+// A key chord shown as a pill; a click starts recording.
+component Chord inherits Rectangle {
+    in property <string> shown;
+    in property <bool> recording;
+    in property <string> hint;
     in property <Theme> theme;
-    in property <string> first-hint;
-    in property <string> second-hint;
-    callback edited(string, string);
-    callback removed();
-
-    border-radius: 16px;
-    background: root.theme.surface;
-    height: 60px;
-
-    HorizontalLayout {
-        padding: 10px;
-        padding-left: 16px;
-        spacing: 10px;
-        first := LineEdit {
-            horizontal-stretch: root.two-fields ? 0.8 : 3;
-            text: root.pair.first;
-            placeholder-text: root.first-hint;
-            accepted => { root.edited(first.text, second.text); }
-        }
-        second := LineEdit {
-            visible: root.two-fields;
-            horizontal-stretch: root.two-fields ? 1.2 : 0;
-            text: root.pair.second;
-            placeholder-text: root.second-hint;
-            accepted => { root.edited(first.text, second.text); }
-        }
-        Rectangle {
-            width: 36px;
-            border-radius: 18px;
-            background: remove-touch.has-hover ? root.theme.surface-high : transparent;
-            Text {
-                text: "✕";
-                font-size: 16px;
-                color: root.theme.on-surface-variant;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            remove-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.removed(); }
-            }
-        }
+    callback clicked();
+    height: 36px;
+    border-radius: 12px;
+    border-width: root.recording ? 2px : 0px;
+    border-color: root.theme.primary;
+    background: root.recording ? root.theme.background : (touch.has-hover ? root.theme.surface-high : root.theme.background);
+    animate background { duration: 120ms; }
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.recording ? root.hint : root.shown;
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        color: root.recording ? root.theme.primary : root.theme.on-surface;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
 export component App inherits Window {
     title: "Veyron Settings";
-    preferred-width: 980px;
-    preferred-height: 640px;
-    min-width: 720px;
-    min-height: 420px;
+    preferred-width: 1000px;
+    preferred-height: 660px;
+    min-width: 540px;
+    min-height: 460px;
+    default-font-family: "Inter";
 
     in property <Theme> theme: {
         background: #141218,
@@ -239,73 +336,170 @@ export component App inherits Window {
         surface-high: #2b292f,
         primary: #cfbdfe,
         on-primary: #36275d,
+        secondary: #cbc2db,
+        tertiary: #efb8c8,
         on-surface: #e6e0e9,
         on-surface-variant: #cac4cf,
         outline: #948f99,
     };
     in property <[PageInfo]> pages;
     in-out property <int> current-page: 0;
-    in property <[Row]> rows;
+    in-out property <string> search-text;
     in property <string> heading;
+    in property <string> subtitle;
+    in property <[Row]> rows;
+    in property <bool> searching;
+    in property <string> search-hint;
+    in property <string> nothing-found;
+    in property <string> empty-label;
     in property <string> status;
     in property <bool> status-error;
     in property <string> reset-label;
     in property <string> config-path;
-    // 0: setting cards; 1: key bindings; 2: startup commands.
-    in property <int> page-mode;
+    // 0: cards only; 1: key bindings; 2: strings; 3: list of tables.
+    in property <int> list-mode;
     in property <[Pair]> pairs;
+    in property <[TableItem]> items;
     in property <string> first-hint;
     in property <string> second-hint;
+    in property <string> filter-hint;
     in property <string> add-label;
     in property <string> reset-all-label;
+    in property <string> record-label;
+    in property <string> record-hint;
+    // The binding being recorded: its index, -2 for the new one, -1 none.
+    in-out property <int> recording: -1;
+    in property <string> new-chord;
+    in property <bool> show-preview;
+    in property <bool> focus-filter;
+    in property <[PresetCard]> presets;
+    in property <string> in-use-label;
+    in property <int> preview-radius;
+    in property <int> preview-border;
 
     callback page-selected(int);
-    callback toggled(int, bool);
-    callback chosen(int, int);
-    callback number(int, float);
-    callback edited(int, string);
-    callback reset(int);
+    callback search-changed(string);
+    callback toggled(int, int, bool);
+    callback chosen(int, int, int);
+    callback number(int, int, float);
+    callback edited(int, int, string);
+    callback reset(int, int);
     callback pair-edited(int, string, string);
     callback pair-removed(int);
     callback pair-added(string, string);
     callback pairs-reset();
+    callback filter-changed(string);
+    callback key-recorded(string, bool, bool, bool, bool);
+    callback field-text(int, int, string);
+    callback field-choice(int, int, int);
+    callback item-added();
+    callback item-removed(int);
+    callback item-moved(int, int);
+    callback preset-applied(int);
 
     background: root.theme.background;
 
+    property <length> item-step: root.narrow ? 36px : 42px;
+    // Tiled beside another window: icons only in the sidebar.
+    property <bool> narrow: root.width < 900px;
+
+    // Takes the keys while a binding is recorded.
+    recorder := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (root.recording == -1) {
+                return reject;
+            }
+            root.key-recorded(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            accept
+        }
+    }
+
+    // Placed, not stretched: the window's size decides `narrow`, so the
+    // layout must not decide the window's size.
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
         padding: 14px;
         spacing: 14px;
 
         // Sidebar
         Rectangle {
-            width: 240px;
+            width: root.narrow ? 68px : 248px;
             border-radius: 28px;
             background: root.theme.surface;
             VerticalLayout {
                 padding: 14px;
-                spacing: 6px;
-                Text {
-                    text: "VEYRON";
-                    font-size: 22px;
-                    font-weight: 800;
-                    color: root.theme.primary;
-                    horizontal-alignment: center;
-                }
-                Rectangle { height: 14px; }
-                for page[index] in root.pages: SidebarItem {
-                    icon: page.icon;
-                    title: page.title;
-                    active: index == root.current-page;
-                    theme: root.theme;
-                    clicked => {
-                        root.current-page = index;
-                        root.page-selected(index);
+                spacing: 12px;
+                HorizontalLayout {
+                    padding-left: root.narrow ? 9px : 8px;
+                    padding-top: 4px;
+                    spacing: 10px;
+                    alignment: start;
+                    height: 34px;
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: @radial-gradient(circle, root.theme.tertiary 0%, root.theme.primary 55%, root.theme.primary.darker(40%) 100%);
+                    }
+                    if !root.narrow: Text {
+                        text: "Veyron";
+                        font-size: 21px;
+                        font-weight: 750;
+                        color: root.theme.on-surface;
+                        vertical-alignment: center;
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
-                Text {
+                if !root.narrow: LineEdit {
+                    text: root.search-text;
+                    placeholder-text: root.search-hint;
+                    edited(text) => {
+                        root.search-text = text;
+                        root.search-changed(text);
+                    }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    Rectangle {
+                        height: root.pages.length * root.item-step;
+                        // The highlight glides to the page that opens.
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width;
+                            y: root.current-page * root.item-step;
+                            height: root.item-step - 4px;
+                            border-radius: 20px;
+                            background: root.theme.primary;
+                            opacity: root.searching ? 0 : 1;
+                            animate y { duration: 260ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+                            animate opacity { duration: 160ms; }
+                        }
+                        for page[index] in root.pages: SidebarItem {
+                            x: 0px;
+                            y: index * root.item-step;
+                            width: parent.width;
+                            height: root.item-step - 4px;
+                            icon: page.icon;
+                            title: page.title;
+                            active: index == root.current-page && !root.searching;
+                            narrow: root.narrow;
+                            theme: root.theme;
+                            clicked => {
+                                content.content-y = 0px;
+                                root.search-text = "";
+                                root.current-page = index;
+                                root.page-selected(index);
+                            }
+                        }
+                    }
+                }
+                if !root.narrow: Text {
                     text: root.config-path;
-                    font-size: 10px;
+                    font-size: 11px;
                     wrap: word-wrap;
                     color: root.theme.on-surface-variant;
                     horizontal-alignment: center;
@@ -316,84 +510,434 @@ export component App inherits Window {
         // Content
         VerticalLayout {
             spacing: 12px;
-            Text {
-                text: root.heading;
-                font-size: 28px;
-                font-weight: 700;
-                color: root.theme.on-surface;
-            }
-            if root.page-mode != 0: HorizontalLayout {
-                spacing: 10px;
-                new-first := LineEdit {
-                    horizontal-stretch: root.page-mode == 1 ? 0.8 : 3;
-                    placeholder-text: root.first-hint;
-                }
-                new-second := LineEdit {
-                    visible: root.page-mode == 1;
-                    horizontal-stretch: root.page-mode == 1 ? 1.2 : 0;
-                    placeholder-text: root.second-hint;
-                }
-                Button {
-                    text: root.add-label;
-                    primary: true;
-                    clicked => {
-                        root.pair-added(new-first.text, new-second.text);
-                        new-first.text = "";
-                        new-second.text = "";
-                    }
-                }
-                Button {
-                    text: root.reset-all-label;
-                    clicked => { root.pairs-reset(); }
+            if root.narrow: LineEdit {
+                text: root.search-text;
+                placeholder-text: root.search-hint;
+                edited(text) => {
+                    root.search-text = text;
+                    root.search-changed(text);
                 }
             }
-            if root.page-mode != 0: ScrollView {
-                vertical-stretch: 1;
+            HorizontalLayout {
+                padding-left: 6px;
+                spacing: 12px;
                 VerticalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    padding-right: 12px;
-                    for pair[index] in root.pairs: PairRow {
-                        pair: pair;
-                        two-fields: root.page-mode == 1;
-                        theme: root.theme;
-                        first-hint: root.first-hint;
-                        second-hint: root.second-hint;
-                        edited(first, second) => { root.pair-edited(index, first, second); }
-                        removed => { root.pair-removed(index); }
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.heading;
+                        font-size: 28px;
+                        font-weight: 750;
+                        color: root.theme.on-surface;
+                    }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        font-size: 13px;
+                        color: root.theme.on-surface-variant;
                     }
                 }
+                if root.list-mode == 1 && !root.searching: LineEdit {
+                    width: root.narrow ? 170px : 260px;
+                    placeholder-text: root.filter-hint;
+                    init => {
+                        if (root.focus-filter) {
+                            self.focus();
+                        }
+                    }
+                    edited(text) => { root.filter-changed(text); }
+                }
             }
-            if root.page-mode == 0: ScrollView {
+
+            content := ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     alignment: start;
                     spacing: 10px;
-                    padding-right: 12px;
-                    for row[index] in root.rows: SettingCard {
+                    padding-right: 14px;
+                    padding-bottom: 60px;
+
+                    // A look at the scheme and the window style.
+                    if root.show-preview && !root.searching: Rectangle {
+                        height: 150px;
+                        border-radius: 22px;
+                        background: root.theme.surface;
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 22px;
+                            Rectangle {
+                                width: root.narrow ? 200px : 230px;
+                                border-radius: 14px;
+                                background: @linear-gradient(135deg, root.theme.primary.darker(55%) 0%, root.theme.tertiary.darker(65%) 100%);
+                                clip: true;
+                                Rectangle {
+                                    x: 18px;
+                                    y: 16px;
+                                    width: 120px;
+                                    height: 82px;
+                                    border-radius: min(root.preview-radius * 1px, 30px) * 0.6;
+                                    border-width: min(root.preview-border * 1px, 6px);
+                                    border-color: root.theme.outline;
+                                    background: root.theme.surface-high;
+                                    drop-shadow-blur: 10px;
+                                    drop-shadow-color: #0006;
+                                }
+                                Rectangle {
+                                    x: parent.width - 138px;
+                                    y: 32px;
+                                    width: 120px;
+                                    height: 82px;
+                                    border-radius: min(root.preview-radius * 1px, 30px) * 0.6;
+                                    border-width: max(min(root.preview-border * 1px, 6px), 1px);
+                                    border-color: root.theme.primary;
+                                    background: root.theme.surface;
+                                    drop-shadow-blur: 14px;
+                                    drop-shadow-color: #0008;
+                                    Rectangle {
+                                        x: 12px;
+                                        y: 14px;
+                                        width: 60px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: root.theme.primary;
+                                    }
+                                    Rectangle {
+                                        x: 12px;
+                                        y: 30px;
+                                        width: 90px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: root.theme.on-surface-variant.transparentize(60%);
+                                    }
+                                    Rectangle {
+                                        x: 12px;
+                                        y: 42px;
+                                        width: 74px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: root.theme.on-surface-variant.transparentize(60%);
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 14px;
+                                HorizontalLayout {
+                                    spacing: root.narrow ? 6px : 10px;
+                                    alignment: start;
+                                    for swatch in [root.theme.primary, root.theme.secondary, root.theme.tertiary, root.theme.surface-high, root.theme.on-surface]: Rectangle {
+                                        width: root.narrow ? 26px : 34px;
+                                        height: root.narrow ? 26px : 34px;
+                                        border-radius: self.width / 2;
+                                        border-width: 1px;
+                                        border-color: root.theme.outline.transparentize(50%);
+                                        background: swatch;
+                                        animate background { duration: 300ms; }
+                                    }
+                                }
+                                Text {
+                                    text: "Aa — The quick brown fox · Rápida raposa";
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                    color: root.theme.on-surface;
+                                }
+                            }
+                        }
+                    }
+
+                    for row in root.rows: SettingCard {
                         item: row;
                         theme: root.theme;
                         reset-label: root.reset-label;
-                        toggled(on) => { root.toggled(index, on); }
-                        chosen(choice) => { root.chosen(index, choice); }
-                        number(value) => { root.number(index, value); }
-                        edited(text) => { root.edited(index, text); }
-                        reset => { root.reset(index); }
+                        narrow: root.narrow;
+                        toggled(on) => { root.toggled(row.page, row.index, on); }
+                        chosen(choice) => { root.chosen(row.page, row.index, choice); }
+                        number(value) => { root.number(row.page, row.index, value); }
+                        edited(text) => { root.edited(row.page, row.index, text); }
+                        reset => { root.reset(row.page, row.index); }
+                    }
+
+                    if root.searching && root.rows.length == 0: Text {
+                        text: root.nothing-found;
+                        font-size: 15px;
+                        color: root.theme.on-surface-variant;
+                        horizontal-alignment: center;
+                    }
+
+                    // Key bindings and string lists: an add row, then the lines.
+                    if (root.list-mode == 1 || root.list-mode == 2) && !root.searching: Rectangle {
+                        height: 62px;
+                        border-radius: 18px;
+                        background: root.theme.surface;
+                        HorizontalLayout {
+                            padding: 12px;
+                            padding-left: 14px;
+                            spacing: 10px;
+                            if root.list-mode == 1: Chord {
+                                width: root.narrow ? 150px : 200px;
+                                shown: root.new-chord != "" ? root.new-chord : root.record-label;
+                                recording: root.recording == -2;
+                                hint: root.record-hint;
+                                theme: root.theme;
+                                clicked => {
+                                    root.recording = -2;
+                                    recorder.focus();
+                                }
+                            }
+                            new-text := LineEdit {
+                                placeholder-text: root.list-mode == 1 ? root.second-hint : root.first-hint;
+                                accepted => {
+                                    root.pair-added(root.new-chord, self.text);
+                                    self.text = "";
+                                }
+                            }
+                            PillButton {
+                                text: root.add-label;
+                                primary: true;
+                                theme: root.theme;
+                                clicked => {
+                                    root.pair-added(root.new-chord, new-text.text);
+                                    new-text.text = "";
+                                }
+                            }
+                            if !root.narrow: PillButton {
+                                text: root.reset-all-label;
+                                theme: root.theme;
+                                clicked => { root.pairs-reset(); }
+                            }
+                            if root.narrow: IconButton {
+                                y: (parent.height - self.height) / 2;
+                                glyph: "↺";
+                                theme: root.theme;
+                                clicked => { root.pairs-reset(); }
+                            }
+                        }
+                    }
+                    if (root.list-mode == 1 || root.list-mode == 2) && !root.searching: VerticalLayout {
+                        spacing: 6px;
+                        for pair in root.pairs: Rectangle {
+                            height: pair.about != "" ? 68px : 54px;
+                            border-radius: 16px;
+                            background: root.theme.surface;
+                            HorizontalLayout {
+                                padding: 9px;
+                                padding-left: 12px;
+                                spacing: 10px;
+                                if root.list-mode == 1: Chord {
+                                    width: root.narrow ? 150px : 200px;
+                                    shown: pair.shown;
+                                    recording: root.recording == pair.index;
+                                    hint: root.record-hint;
+                                    theme: root.theme;
+                                    clicked => {
+                                        root.recording = pair.index;
+                                        recorder.focus();
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    if pair.about != "": Text {
+                                        text: pair.about;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        color: root.theme.primary;
+                                    }
+                                Field {
+                                    value: root.list-mode == 1 ? pair.second : pair.first;
+                                    commit(text) => {
+                                        if (root.list-mode == 1) {
+                                            root.pair-edited(pair.index, pair.first, text);
+                                        } else {
+                                            root.pair-edited(pair.index, text, "");
+                                        }
+                                    }
+                                }
+                                }
+                                IconButton {
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: "✕";
+                                    theme: root.theme;
+                                    clicked => { root.pair-removed(pair.index); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Theme presets: each card in the colours it gives.
+                    if root.list-mode == 4 && !root.searching: VerticalLayout {
+                        spacing: 10px;
+                        for preset[preset-index] in root.presets: Rectangle {
+                            height: 112px;
+                            border-radius: 22px;
+                            background: root.theme.surface;
+                            border-width: preset.active ? 2px : 0px;
+                            border-color: root.theme.primary;
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 16px;
+                                Rectangle {
+                                    width: root.narrow ? 110px : 140px;
+                                    border-radius: 14px;
+                                    clip: true;
+                                    background: @linear-gradient(135deg, preset.colours.primary.darker(45%) 0%, preset.colours.tertiary.darker(55%) 100%);
+                                    Rectangle {
+                                        x: 14px;
+                                        y: 14px;
+                                        width: parent.width - 28px;
+                                        height: parent.height - 28px;
+                                        border-radius: min(preset.radius * 1px, 24px) * 0.6;
+                                        background: preset.colours.surface;
+                                        opacity: preset.name == "Liquid Glass" ? 0.78 : 1;
+                                        border-width: 1px;
+                                        border-color: preset.colours.primary;
+                                        drop-shadow-blur: 10px;
+                                        drop-shadow-color: #0007;
+                                        for swatch[swatch-index] in [preset.colours.primary, preset.colours.secondary, preset.colours.tertiary]: Rectangle {
+                                            x: 10px + swatch-index * 19px;
+                                            y: 10px;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: swatch;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text {
+                                        text: preset.name;
+                                        font-size: 17px;
+                                        font-weight: 700;
+                                        color: root.theme.on-surface;
+                                    }
+                                    Text {
+                                        text: preset.about;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                        color: root.theme.on-surface-variant;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: preset.active ? root.in-use-label : root.add-label;
+                                        primary: !preset.active;
+                                        theme: root.theme;
+                                        clicked => { root.preset-applied(preset-index); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Lists of tables: one card per entry.
+                    if root.list-mode == 3 && !root.searching: VerticalLayout {
+                        spacing: 10px;
+                        if root.items.length == 0: Text {
+                            text: root.empty-label;
+                            font-size: 15px;
+                            wrap: word-wrap;
+                            color: root.theme.on-surface-variant;
+                        }
+                        for item[item-index] in root.items: Rectangle {
+                            border-radius: 18px;
+                            background: root.theme.surface;
+                            VerticalLayout {
+                                padding: 14px;
+                                padding-left: 20px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: item.title;
+                                        font-size: 16px;
+                                        font-weight: 650;
+                                        color: root.theme.on-surface;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    IconButton {
+                                        glyph: "↑";
+                                        theme: root.theme;
+                                        enabled: item-index > 0;
+                                        clicked => { root.item-moved(item-index, -1); }
+                                    }
+                                    IconButton {
+                                        glyph: "↓";
+                                        theme: root.theme;
+                                        enabled: item-index < root.items.length - 1;
+                                        clicked => { root.item-moved(item-index, 1); }
+                                    }
+                                    IconButton {
+                                        glyph: "✕";
+                                        theme: root.theme;
+                                        clicked => { root.item-removed(item-index); }
+                                    }
+                                }
+                                for field[field-index] in item.fields: HorizontalLayout {
+                                    spacing: 12px;
+                                    height: 40px;
+                                    Text {
+                                        width: root.narrow ? 120px : 170px;
+                                        text: field.label;
+                                        font-size: 14px;
+                                        color: root.theme.on-surface-variant;
+                                        vertical-alignment: center;
+                                    }
+                                    if field.kind == 0: Field {
+                                        value: field.text;
+                                        commit(text) => { root.field-text(item-index, field-index, text); }
+                                    }
+                                    if field.kind == 1: ComboBox {
+                                        model: field.options;
+                                        current-index: field.choice;
+                                        selected => { root.field-choice(item-index, field-index, self.current-index); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            PillButton {
+                                text: root.add-label;
+                                primary: true;
+                                theme: root.theme;
+                                clicked => { root.item-added(); }
+                            }
+                        }
                     }
                 }
             }
-            Rectangle {
-                height: 40px;
-                border-radius: 20px;
-                background: root.status-error ? #93000a : root.theme.surface;
-                visible: root.status != "";
-                Text {
-                    text: root.status;
-                    color: root.status-error ? #ffdad6 : root.theme.on-surface-variant;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+        }
+    }
+
+    // The result of the last change, sliding up from the bottom.
+    Rectangle {
+        property <bool> shown: root.status != "";
+        x: (parent.width - self.width) / 2 + (root.narrow ? 41px : 131px);
+        y: parent.height - (self.shown ? 66px : -10px);
+        width: min(status-text.preferred-width + 40px, parent.width - (root.narrow ? 120px : 320px));
+        height: 44px;
+        border-radius: 22px;
+        background: root.status-error ? #93000a : root.theme.surface-high;
+        opacity: self.shown ? 1 : 0;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #0007;
+        animate y { duration: 260ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        animate opacity { duration: 180ms; }
+        status-text := Text {
+            text: root.status;
+            font-size: 14px;
+            font-weight: 500;
+            overflow: elide;
+            color: root.status-error ? #ffdad6 : root.theme.on-surface;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }

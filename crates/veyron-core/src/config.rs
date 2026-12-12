@@ -332,6 +332,11 @@ pub struct OrbConfig {
     pub clock_card: bool,
     pub meters_card: bool,
     pub system_card: bool,
+    /// The second row: the music playing (MPRIS), the month, the weather
+    /// (wttr.in, fetched every 30 minutes while the dashboard opens).
+    pub media_card: bool,
+    pub calendar_card: bool,
+    pub weather_card: bool,
     /// The second menu (a click on the sphere, or a super+shift tap):
     /// `[[menu.orb.items]]` with a label and an action.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -347,6 +352,9 @@ impl Default for OrbConfig {
             clock_card: true,
             meters_card: true,
             system_card: true,
+            media_card: true,
+            calendar_card: true,
+            weather_card: true,
             items: Vec::new(),
         }
     }

@@ -455,10 +455,23 @@ keyboard_variant = "abnt2"
 ### Settings app
 
 `veyron-settings` (`super+s`, or "Veyron Settings" in the launcher) edits
-`veyron.toml` from a window: appearance and theme,
-window arrangement and gaps, behaviour (launcher, super tap, focus, gestures,
-XWayland) and keyboard, mouse and touchpad. It speaks Portuguese or English
-from your locale and wears Veyron's own Material You colours.
+`veyron.toml` from a window, every setting of it: ready-made themes (Liquid
+Glass, Breeze, Adwaita, Nord, Catppuccin, Dracula, Material You; one click
+writes the colours, window style, sphere and volume look), appearance and theme (with
+a live look at the scheme and the window style), windows, layout, motion,
+behaviour, keyboard and mouse, the bars and the sphere with its menu, the
+dashboard and its widgets, volume, wallpaper folders, shortcuts, hot
+corners, workspaces, window rules, profiles and startup commands. The search
+at the top finds any setting on any page. Every shortcut shows what it does in words, and the
+filter finds it by that too ("open terminal"); the **Shortcuts** row of the
+sphere's power panel opens this page with the cursor in the filter
+(`veyron-settings --page shortcuts --search`). A shortcut is recorded by clicking
+it and pressing the keys (a chord Veyron already uses never reaches the app:
+type it instead); a chord taken by another shortcut is refused. Lists of
+entries (rules, profiles, workspaces, menu items, widgets) add, edit,
+reorder and remove entries field by field. Tiled beside another window, the
+sidebar keeps only its icons. It speaks Portuguese or English from your
+locale, wears Veyron's own Material You colours and embeds Inter (OFL).
 
 Every change is checked with the compositor's own parser and saved at once,
 keeping your comments; Veyron applies it in a moment (`super+r` in the lite
@@ -561,9 +574,16 @@ fullscreen). The lite edition keeps the dot described above.
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
   pieces hang from the top edge, fused to it with concave corners: the
   sphere's own on the left, the date in the centre and the clock on the
-  right. Hover the centre and the dashboard (the bars above, edit mode
-  included) comes down; move away and it folds back. Hover the clock and the
-  power panel unrolls from it: shut down, restart, hibernate and lock.
+  right. Hover the centre and the dashboard comes down; move away and it
+  folds back. Its first row has the time, rings for processor, memory and
+  battery, and the system with the latest notifications; the second the
+  music playing (any MPRIS player, read with `busctl`; previous, play/pause
+  and next buttons), the month with today marked and the weather (wttr.in
+  through `curl`, fetched at most every 30 minutes and only while the
+  dashboard opens). Each card can be turned off in `[menu.orb]`
+  (`clock_card`, `meters_card`, `system_card`, `media_card`,
+  `calendar_card`, `weather_card`). Hover the clock and the power panel
+  unrolls from it: shut down, restart, hibernate, lock and Shortcuts.
   Restarting, shutting down and hibernating ask for a second click.
 - **Hiding** (`[menu] autohide = true`, the default): expanded, the pieces
   slide up out of the way while a window touches them; compact, they are
@@ -647,8 +667,8 @@ image = "~/Imagens/Wallpapers/mar.jpg"
 folders = []
 ```
 
-The settings app has a **Menu and wallpaper** page (`veyron-settings --page
-menu`) for the menu mode, the floating bars and the picture.
+The settings app has a **Wallpaper** page (`veyron-settings --page
+wallpaper`) for the picture and the folders the picker reads.
 `veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it
 for the session. Pictures are decoded on worker threads; thumbnails are cached
 in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still
