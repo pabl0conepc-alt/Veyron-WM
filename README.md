@@ -553,7 +553,8 @@ The full edition replaces the dot with a bigger sphere that sways and
 breathes gently in the top-left corner (it holds still while a window is in
 fullscreen). The lite edition keeps the dot described above.
 
-- **Compact** (`mode = "compact"`): only the sphere.
+- **Compact** (`mode = "compact"`): only the sphere; the pieces below come
+  down from the top edge on demand (see hiding).
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
   pieces hang from the top edge, fused to it with concave corners: the
   sphere's own on the left, the date in the centre and the clock on the
@@ -561,6 +562,11 @@ fullscreen). The lite edition keeps the dot described above.
   included) comes down; move away and it folds back. Hover the clock and the
   power panel unrolls from it: shut down, restart, hibernate and lock.
   Restarting, shutting down and hibernating ask for a second click.
+- **Hiding** (`[menu] autohide = true`, the default): expanded, the pieces
+  slide up out of the way while a window touches them; compact, they are
+  hidden all the time. Push the pointer against the top edge over one of
+  them and they come down; 0.4 s after the pointer leaves them (and any
+  panel they opened) they go again. Windows keep the whole screen.
 - **Click the sphere** (or tap `super+shift`: press both and release them
   without typing anything else) for the second menu. It grows out of the
   sphere and holds the entries you list; none are preset.

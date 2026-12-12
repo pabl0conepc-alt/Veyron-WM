@@ -91,6 +91,10 @@ const SECOND_WIDTH: i32 = 250;
 const PADDING: i32 = 14;
 /// Leaving a panel closes it after this long (moving back keeps it).
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
+/// The pointer this close to the top edge brings hidden pieces down...
+const REVEAL_EDGE: f64 = 2.0;
+/// ...and they slide away again this long after it leaves them.
+const REVEAL_LEAVE: Duration = Duration::from_millis(400);
 /// A second click within this time confirms restart, shut down,
 /// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
@@ -420,6 +424,14 @@ pub struct Orb {
     /// up and out) unless a shortcut opened the launcher or the second menu.
     veil: Spring,
     launcher_leave: Option<Instant>,
+    /// `[menu] autohide`: the pieces slide away from windows.
+    autohide: bool,
+    /// A window touches the pieces' place.
+    covered: bool,
+    /// The pointer brought the hidden pieces down; they leave again
+    /// `REVEAL_LEAVE` after it goes.
+    reveal: bool,
+    reveal_leave: Option<Instant>,
 }
 
 impl Default for Orb {
@@ -470,6 +482,10 @@ impl Default for Orb {
             dash_since: None,
             veil: Spring::new(100.0),
             launcher_leave: None,
+            autohide: true,
+            covered: false,
+            reveal: false,
+            reveal_leave: None,
         }
     }
 }
@@ -478,6 +494,7 @@ impl Orb {
     /// Apply `[menu]`. Returns the configuration the hosted [`Menu`] gets:
     /// the sphere decides when its bars open, so it never stays open.
     pub fn configure(&mut self, config: &MenuConfig) -> MenuConfig {
+        self.autohide = config.autohide;
         if config.orb != self.config {
             self.config = config.orb.clone();
             self.dashboard.set_cards([
@@ -764,7 +781,47 @@ impl Orb {
     }
 
     fn pieces_down(&self) -> bool {
-        self.expanded() && self.expand_progress() > 0.9
+        self.showing() && self.expand_progress() > 0.9
+    }
+
+    /// Whether the pieces along the top edge are down (or coming down).
+    /// Expanded, they stay unless a window touches them; compact (or with a
+    /// window under them), only the pointer at the top edge brings them.
+    /// An open panel keeps them down.
+    fn showing(&self) -> bool {
+        let wanted = self.reveal || self.power.open || self.dash.open;
+        match self.mode {
+            MenuMode::Off => false,
+            MenuMode::Normal => !(self.autohide && self.covered) || wanted,
+            MenuMode::Compact => self.autohide && wanted,
+        }
+    }
+
+    /// The windows on screen (logical rectangles): whether one touches the
+    /// place of a piece.
+    pub fn set_windows(&mut self, windows: impl IntoIterator<Item = (f64, f64, f64, f64)>) {
+        let pieces = [self.left_rect(), self.center_rect(), self.clock_rect()];
+        self.covered = windows.into_iter().any(|(x, y, w, h)| {
+            pieces.iter().any(|&(px, py, pw, ph)| {
+                x < px + pw && x + w > px && y < py + ph + 2.0 && y + h > py
+            })
+        });
+    }
+
+    /// Where the pointer at the top edge brings the pieces down: along the
+    /// top edge, over any of them.
+    fn at_reveal_edge(&self, point: Point<f64, Logical>) -> bool {
+        point.y <= REVEAL_EDGE
+            && [self.left_rect(), self.center_rect(), self.clock_rect()]
+                .iter()
+                .any(|&(x, _, w, _)| point.x >= x && point.x <= x + w)
+    }
+
+    fn on_pieces(&self, point: Point<f64, Logical>) -> bool {
+        self.expand_progress() > 0.3
+            && [self.left_rect(), self.center_rect(), self.clock_rect()]
+                .iter()
+                .any(|&rect| inside(point, rect))
     }
 
     fn second_row_at(&self, point: Point<f64, Logical>) -> Option<usize> {
@@ -796,7 +853,7 @@ impl Orb {
     }
 
     fn springs_moving(&self) -> bool {
-        let target = if self.expanded() { 100.0 } else { 0.0 };
+        let target = if self.showing() { 100.0 } else { 0.0 };
         let pressing = matches!(self.held, Some(Held::Sphere { .. }));
         !self.expand.is_settled(target, &OPEN)
             || !self.veil.is_settled(self.veil_target(), &OPEN)
@@ -866,7 +923,15 @@ impl Orb {
             }
         }
 
-        let target = if self.expanded() { 100.0 } else { 0.0 };
+        // The pointer left the pieces it brought down: they go again.
+        if let Some(at) = self.reveal_leave {
+            if now.duration_since(at) >= REVEAL_LEAVE {
+                self.reveal_leave = None;
+                self.reveal = false;
+                redraw = true;
+            }
+        }
+        let target = if self.showing() { 100.0 } else { 0.0 };
         if !self.expand.is_settled(target, &OPEN) {
             self.expand.step(target, dt, &OPEN);
             if self.expand.is_settled(target, &OPEN) {
@@ -935,7 +1000,7 @@ impl Orb {
                 }
             }
         }
-        if !self.expanded() {
+        if !self.expanded() && !self.reveal {
             self.dash.open = false;
         }
         // The dashboard: open, its rings follow the readings.
@@ -977,7 +1042,7 @@ impl Orb {
         }
 
         // The clock changes once a minute.
-        if self.expanded() || self.power.open {
+        if self.showing() || self.power.open {
             let minute = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs() / 60);
@@ -1020,7 +1085,7 @@ impl Orb {
             self.redraw_power();
             redraw = true;
         }
-        if self.pills_dirty && (self.expanded() || self.expand_progress() > 0.0) {
+        if self.pills_dirty && (self.showing() || self.expand_progress() > 0.0) {
             self.redraw_pills();
             redraw = true;
         }
@@ -1089,6 +1154,9 @@ impl Orb {
         {
             sooner(LEAVE_DELAY.saturating_sub(now.duration_since(at)));
         }
+        if let Some(at) = self.reveal_leave {
+            sooner(REVEAL_LEAVE.saturating_sub(now.duration_since(at)));
+        }
         for since in [self.corner_since, self.power_since, self.dash_since]
             .into_iter()
             .flatten()
@@ -1101,7 +1169,7 @@ impl Orb {
         if self.dash.open {
             sooner(self.dashboard.next_wake(now));
         }
-        if self.expanded() || self.power.open {
+        if self.showing() || self.power.open {
             let seconds = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs() % 60);
@@ -1156,6 +1224,25 @@ impl Orb {
             return true;
         }
         let mut redraw = self.launcher.pointer_moved(point, now);
+
+        // Hidden pieces come down while the pointer is at the top edge
+        // over them, and stay while it is on them or on an open panel.
+        if self.autohide && self.mode != MenuMode::Off {
+            let near = self.at_reveal_edge(point)
+                || (self.reveal
+                    && (self.on_pieces(point)
+                        || (self.power.open && inside(point, self.power_rect()))
+                        || (self.dash.open && inside(point, self.dash_rect()))));
+            if near {
+                self.reveal_leave = None;
+                if !self.reveal {
+                    self.reveal = true;
+                    redraw = true;
+                }
+            } else if self.reveal && self.reveal_leave.is_none() {
+                self.reveal_leave = Some(now);
+            }
+        }
 
         // Over the sphere it swells; near it, it wakes the sway.
         let over = self.on_sphere(point, now);
@@ -2120,6 +2207,61 @@ mod tests {
         orb.set_output(1366, 768);
         menu.set_output(1366, 768);
         (orb, menu)
+    }
+
+    /// A tiled window filling the screen below the outer gap.
+    const WINDOW: (f64, f64, f64, f64) = (8.0, 8.0, 1350.0, 752.0);
+
+    #[test]
+    fn expanded_pieces_slide_away_from_a_window_and_come_back_at_the_edge() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        let now = Instant::now();
+        assert!(orb.showing(), "nothing under them: the pieces stay");
+        orb.set_windows([WINDOW]);
+        assert!(!orb.showing(), "a window touches them: they go");
+        // The pointer at the top edge, above the centre piece.
+        orb.pointer_moved((683.0, 0.0).into(), now, &mut menu);
+        assert!(orb.showing());
+        // On the piece it stays down; away from it, it leaves after a while.
+        orb.pointer_moved((683.0, 20.0).into(), now, &mut menu);
+        orb.expand.set_position(100.0);
+        orb.pointer_moved((683.0, 20.0).into(), now, &mut menu);
+        assert!(orb.reveal_leave.is_none());
+        orb.pointer_moved((683.0, 400.0).into(), now, &mut menu);
+        orb.tick(now + REVEAL_LEAVE / 2, &mut menu);
+        assert!(orb.showing(), "not at once");
+        orb.tick(now + REVEAL_LEAVE + MIN_STEP * 2, &mut menu);
+        assert!(!orb.showing());
+        // A window that stays clear of the top leaves them alone.
+        orb.set_windows([(8.0, 200.0, 600.0, 500.0)]);
+        assert!(orb.showing());
+    }
+
+    #[test]
+    fn compact_pieces_are_hidden_until_the_pointer_reaches_the_top_edge() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        let now = Instant::now();
+        assert!(!orb.showing());
+        orb.pointer_moved((683.0, 300.0).into(), now, &mut menu);
+        assert!(!orb.showing(), "away from the edge nothing happens");
+        orb.pointer_moved((1300.0, 1.0).into(), now, &mut menu);
+        assert!(orb.showing(), "over the clock at the edge");
+        // Between the pieces the edge does nothing.
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        orb.pointer_moved((400.0, 0.0).into(), now, &mut menu);
+        assert!(!orb.showing());
+    }
+
+    #[test]
+    fn without_autohide_the_pieces_ignore_windows() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        menu.configure(orb.configure(&MenuConfig {
+            mode: MenuMode::Normal,
+            autohide: false,
+            ..MenuConfig::default()
+        }));
+        orb.set_windows([WINDOW]);
+        assert!(orb.showing());
     }
 
     pub(super) fn orb_with_for_preview() -> (Orb, Menu) {

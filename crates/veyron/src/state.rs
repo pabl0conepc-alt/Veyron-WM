@@ -1022,6 +1022,17 @@ impl Veyron {
         if !self.lock.is_locked() {
             let fullscreen = {
                 let snapshot = self.wm.snapshot();
+                // Windows under the pieces along the top edge hide them.
+                self.orb
+                    .set_windows(snapshot.placements.iter().map(|placement| {
+                        let rect = placement.rect;
+                        (
+                            f64::from(rect.x - snapshot.output.x),
+                            f64::from(rect.y - snapshot.output.y),
+                            f64::from(rect.w),
+                            f64::from(rect.h),
+                        )
+                    }));
                 snapshot
                     .focused
                     .is_some_and(|id| snapshot.is_fullscreen(id))

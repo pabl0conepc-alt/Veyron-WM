@@ -275,6 +275,11 @@ pub struct MenuConfig {
     pub mode: MenuMode,
     /// The open bars float up and down a little.
     pub float: bool,
+    /// Full edition: in the expanded state the pieces along the top edge
+    /// slide away while a window touches them, and come back while the
+    /// pointer is at the top edge. In the compact state they are always
+    /// hidden that way.
+    pub autohide: bool,
     /// Widgets of your own (`[[menu.widgets]]`): a command whose output the
     /// menu shows. The edit mode places them in bars.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -289,6 +294,7 @@ impl Default for MenuConfig {
         Self {
             mode: MenuMode::Compact,
             float: true,
+            autohide: true,
             widgets: Vec::new(),
             orb: OrbConfig::default(),
         }
