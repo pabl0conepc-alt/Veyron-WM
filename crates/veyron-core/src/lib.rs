@@ -45,11 +45,12 @@ pub mod tiling;
 pub mod window;
 pub mod wm;
 
-pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomOp};
+pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, VolumeOp, ZoomOp};
 pub use camera::Camera;
 pub use config::{
-    Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode, Modifiers,
-    OrbConfig, OrbItem, WallpaperConfig, WorkspacePreset,
+    AudioBackend, Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode,
+    Modifiers, OrbConfig, OrbItem, OsdConfig, OsdStyle, SphereStyle, WallpaperConfig,
+    WorkspacePreset,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

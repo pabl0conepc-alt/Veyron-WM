@@ -553,7 +553,11 @@ The full edition replaces the dot with a bigger sphere that sways and
 breathes gently in the top-left corner (it holds still while a window is in
 fullscreen). The lite edition keeps the dot described above.
 
-- **Compact** (`mode = "compact"`): only the sphere.
+- **The sphere's look** (`[menu.orb] style`): `liquid` (a glossy drop in
+  three colours of the theme, the default), `pearl` (glass), `flat` (a
+  Material You disc with a soft halo) or `classic`.
+- **Compact** (`mode = "compact"`): only the sphere; the pieces below come
+  down from the top edge on demand (see hiding).
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
   pieces hang from the top edge, fused to it with concave corners: the
   sphere's own on the left, the date in the centre and the clock on the
@@ -561,6 +565,11 @@ fullscreen). The lite edition keeps the dot described above.
   included) comes down; move away and it folds back. Hover the clock and the
   power panel unrolls from it: shut down, restart, hibernate and lock.
   Restarting, shutting down and hibernating ask for a second click.
+- **Hiding** (`[menu] autohide = true`, the default): expanded, the pieces
+  slide up out of the way while a window touches them; compact, they are
+  hidden all the time. Push the pointer against the top edge over one of
+  them and they come down; 0.4 s after the pointer leaves them (and any
+  panel they opened) they go again. Windows keep the whole screen.
 - **Click the sphere** (or tap `super+shift`: press both and release them
   without typing anything else) for the second menu. It grows out of the
   sphere and holds the entries you list; none are preset.
@@ -569,10 +578,10 @@ fullscreen). The lite edition keeps the dot described above.
 - **Tap `super`** (with no `behavior.launcher` of your own), or rest the
   pointer on the sphere's corner in the expanded state, and the app launcher
   unrolls out of the sphere like a magic lamp: a tall panel down the left
-  side with the installed apps as icons (from your icon theme, PNG or SVG;
-  the initial when an app has none). Icons near the pointer grow and rise
-  out of the panel like a dock; the name shows beside the one under it. The
-  wheel scrolls the list. Click an app: its icon recoils, the panel rolls
+  side with the installed apps, one per row: the icon (from your icon theme,
+  PNG or SVG; the initial when an app has none) and the name beside it. A
+  highlight glides behind the row under the pointer and its icon grows a
+  little. The wheel scrolls the list. Click an app: its icon recoils, the panel rolls
   back into the sphere and the app starts. A click elsewhere, or another
   tap, closes it.
 
@@ -625,7 +634,9 @@ screen. While the menu is open, a picker sits at the bottom centre: a row of
 thumbnails that scrolls sideways with the wheel or by dragging. Click one and
 the new picture sweeps in as a wave from the top-right corner to the
 bottom-left one. The choice is written to `[wallpaper] image` in the config
-file, keeping everything else in it.
+file, keeping everything else in it. The **+** tile at the end of the row opens a file
+chooser (`kdialog`, or `zenity`) and copies the pictures you pick into the
+first folder, so they join the row.
 
 ```toml
 [wallpaper]
@@ -643,6 +654,27 @@ for the session. Pictures are decoded on worker threads; thumbnails are cached
 in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still
 draws above Veyron's. The lite edition has no wallpaper support and keeps the
 plain `appearance.background` colour.
+
+### Volume
+
+The media keys (`XF86AudioRaiseVolume`, `XF86AudioLowerVolume`,
+`XF86AudioMute`) run the `volume up`, `volume down` and `volume mute`
+actions: Veyron changes the default output through PipeWire (`wpctl`) or
+PulseAudio (`pactl`) and shows the level. Holding a key repeats at the
+keyboard's rate. Above 100 % the bar grows out of its place and turns red,
+up to `max`.
+
+```toml
+[osd]
+style = "compact"   # a bar hanging from the top edge; "expanded": a square low on the screen
+backend = "auto"    # "pipewire", "pulseaudio"; auto picks wpctl, then pactl
+step = 5            # percent per press (1-25)
+max = 150           # ceiling in percent (100-200)
+timeout = 1.5       # seconds on screen after the last change
+```
+
+A `[bindings]` table of your own replaces the defaults: add the three keys to
+it to keep them.
 
 ### Arranging windows
 
