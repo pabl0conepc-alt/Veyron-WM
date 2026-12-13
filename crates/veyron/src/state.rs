@@ -1086,6 +1086,8 @@ impl Veyron {
                         fullscreen,
                     }
                 };
+                let (generation, backdrop) = self.wallpaper.backdrop();
+                self.glass.set_backdrop(generation, backdrop);
                 if self.glass.tick(now, info) {
                     self.needs_redraw = true;
                 }

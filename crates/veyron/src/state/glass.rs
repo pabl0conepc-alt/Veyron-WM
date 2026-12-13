@@ -14,8 +14,14 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smithay::{
-    backend::renderer::{element::memory::MemoryRenderBuffer, gles::GlesRenderer},
-    utils::{Logical, Point},
+    backend::renderer::{
+        element::{
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+            Kind,
+        },
+        gles::GlesRenderer,
+    },
+    utils::{Logical, Point, Rectangle, Size},
 };
 use veyron_core::{
     motion::{Spring, SpringConfig},
@@ -30,7 +36,8 @@ pub use launchpad::Key as LaunchpadKey;
 
 use super::menu::{empty_buffer, local_time, Colors, MenuAction};
 use super::orb::{fill_in, push, upload};
-use super::ZoomElement;
+use super::wallpaper::Backdrop;
+use super::{SceneElement, ZoomElement};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas, Face};
 
 /// The menu bar's height.
@@ -181,6 +188,9 @@ pub struct Glass {
     launchpad: launchpad::Launchpad,
     /// How many apps the launchpad was last given.
     launchpad_apps: usize,
+    /// The frosted wallpaper behind the glass, and its number.
+    backdrop: Option<Backdrop>,
+    backdrop_generation: u64,
 }
 
 impl Default for Glass {
@@ -221,6 +231,8 @@ impl Default for Glass {
             control_button: (0, 0),
             launchpad: launchpad::Launchpad::default(),
             launchpad_apps: 0,
+            backdrop: None,
+            backdrop_generation: 0,
         }
     }
 }
@@ -303,6 +315,22 @@ impl Glass {
             self.control.dark = dark;
             self.control_dirty = true;
         }
+    }
+
+    /// The wallpaper changed: the glass shows its frosted copy.
+    pub fn set_backdrop(&mut self, generation: u64, backdrop: Option<&Backdrop>) {
+        if generation == self.backdrop_generation {
+            return;
+        }
+        self.backdrop_generation = generation;
+        self.backdrop = backdrop.cloned();
+        self.dock.set_backdrop(self.backdrop.clone());
+        self.launchpad
+            .set_backdrop(self.backdrop.as_ref().map(Backdrop::buffer));
+        self.control.forget();
+        self.bar_dirty = true;
+        self.menu_dirty = true;
+        self.control_dirty = true;
     }
 
     pub fn restyle(&mut self, palette: &Palette) {
@@ -573,7 +601,12 @@ impl Glass {
         }
         if self.control_dirty && (self.control.open || self.control_fade.position() > 0.5) {
             self.control_dirty = false;
-            let canvas = self.control.draw(&self.colors());
+            let (x, y, ..) = self.control_rect();
+            let through = self.backdrop.as_ref().map(|backdrop| Through {
+                backdrop,
+                origin: (x as f32 - SHADOW as f32, y as f32 - SHADOW as f32),
+            });
+            let canvas = self.control.draw(&self.colors(), through);
             upload(&mut self.control_buffer, &mut self.control_drawn, &canvas);
             changed = true;
         }
@@ -934,6 +967,14 @@ impl Glass {
         // along the bottom.
         let mut tint = colors.background;
         tint[3] = 0.62;
+        if let Some(backdrop) = &self.backdrop {
+            let through = Through {
+                backdrop,
+                origin: (0.0, 0.0),
+            };
+            paint_through(&mut canvas, (0.0, 0.0, w, h), through, |_, _| 1.0);
+            tint[3] = 0.42;
+        }
         fill_in(&mut canvas, (0.0, 0.0, w, h), tint, |_, _| 1.0);
         fill_in(
             &mut canvas,
@@ -1092,7 +1133,18 @@ impl Glass {
         let mut canvas = Canvas::new(width, height);
         let (x0, y0) = (SHADOW as f32, SHADOW as f32);
         let (x1, y1) = (x0 + inner_w as f32, y0 + inner_h as f32);
-        glass_panel(&mut canvas, (x0, y0, x1, y1), MENU_RADIUS, &colors);
+        let through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: ((self.menu_x - SHADOW) as f32, (BAR + 2 - SHADOW) as f32),
+        });
+        glass_panel_over(
+            &mut canvas,
+            (x0, y0, x1, y1),
+            MENU_RADIUS,
+            &colors,
+            through,
+            false,
+        );
 
         let mut top = SHADOW + MENU_PAD;
         for (index, (item, label)) in self.items.iter().zip(&labels).enumerate() {
@@ -1231,9 +1283,85 @@ fn layout_name(kind: LayoutKind, pt: bool) -> String {
 /// a thin rim that is brighter where the light falls.
 pub(super) fn glass_panel(
     canvas: &mut Canvas,
+    rect: (f32, f32, f32, f32),
+    radius: f32,
+    colors: &Colors,
+) {
+    glass_panel_over(canvas, rect, radius, colors, None, false);
+}
+
+/// Place the part `src` (in the picture's own pixels) of `buffer` on screen
+/// over `rect`, stretched to fill it: the frosted wallpaper behind a pane.
+pub(super) fn push_crop(
+    elements: &mut Vec<ZoomElement>,
+    renderer: &mut GlesRenderer,
+    buffer: &MemoryRenderBuffer,
+    src: (f64, f64, f64, f64),
+    rect: (f64, f64, f64, f64),
+    alpha: f32,
+) {
+    let (sx, sy, sw, sh) = src;
+    let (x, y, w, h) = rect;
+    if sw <= 0.0 || sh <= 0.0 || w < 1.0 || h < 1.0 {
+        return;
+    }
+    let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        Point::<f64, Logical>::from((x, y)).to_physical(1.0),
+        buffer,
+        Some(alpha.clamp(0.0, 1.0)),
+        Some(Rectangle::new((sx, sy).into(), (sw, sh).into())),
+        Some(Size::from((w.round() as i32, h.round() as i32))),
+        Kind::Unspecified,
+    ) else {
+        return;
+    };
+    elements.push(ZoomElement::from(SceneElement::from(element)));
+}
+
+/// What shows through the glass: the frosted wallpaper, and where the
+/// canvas's top-left corner is on screen.
+#[derive(Clone, Copy)]
+pub(super) struct Through<'a> {
+    pub backdrop: &'a Backdrop,
+    pub origin: (f32, f32),
+}
+
+/// Paint the frosted wallpaper where `coverage(px, py)` says.
+pub(super) fn paint_through(
+    canvas: &mut Canvas,
+    (left, top, right, bottom): (f32, f32, f32, f32),
+    through: Through,
+    coverage: impl Fn(f32, f32) -> f32,
+) {
+    let x0 = (left.floor() as i32).max(0);
+    let y0 = (top.floor() as i32).max(0);
+    let x1 = (right.ceil() as i32).min(canvas.width);
+    let y1 = (bottom.ceil() as i32).min(canvas.height);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let amount = coverage(px, py).clamp(0.0, 1.0);
+            if amount > 0.0 {
+                let color = through
+                    .backdrop
+                    .sample(through.origin.0 + px, through.origin.1 + py);
+                canvas.blend(x, y, color, amount);
+            }
+        }
+    }
+}
+
+/// [`glass_panel`] over the frosted wallpaper (`through`), or tinted for
+/// a backdrop drawn behind it separately (`see_through`): the tint is then
+/// lighter so the wallpaper shows.
+pub(super) fn glass_panel_over(
+    canvas: &mut Canvas,
     (x0, y0, x1, y1): (f32, f32, f32, f32),
     radius: f32,
     colors: &Colors,
+    through: Option<Through>,
+    see_through: bool,
 ) {
     let reach = SHADOW as f32;
     let shape = |px: f32, py: f32| rounded_rect(px, py, x0, y0, x1, y1, radius);
@@ -1253,8 +1381,17 @@ pub(super) fn glass_panel(
             t * t * t
         },
     );
+    if let Some(through) = through {
+        paint_through(canvas, (x0, y0, x1, y1), through, |px, py| {
+            0.5 - shape(px, py)
+        });
+    }
     let mut tint = colors.background;
-    tint[3] = 0.86;
+    tint[3] = if through.is_some() || see_through {
+        0.6
+    } else {
+        0.86
+    };
     fill_in(canvas, (x0, y0, x1, y1), tint, |px, py| 0.5 - shape(px, py));
     let height = y1 - y0;
     fill_in(canvas, (x0, y0, x1, y1), [1.0, 1.0, 1.0, 0.09], |px, py| {

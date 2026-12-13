@@ -20,7 +20,7 @@ use veyron_core::AudioBackend;
 use super::super::menu::Colors;
 use super::super::orb::feeds::{Control as MediaControl, Feeds};
 use super::super::orb::{fill_in, Cached};
-use super::{glass_panel, SHADOW};
+use super::{glass_panel_over, Through, SHADOW};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
 /// The panel's inner width, its padding and the space between tiles.
@@ -573,8 +573,14 @@ impl ControlCentre {
         }
     }
 
-    /// Draw the panel (with its shadow margin).
-    pub fn draw(&mut self, colors: &Colors) -> Canvas {
+    /// The wallpaper changed: the glass is drawn again.
+    pub fn forget(&mut self) {
+        self.background = None;
+    }
+
+    /// Draw the panel (with its shadow margin), over the frosted wallpaper
+    /// when there is one.
+    pub fn draw(&mut self, colors: &Colors, through: Option<Through>) -> Canvas {
         let (w, h) = self.size();
         let layout = self.layout();
         if self.drawn_for != layout {
@@ -583,11 +589,13 @@ impl ControlCentre {
         let background = self.background.get_or_insert_with(|| {
             let mut canvas = Canvas::new(w + 2 * SHADOW, h + 2 * SHADOW);
             let (x0, y0) = (SHADOW as f32, SHADOW as f32);
-            glass_panel(
+            glass_panel_over(
                 &mut canvas,
                 (x0, y0, x0 + w as f32, y0 + h as f32),
                 RADIUS + 4.0,
                 colors,
+                through,
+                false,
             );
             // The tiles' own lighter glass.
             let mut tile = colors.text;
@@ -1191,7 +1199,7 @@ mod preview {
         centre.hover = Some(Target::Button(Button::Layout));
         let palette = veyron_core::ThemeConfig::default().palette();
         let colors = Colors::from_palette(Some(&palette));
-        let panel = centre.draw(&colors);
+        let panel = centre.draw(&colors, None);
         let (w, h) = (panel.width + 40, panel.height + 40);
         let mut scene = Canvas::new(w, h);
         for y in 0..h {

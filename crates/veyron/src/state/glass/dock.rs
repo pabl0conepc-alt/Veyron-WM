@@ -35,8 +35,9 @@ use super::super::menu::{buffer_from, empty_buffer, Colors};
 use super::super::orb::icons::{self, Icon, ICON_SIZE};
 use super::super::orb::launcher::initial_tile;
 use super::super::orb::{fill_in, push};
+use super::super::wallpaper::{Backdrop, FROST};
 use super::super::ZoomElement;
-use super::{glass_panel, SHADOW};
+use super::{glass_panel, glass_panel_over, push_crop, Through, SHADOW};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
 /// The shelf: the space around the icons, between them, below it and its
@@ -142,6 +143,11 @@ pub struct Dock {
     pointer: Option<Point<f64, Logical>>,
     /// The shelf's left end, middle column and right end.
     shelf: Option<[MemoryRenderBuffer; 3]>,
+    /// The frosted wallpaper behind the glass, as a picture to crop.
+    backdrop: Option<(Backdrop, MemoryRenderBuffer)>,
+    /// With a backdrop, the ends are drawn over the part of it they sit
+    /// on: for the shelf's left edge, right end and top, in whole pixels.
+    caps: Option<((i32, i32, i32), [MemoryRenderBuffer; 2])>,
     dot: MemoryRenderBuffer,
     /// One pixel of the separator's colour, stretched into a line.
     line: MemoryRenderBuffer,
@@ -176,6 +182,8 @@ impl Default for Dock {
             hops: HashMap::new(),
             pointer: None,
             shelf: None,
+            backdrop: None,
+            caps: None,
             dot: empty_buffer(),
             line: empty_buffer(),
             targets: Vec::new(),
@@ -209,15 +217,27 @@ impl Dock {
         self.rebuild();
     }
 
+    /// The wallpaper changed: the shelf shows its frosted copy.
+    pub fn set_backdrop(&mut self, backdrop: Option<Backdrop>) {
+        self.backdrop = backdrop.map(|backdrop| {
+            let buffer = backdrop.buffer();
+            (backdrop, buffer)
+        });
+        self.shelf = None;
+        self.caps = None;
+    }
+
     pub fn restyle(&mut self, colors: Colors) {
         self.colors = Some(colors);
         self.shelf = None;
+        self.caps = None;
         self.tiles.clear();
         self.labels.clear();
     }
 
     pub fn set_output(&mut self, width: i32, height: i32) {
         self.output = (width, height);
+        self.caps = None;
     }
 
     fn colors(&self) -> Colors {
@@ -675,11 +695,15 @@ impl Dock {
         let width = 2 * radius + 1;
         let mut canvas = Canvas::new(width + 2 * SHADOW, height + 2 * SHADOW);
         let (x0, y0) = (SHADOW as f32, SHADOW as f32);
-        glass_panel(
+        // Over a backdrop, the middle is lighter: the frosted wallpaper is
+        // placed behind it on its own.
+        glass_panel_over(
             &mut canvas,
             (x0, y0, x0 + width as f32, y0 + height as f32),
             radius as f32,
             &colors,
+            None,
+            self.backdrop.is_some(),
         );
         let cut = |from: i32, to: i32| {
             let mut slice = Canvas::new(to - from, canvas.height);
@@ -712,9 +736,79 @@ impl Dock {
         self.line = buffer_from(&line);
     }
 
+    /// Where the shelf's ends go on screen: the left end's left edge, the
+    /// right end's left edge and the top (without the shadow).
+    fn ends(&self) -> (f64, f64, f64) {
+        let (_, left, width) = self.layout();
+        let radius = f64::from(RADIUS);
+        let stretch = (width - 2.0 * radius).max(1.0);
+        (
+            left - f64::from(SHADOW),
+            left + radius + stretch,
+            self.shelf_top() - f64::from(SHADOW),
+        )
+    }
+
+    /// Over a backdrop, the shelf's ends with the frosted wallpaper they
+    /// sit on, drawn again when they move.
+    fn ensure_caps(&mut self) {
+        let Some((backdrop, _)) = &self.backdrop else {
+            return;
+        };
+        if self.reveal.position() < 0.5 {
+            return;
+        }
+        let (left, right, top) = self.ends();
+        let key = (
+            left.round() as i32,
+            right.round() as i32,
+            top.round() as i32,
+        );
+        if self.caps.as_ref().is_some_and(|(drawn, _)| *drawn == key) {
+            return;
+        }
+        let colors = self.colors();
+        let radius = RADIUS;
+        let height = self.shelf_height();
+        let middle = SHADOW + radius;
+        let width = 2 * radius + 1;
+        let draw = |origin_x: f32| {
+            let mut canvas = Canvas::new(width + 2 * SHADOW, height + 2 * SHADOW);
+            let (x0, y0) = (SHADOW as f32, SHADOW as f32);
+            let through = Through {
+                backdrop,
+                origin: (origin_x, key.2 as f32),
+            };
+            glass_panel_over(
+                &mut canvas,
+                (x0, y0, x0 + width as f32, y0 + height as f32),
+                radius as f32,
+                &colors,
+                Some(through),
+                false,
+            );
+            canvas
+        };
+        let cut = |canvas: &Canvas, from: i32, to: i32| {
+            let mut slice = Canvas::new(to - from, canvas.height);
+            for y in 0..canvas.height {
+                let at = ((y * canvas.width + from) * 4) as usize;
+                let into = (y * slice.width) as usize * 4;
+                slice.pixels[into..into + (to - from) as usize * 4]
+                    .copy_from_slice(&canvas.pixels[at..at + (to - from) as usize * 4]);
+            }
+            buffer_from(&slice)
+        };
+        let left_cap = cut(&draw(key.0 as f32), 0, middle);
+        let right_canvas = draw((key.1 - middle - 1) as f32);
+        let right_cap = cut(&right_canvas, middle + 1, right_canvas.width);
+        self.caps = Some((key, [left_cap, right_cap]));
+    }
+
     /// Prepare the pictures the next frame needs.
     pub fn prepare(&mut self) {
         self.ensure_shelf();
+        self.ensure_caps();
         for index in 0..self.items.len() {
             let _ = self.tile(index);
         }
@@ -788,22 +882,39 @@ impl Dock {
                 );
             }
         }
-        // The shelf: two ends and the middle stretched between them.
+        // The shelf: two ends and the middle stretched between them; over
+        // a backdrop, the ends drawn where they are and the frosted
+        // wallpaper behind the middle.
         let radius = f64::from(RADIUS);
         let shadow = f64::from(SHADOW);
         let y = top - shadow;
-        let left_at = Point::from((left - shadow, y));
+        let stretch = (width - 2.0 * radius).max(1.0);
+        let caps = self.caps.as_ref().map(|(key, caps)| (*key, caps));
+        let (left_at, right_at, ends) = match caps {
+            Some((key, caps)) => (
+                Point::from((f64::from(key.0), f64::from(key.2))),
+                Point::from((f64::from(key.1), f64::from(key.2))),
+                [&caps[0], &caps[1]],
+            ),
+            None => (
+                Point::from((left - shadow, y)),
+                Point::from((left + radius + stretch, y)),
+                [&shelf[0], &shelf[2]],
+            ),
+        };
         push(
             &mut elements,
             renderer,
-            &shelf[0],
+            ends[0],
             left_at,
             1.0,
             left_at,
             (1.0, 1.0),
         );
-        let middle_at = Point::from((left + radius, y));
-        let stretch = (width - 2.0 * radius).max(1.0);
+        // The middle runs from the left end's edge to the right end's.
+        let middle_x = left_at.x + shadow + radius;
+        let middle_w = (right_at.x - middle_x).max(1.0);
+        let middle_at = Point::from((middle_x, left_at.y));
         push(
             &mut elements,
             renderer,
@@ -811,18 +922,35 @@ impl Dock {
             middle_at,
             1.0,
             middle_at,
-            (stretch, 1.0),
+            (middle_w, 1.0),
         );
-        let right_at = Point::from((left + radius + stretch, y));
         push(
             &mut elements,
             renderer,
-            &shelf[2],
+            ends[1],
             right_at,
             1.0,
             right_at,
             (1.0, 1.0),
         );
+        if let (Some((_, frost)), true) = (&self.backdrop, caps.is_some()) {
+            let frost_top = left_at.y + shadow;
+            let height = f64::from(self.shelf_height());
+            let scale = f64::from(FROST);
+            push_crop(
+                &mut elements,
+                renderer,
+                frost,
+                (
+                    middle_x / scale,
+                    frost_top / scale,
+                    middle_w / scale,
+                    height / scale,
+                ),
+                (middle_x, frost_top, middle_w, height),
+                1.0,
+            );
+        }
         // The separator before the apps tile, in front of the shelf.
         if let Some(index) = self
             .items

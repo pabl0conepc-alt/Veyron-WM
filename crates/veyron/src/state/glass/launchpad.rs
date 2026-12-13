@@ -101,6 +101,8 @@ pub struct Launchpad {
     keyed: bool,
     /// The strip the dock keeps along the bottom.
     bottom: i32,
+    /// The frosted wallpaper, shown behind the grid.
+    backdrop: Option<MemoryRenderBuffer>,
 }
 
 impl Default for Launchpad {
@@ -130,6 +132,7 @@ impl Default for Launchpad {
             lettered: std::collections::HashSet::new(),
             keyed: false,
             bottom: 0,
+            backdrop: None,
         }
     }
 }
@@ -195,6 +198,11 @@ impl Launchpad {
 
     fn colors(&self) -> Colors {
         self.colors.unwrap_or_else(|| Colors::from_palette(None))
+    }
+
+    /// The frosted wallpaper behind the grid.
+    pub fn set_backdrop(&mut self, backdrop: Option<MemoryRenderBuffer>) {
+        self.backdrop = backdrop;
     }
 
     /// The dock's strip along the bottom: the grid and its page dots stay
@@ -669,17 +677,31 @@ impl Launchpad {
                 );
             }
         }
-        // The darkened screen behind everything.
+        // The darkened screen behind everything; over the frosted
+        // wallpaper, lighter.
         let origin = Point::from((0.0, 0.0));
+        let shade = if self.backdrop.is_some() { 0.55 } else { 1.0 };
         push(
             &mut elements,
             renderer,
             &self.shade,
             origin,
-            alpha,
+            alpha * shade,
             origin,
             (w, h),
         );
+        if let Some(backdrop) = &self.backdrop {
+            let scale = f64::from(super::super::wallpaper::FROST);
+            push(
+                &mut elements,
+                renderer,
+                backdrop,
+                origin,
+                alpha,
+                origin,
+                (scale, scale),
+            );
+        }
         elements
     }
 }
