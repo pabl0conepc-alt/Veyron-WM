@@ -93,6 +93,10 @@ struct Job {
 
 #[derive(Debug)]
 pub struct Osd {
+    /// Strips the shell keeps along the top and bottom edges (the glass
+    /// shell's menu bar and dock): the volume stays clear of them.
+    top: i32,
+    bottom: i32,
     config: OsdConfig,
     colors: Colors,
     jobs: Option<Sender<Job>>,
@@ -134,6 +138,8 @@ impl Default for Osd {
             dirty: true,
             error: None,
             output: (1280, 800).into(),
+            top: 0,
+            bottom: 0,
         }
     }
 }
@@ -305,14 +311,16 @@ impl Osd {
             // Hangs from the top edge and slides down out of it.
             OsdStyle::Compact => (
                 f64::from(output.w - width) / 2.0,
-                -f64::from(height) * (1.0 - shown) * 0.6,
+                f64::from(self.top) - f64::from(height) * (1.0 - shown) * 0.6,
             )
                 .into(),
             // The square stays centred on the screen; the segments that run
             // out of it extend the picture to the right only.
             OsdStyle::Expanded => (
                 f64::from(output.w - BOX) / 2.0,
-                f64::from(output.h) * 0.78 - f64::from(BOX) / 2.0 + 8.0 * (1.0 - shown),
+                (f64::from(output.h) * 0.78 - f64::from(BOX) / 2.0)
+                    .min(f64::from(output.h - self.bottom - BOX - 16))
+                    + 8.0 * (1.0 - shown),
             )
                 .into(),
         };
@@ -344,9 +352,28 @@ impl Osd {
         )
     }
 
+    /// The level as drawn: as it is up to 200 %; past that, the part above
+    /// 100 % is squeezed so the highest level is drawn as 200 % would be,
+    /// keeping a 500 % ceiling on screen.
+    fn drawn_level(&self) -> f32 {
+        let level = self.level.position().max(0.0) as f32;
+        let over = (self.config.max as f32 - 100.0).max(100.0);
+        if level <= 100.0 {
+            level
+        } else {
+            100.0 + (level - 100.0) * 100.0 / over
+        }
+    }
+
+    /// Keep clear of strips along the top and bottom edges.
+    pub fn set_margins(&mut self, top: i32, bottom: i32) {
+        self.top = top.max(0);
+        self.bottom = bottom.max(0);
+    }
+
     fn draw_compact(&self, reading: Reading) -> Canvas {
         let colors = &self.colors;
-        let level = self.level.position().max(0.0) as f32;
+        let level = self.drawn_level();
         let track = TRACK * (level / 100.0).max(1.0);
         let face = font().map(|font| font.label());
         // Room for "200%" so the bar does not jump while the number changes.
@@ -420,7 +447,7 @@ impl Osd {
     }
 
     fn draw_expanded(&self, reading: Reading) -> Canvas {
-        let level = self.level.position().max(0.0) as f32;
+        let level = self.drawn_level();
         let per_segment = 100.0 / SEGMENTS as f32;
         let pitch = SEGMENT_W + SEGMENT_GAP;
         let row_width = SEGMENTS as f32 * pitch - SEGMENT_GAP;
@@ -881,6 +908,25 @@ mod tests {
         assert_eq!(normal.width, BOX);
         let loud = shown(150, false, OsdStyle::Expanded).draw_expanded(reading(150));
         assert!(loud.width > BOX, "segments past 100 % leave the square");
+    }
+
+    #[test]
+    fn a_500_ceiling_is_drawn_no_wider_than_200_was() {
+        let mut osd = shown(500, false, OsdStyle::Compact);
+        osd.config.max = 500;
+        assert!(
+            (osd.drawn_level() - 200.0).abs() < 0.5,
+            "500 % draws as 200 %"
+        );
+        let mut osd = shown(300, false, OsdStyle::Compact);
+        osd.config.max = 500;
+        assert!((osd.drawn_level() - 150.0).abs() < 0.5);
+        let mut osd = shown(150, false, OsdStyle::Compact);
+        osd.config.max = 150;
+        assert!(
+            (osd.drawn_level() - 150.0).abs() < 0.5,
+            "unchanged up to 200"
+        );
     }
 
     #[test]

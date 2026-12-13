@@ -735,7 +735,7 @@ up to `max`.
 style = "compact"   # a bar hanging from the top edge; "expanded": a square low on the screen
 backend = "auto"    # "pipewire", "pulseaudio"; auto picks wpctl, then pactl
 step = 5            # percent per press (1-25)
-max = 150           # ceiling in percent (100-200)
+max = 150           # ceiling in percent (100-500)
 timeout = 1.5       # seconds on screen after the last change
 ```
 

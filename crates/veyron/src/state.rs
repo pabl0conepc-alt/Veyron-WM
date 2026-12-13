@@ -2564,6 +2564,12 @@ impl Veyron {
             // Its dock lies along the bottom: the wallpaper picker opens in
             // the middle so the two never overlap.
             self.wallpaper.set_centered(self.glass.enabled());
+            let (top, bottom) = if self.glass.enabled() {
+                self.glass.reserve()
+            } else {
+                (0, 0)
+            };
+            self.osd.set_margins(top, bottom);
             // The glass shell takes the place of the sphere and its bars.
             let mut config = config;
             if self.glass.enabled() {

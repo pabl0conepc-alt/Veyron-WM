@@ -1094,7 +1094,7 @@ pub const PAGES: &[Page] = &[
             ),
             int(
                 &["osd", "max"],
-                (100, 200, 5),
+                (100, 500, 10),
                 ("Maximum", "Máximo"),
                 (
                     "Above 100% the bar turns red.",

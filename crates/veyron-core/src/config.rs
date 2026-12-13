@@ -496,7 +496,7 @@ pub struct OsdConfig {
     pub backend: AudioBackend,
     /// Percent per key press (1–25).
     pub step: u32,
-    /// Highest volume in percent (100–200). Above 100 the bar turns red.
+    /// Highest volume in percent (100–500). Above 100 the bar turns red.
     pub max: u32,
     /// Seconds the volume stays on screen after the last change (0.3–10).
     pub timeout: f64,
@@ -519,8 +519,8 @@ impl OsdConfig {
         if !(1..=25).contains(&self.step) {
             return Err(format!("osd.step is 1 to 25 percent, got {}", self.step));
         }
-        if !(100..=200).contains(&self.max) {
-            return Err(format!("osd.max is 100 to 200 percent, got {}", self.max));
+        if !(100..=500).contains(&self.max) {
+            return Err(format!("osd.max is 100 to 500 percent, got {}", self.max));
         }
         if !(0.3..=10.0).contains(&self.timeout) {
             return Err(format!(
@@ -1256,7 +1256,7 @@ mod tests {
             "step = 0",
             "step = 30",
             "max = 99",
-            "max = 201",
+            "max = 501",
             "timeout = 0.1",
         ] {
             assert!(
