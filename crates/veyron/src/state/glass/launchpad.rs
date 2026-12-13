@@ -288,6 +288,22 @@ impl Launchpad {
         })
     }
 
+    /// The app under `point` (for its context menu), and where the menu
+    /// goes: the cell's centre and top.
+    pub fn app_at(&self, point: Point<f64, Logical>) -> Option<(DesktopEntry, f64, f64)> {
+        if !self.open {
+            return None;
+        }
+        let index = self.index_at(point)?;
+        let (x, y) = self.cell(index);
+        let x = x - self.page as f64 * f64::from(self.output.0);
+        Some((
+            self.shown.get(index)?.clone(),
+            x + f64::from(CELL_W) / 2.0,
+            y,
+        ))
+    }
+
     fn turn(&mut self, page: usize) {
         let page = page.min(self.pages() - 1);
         if page != self.page {

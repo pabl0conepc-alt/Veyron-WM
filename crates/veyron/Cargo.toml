@@ -71,7 +71,7 @@ wallpaper = ["dep:image", "dep:toml_edit"]
 # that the panels grow out of, three pieces fused to the top edge (sphere,
 # dashboard, clock and power) and the sphere's second menu. Never part of
 # the lite edition, which keeps the dot.
-orb-shell = ["ipc", "dep:image", "dep:resvg"]
+orb-shell = ["ipc", "dep:image", "dep:resvg", "dep:toml_edit"]
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]

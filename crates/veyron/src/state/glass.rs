@@ -76,6 +76,10 @@ pub enum GlassOutput {
     Focus(String),
     /// Do not disturb on or off.
     Quiet(bool),
+    /// The dock's pinned apps changed: save this list.
+    Dock(Vec<String>),
+    /// Close every window of this app (its app id).
+    Quit(String),
 }
 
 /// The menus of the bar, left to right.
@@ -89,6 +93,8 @@ enum Title {
     Layout,
     Spaces,
     Profiles,
+    /// A right click's menu (on the dock or the app grid), not in the bar.
+    Context,
 }
 
 /// What a menu entry does.
@@ -97,6 +103,10 @@ enum Run {
     Action(String),
     Power(MenuAction),
     Spawn(String),
+    Launch(veyron_core::DesktopEntry),
+    /// Save this list of pinned apps.
+    Dock(Vec<String>),
+    Quit(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +175,12 @@ pub struct Glass {
     items: Vec<Item>,
     /// The open menu's left edge on screen.
     menu_x: i32,
+    /// The open menu's top edge (below the bar, or above a right-clicked
+    /// icon).
+    menu_y: i32,
+    /// A context menu's anchor: its centre and its bottom edge.
+    anchor: Option<(i32, i32)>,
+    context_items: Vec<Item>,
     menu: MemoryRenderBuffer,
     menu_drawn: (i32, i32),
     menu_size: (i32, i32),
@@ -213,6 +229,9 @@ impl Default for Glass {
             open: None,
             items: Vec::new(),
             menu_x: 0,
+            menu_y: BAR + 2,
+            anchor: None,
+            context_items: Vec::new(),
             menu: empty_buffer(),
             menu_drawn: (0, 0),
             menu_size: (1, 1),
@@ -403,6 +422,7 @@ impl Glass {
             Title::Layout => "Layout".to_string(),
             Title::Spaces => if pt { "Áreas" } else { "Spaces" }.to_string(),
             Title::Profiles => if pt { "Perfis" } else { "Profiles" }.to_string(),
+            Title::Context => String::new(),
         }
     }
 
@@ -537,6 +557,7 @@ impl Glass {
                 .iter()
                 .map(|name| action(name.clone(), &format!("profile {name}")))
                 .collect(),
+            Title::Context => self.context_items.clone(),
         }
     }
 
@@ -686,7 +707,7 @@ impl Glass {
         let (w, h) = self.menu_size;
         (
             f64::from(self.menu_x),
-            f64::from(BAR + 2),
+            f64::from(self.menu_y),
             f64::from(w - 2 * SHADOW),
             f64::from(h - 2 * SHADOW),
         )
@@ -710,6 +731,8 @@ impl Glass {
     }
 
     fn open_menu(&mut self, title: Title) {
+        self.menu_y = BAR + 2;
+        self.anchor = None;
         self.open = Some(title);
         self.items = self.items(title);
         self.hover = None;
@@ -722,6 +745,63 @@ impl Glass {
         self.menu_x = x0;
         self.menu_dirty = true;
         self.bar_dirty = true;
+    }
+
+    /// Open a right click's menu with `items`, its bottom centre at
+    /// (`center`, `bottom`).
+    fn open_context(&mut self, items: Vec<Item>, center: f64, bottom: f64) {
+        self.close();
+        self.set_control(false, Instant::now());
+        self.context_items = items;
+        self.anchor = Some((center.round() as i32, bottom.round() as i32));
+        self.open = Some(Title::Context);
+        self.items = self.items(Title::Context);
+        self.hover = None;
+        self.confirm = None;
+        self.menu_dirty = true;
+        self.bar_dirty = true;
+    }
+
+    /// The menu of an app in the dock or the app grid.
+    fn app_menu(
+        &self,
+        key: &str,
+        entry: Option<&veyron_core::DesktopEntry>,
+        window_app: Option<&str>,
+    ) -> Vec<Item> {
+        let pt = pt();
+        let word = |pt_text: &str, en_text: &str| if pt { pt_text } else { en_text }.to_string();
+        let item = |label: String, run: Run| Item {
+            label,
+            chord: String::new(),
+            run: Some(run),
+            checked: false,
+        };
+        let mut items = Vec::new();
+        if let Some(entry) = entry {
+            let label = if window_app.is_some() {
+                word("Nova janela", "New window")
+            } else {
+                word("Abrir", "Open")
+            };
+            items.push(item(label, Run::Launch(entry.clone())));
+        }
+        if self.dock.is_pinned(key) {
+            items.push(item(
+                word("Remover do dock", "Remove from dock"),
+                Run::Dock(self.dock.with_pin(key, false)),
+            ));
+        } else {
+            items.push(item(
+                word("Manter no dock", "Keep in dock"),
+                Run::Dock(self.dock.with_pin(key, true)),
+            ));
+        }
+        if let Some(app) = window_app {
+            items.push(Item::separator());
+            items.push(item(word("Encerrar", "Quit"), Run::Quit(app.to_string())));
+        }
+        items
     }
 
     /// The `launcher` action (a super tap, the dock's apps tile): the app
@@ -825,11 +905,37 @@ impl Glass {
     }
 
     /// A button went down. Returns whether the shell took it.
-    pub fn press(&mut self, point: Point<f64, Logical>) -> bool {
+    pub fn press(&mut self, point: Point<f64, Logical>, secondary: bool) -> bool {
         if !self.enabled() {
             return false;
         }
         let now = Instant::now();
+        // A right click on an app: its menu.
+        if secondary {
+            if let Some((entry, center, top)) = self.launchpad.app_at(point) {
+                let items = self.app_menu(&entry.app_id, Some(&entry), None);
+                self.open_context(items, center, top - 4.0);
+                return true;
+            }
+            if self.open.is_none() {
+                if let Some(app) = self.dock.app_at(point) {
+                    let items =
+                        self.app_menu(&app.key, app.entry.as_ref(), app.window_app.as_deref());
+                    self.open_context(items, app.center, app.top);
+                    return true;
+                }
+            }
+        }
+        // With a context menu open over the app grid, the menu comes first.
+        if self.open == Some(Title::Context) {
+            let (x, y, w, h) = self.menu_rect();
+            if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
+                self.held = Some(self.row_at(point));
+                return true;
+            }
+            self.close();
+            return true;
+        }
         if self.launchpad.press(point) {
             return true;
         }
@@ -956,6 +1062,20 @@ impl Glass {
             Run::Spawn(command) => {
                 self.close();
                 Some(GlassOutput::Spawn(command))
+            }
+            Run::Launch(entry) => {
+                self.close();
+                self.launchpad.set_open(false, &self.dock.apps);
+                Some(GlassOutput::Launch(entry))
+            }
+            Run::Dock(list) => {
+                self.close();
+                self.dock.set_pinned(list.clone());
+                Some(GlassOutput::Dock(list))
+            }
+            Run::Quit(app) => {
+                self.close();
+                Some(GlassOutput::Quit(app))
             }
         }
     }
@@ -1135,6 +1255,11 @@ impl Glass {
         let inner_w = (widest + 2 * 14).clamp(MENU_MIN, 420);
         let inner_h = self.items.iter().map(Item::height).sum::<i32>() + 2 * MENU_PAD;
         let (width, height) = (inner_w + 2 * SHADOW, inner_h + 2 * SHADOW);
+        // A context menu sits centred above what was clicked.
+        if let Some((center, bottom)) = self.anchor {
+            self.menu_x = center - inner_w / 2;
+            self.menu_y = (bottom - inner_h).max(BAR + 2);
+        }
         // Keep the menu on screen.
         self.menu_x = self.menu_x.min(self.output.0 - inner_w - 4).max(4);
         self.menu_size = (width, height);
@@ -1144,7 +1269,7 @@ impl Glass {
         let (x1, y1) = (x0 + inner_w as f32, y0 + inner_h as f32);
         let through = self.backdrop.as_ref().map(|backdrop| Through {
             backdrop,
-            origin: ((self.menu_x - SHADOW) as f32, (BAR + 2 - SHADOW) as f32),
+            origin: ((self.menu_x - SHADOW) as f32, (self.menu_y - SHADOW) as f32),
         });
         glass_panel_over(
             &mut canvas,
@@ -1246,12 +1371,15 @@ impl Glass {
         }
         let fade = (self.fade.position() / 100.0).clamp(0.0, 1.0) as f32;
         if fade > 0.01 {
-            let origin = Point::from((f64::from(self.menu_x), f64::from(BAR)));
+            let origin = Point::from((f64::from(self.menu_x), f64::from(self.menu_y)));
             push(
                 &mut elements,
                 renderer,
                 &self.menu,
-                Point::from((f64::from(self.menu_x - SHADOW), f64::from(BAR + 2 - SHADOW))),
+                Point::from((
+                    f64::from(self.menu_x - SHADOW),
+                    f64::from(self.menu_y - SHADOW),
+                )),
                 fade,
                 origin,
                 (1.0, 1.0),
@@ -1591,13 +1719,13 @@ mod tests {
         let now = Instant::now();
         let (_, x0, x1) = glass.titles[3];
         let title = Point::from((f64::from(x0 + x1) / 2.0, 10.0));
-        assert!(glass.press(title));
+        assert!(glass.press(title, false));
         assert_eq!(glass.open, Some(Title::Layout));
         glass.tick(now, glass.info.clone());
         // The first entry: the first layout.
         let (x, y, ..) = glass.menu_rect();
         let row = Point::from((x + 40.0, y + f64::from(MENU_PAD + ROW / 2)));
-        assert!(glass.press(row));
+        assert!(glass.press(row, false));
         let output = glass.release(row, now);
         assert!(matches!(output, Some(GlassOutput::Action(_))), "{output:?}");
         assert!(glass.open.is_none());
@@ -1617,9 +1745,9 @@ mod tests {
         let (x, y, ..) = glass.menu_rect();
         let top: i32 = glass.items[..index].iter().map(Item::height).sum();
         let row = Point::from((x + 40.0, y + f64::from(MENU_PAD + top + ROW / 2)));
-        glass.press(row);
+        glass.press(row, false);
         assert_eq!(glass.release(row, now), None);
-        glass.press(row);
+        glass.press(row, false);
         assert_eq!(
             glass.release(row, now),
             Some(GlassOutput::Power(MenuAction::PowerOff))
@@ -1629,7 +1757,7 @@ mod tests {
     #[test]
     fn off_it_takes_nothing() {
         let mut glass = Glass::default();
-        assert!(!glass.press(Point::from((10.0, 10.0))));
+        assert!(!glass.press(Point::from((10.0, 10.0)), false));
         assert_eq!(glass.reserve(), (0, 0));
         assert!(glass.next_wake(Instant::now()).is_none());
     }
@@ -1728,7 +1856,7 @@ mod preview {
             }
         };
         let (bar_size, menu_size) = (glass.bar_drawn, glass.menu_drawn);
-        let menu_at = (glass.menu_x - SHADOW, BAR + 2 - SHADOW);
+        let menu_at = (glass.menu_x - SHADOW, glass.menu_y - SHADOW);
         paint(&mut scene, &mut glass.bar, bar_size, (0, 0));
         paint(&mut scene, &mut glass.menu, menu_size, menu_at);
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);

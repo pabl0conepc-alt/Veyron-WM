@@ -106,6 +106,19 @@ enum Kind {
     Apps,
 }
 
+/// An app in the dock, as its context menu needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockApp {
+    /// The app id (what a new pin is saved as).
+    pub key: String,
+    pub entry: Option<DesktopEntry>,
+    /// The app id its windows carry, when it has some.
+    pub window_app: Option<String>,
+    /// Where the menu goes: above the icon's centre.
+    pub center: f64,
+    pub top: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Item {
     /// The app id (or `apps` for the apps tile).
@@ -309,6 +322,77 @@ impl Dock {
         if spawned.is_err() {
             self.receiver = None;
         }
+    }
+
+    /// The apps pinned to the dock, as the config names them.
+    pub fn pinned(&self) -> &[String] {
+        &self.pinned
+    }
+
+    /// Pin these apps (a new list from the context menu).
+    pub fn set_pinned(&mut self, pinned: Vec<String>) {
+        if pinned != self.pinned {
+            self.pinned = pinned;
+            self.rebuild();
+        }
+    }
+
+    /// Whether the config's `name` stands for the app `key`.
+    fn names(&self, name: &str, key: &str) -> bool {
+        name.eq_ignore_ascii_case(key)
+            || self
+                .apps
+                .iter()
+                .find(|entry| matches(entry, name))
+                .is_some_and(|entry| entry.app_id == key)
+    }
+
+    /// The pinned list with the app `key` added (at the end) or taken out.
+    pub fn with_pin(&self, key: &str, pin: bool) -> Vec<String> {
+        let mut list: Vec<String> = self
+            .pinned
+            .iter()
+            .filter(|name| !self.names(name, key))
+            .cloned()
+            .collect();
+        if pin {
+            list.push(key.to_string());
+        }
+        list
+    }
+
+    /// Whether the app `key` is pinned.
+    pub fn is_pinned(&self, key: &str) -> bool {
+        self.pinned.iter().any(|name| self.names(name, key))
+    }
+
+    /// The app under `point`, for its context menu.
+    pub fn app_at(&self, point: Point<f64, Logical>) -> Option<DockApp> {
+        if self.reveal.position() < 50.0 {
+            return None;
+        }
+        let index = self.item_at(point)?;
+        let item = self.items.get(index)?;
+        let Kind::App(entry) = &item.kind else {
+            return None;
+        };
+        let (slots, ..) = self.layout();
+        let (x, w) = slots[index];
+        let window_app = self
+            .running
+            .iter()
+            .find(|app| match entry {
+                Some(entry) => matches(entry, app),
+                None => app.eq_ignore_ascii_case(&item.key),
+            })
+            .cloned();
+        Some(DockApp {
+            key: item.key.clone(),
+            entry: entry.clone(),
+            window_app,
+            center: x + (w - f64::from(GAP)) / 2.0,
+            top: self.shelf_top() - 6.0,
+        })
     }
 
     /// The icon theme changed: the apps and their icons are read again.
@@ -1103,6 +1187,30 @@ mod tests {
         });
         dock.set_output(1366, 768);
         dock
+    }
+
+    #[test]
+    fn a_running_app_is_kept_and_a_pinned_one_removed_by_its_app_id() {
+        let mut dock = dock();
+        dock.set_running(vec!["kitty".into()], false);
+        assert!(!dock.is_pinned("kitty"));
+        let pinned = dock.with_pin("kitty", true);
+        assert_eq!(pinned, ["firefox", "dolphin", "missing", "kitty"]);
+        dock.set_pinned(pinned);
+        assert!(dock.is_pinned("kitty"));
+        // "dolphin" in the config stands for org.kde.dolphin.
+        assert!(dock.is_pinned("org.kde.dolphin"));
+        let pinned = dock.with_pin("org.kde.dolphin", false);
+        assert_eq!(pinned, ["firefox", "missing", "kitty"]);
+        dock.set_pinned(pinned);
+        assert_eq!(dock.pinned(), ["firefox", "missing", "kitty"]);
+        let (slots, ..) = dock.layout();
+        let y = dock.shelf_top() + 20.0;
+        let app = dock
+            .app_at(Point::from((slots[1].0 + 20.0, y)))
+            .expect("kitty");
+        assert_eq!(app.key, "kitty");
+        assert_eq!(app.window_app.as_deref(), Some("kitty"));
     }
 
     #[test]

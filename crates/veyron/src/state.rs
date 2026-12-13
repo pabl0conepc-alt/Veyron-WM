@@ -1916,7 +1916,10 @@ impl Veyron {
             && !self.lock.is_locked()
         {
             #[cfg(feature = "orb-shell")]
-            if self.glass.press(self.pointer_location) {
+            if self
+                .glass
+                .press(self.pointer_location, event.button_code() == BTN_RIGHT)
+            {
                 self.menu_button = Some(event.button_code());
                 self.needs_redraw = true;
                 return;
@@ -2591,7 +2594,49 @@ impl Veyron {
             }
             Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
             Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
+            Some(glass::GlassOutput::Dock(list)) => self.save_dock(&list),
+            Some(glass::GlassOutput::Quit(app)) => {
+                let windows: Vec<_> = self
+                    .wm
+                    .windows()
+                    .filter(|window| window.app_id() == app)
+                    .map(|window| window.id())
+                    .collect();
+                for id in windows {
+                    if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
+                        toplevel.send_close();
+                    }
+                }
+            }
             None => {}
+        }
+    }
+
+    /// Remember the dock's pinned apps: written to `[shell] dock` in the
+    /// config file, keeping everything else.
+    #[cfg(feature = "orb-shell")]
+    fn save_dock(&mut self, list: &[String]) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "dock not saved: the config does not parse");
+                return;
+            }
+        };
+        if !doc.contains_table("shell") {
+            doc["shell"] = toml_edit::table();
+        }
+        let mut array = toml_edit::Array::new();
+        for name in list {
+            array.push(name.as_str());
+        }
+        doc["shell"]["dock"] = toml_edit::value(array);
+        if let Some(dir) = self.config_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(&self.config_path, doc.to_string()) {
+            tracing::warn!(%error, path = %self.config_path.display(), "dock not saved");
         }
     }
 
