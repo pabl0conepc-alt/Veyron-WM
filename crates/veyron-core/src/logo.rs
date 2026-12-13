@@ -147,7 +147,8 @@ fn halo(u: f32, v: f32) -> [f32; 4] {
     let glow = (1.0 - core) * light;
     let color: [f32; 3] = std::array::from_fn(|c| {
         let lit = (tint[c] + white).min(1.0);
-        (0.04 * core * (1.0 - light) + lit * light) / (core * (1.0 - light) + glow + light * core).max(0.001)
+        (0.04 * core * (1.0 - light) + lit * light)
+            / (core * (1.0 - light) + glow + light * core).max(0.001)
     });
     [color[0], color[1], color[2], alpha]
 }

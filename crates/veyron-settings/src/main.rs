@@ -74,6 +74,43 @@ struct Shared {
     /// The installed icon themes and their sample icons, read the first time
     /// the Icons page opens (the first entry follows the desktop).
     icon_themes: std::cell::OnceCell<Vec<(String, String, Vec<slint::Image>)>>,
+    /// The app's own look: light unless the user switched it to dark.
+    light: bool,
+}
+
+/// Where the app remembers its light or dark look.
+fn look_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/state"))
+        })?;
+    Some(base.join("veyron").join("settings-look"))
+}
+
+fn load_light() -> bool {
+    look_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_none_or(|text| text.trim() != "dark")
+}
+
+fn save_light(light: bool) {
+    if let Some(path) = look_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, if light { "light\n" } else { "dark\n" });
+    }
+}
+
+/// Veyron's mark for the sidebar.
+fn logo() -> slint::Image {
+    let side = 56;
+    let pixels = veyron_core::logo::render(side, veyron_core::logo::LogoStyle::Orb);
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side);
+    buffer.make_mut_bytes().copy_from_slice(&pixels);
+    slint::Image::from_rgba8(buffer)
 }
 
 /// The Icons page's cards: "follow the desktop", then every theme.
@@ -302,18 +339,26 @@ fn preset_cards(store: &Store, lang: Lang) -> Vec<PresetCard> {
                 about: lang.pick(preset.about).into(),
                 active,
                 radius,
-                colours: theme(&trial),
+                colours: theme(&trial, None),
             }
         })
         .collect()
 }
 
 /// The window colours: the Material You scheme the configuration describes.
-fn theme(store: &Store) -> Theme {
-    let palette = store
+fn theme(store: &Store, light: Option<bool>) -> Theme {
+    let mut config = store
         .validate()
-        .map(|config| config.theme.palette())
-        .unwrap_or_else(|_| veyron_core::Config::default().theme.palette());
+        .map(|config| config.theme)
+        .unwrap_or_else(|_| veyron_core::Config::default().theme);
+    if let Some(light) = light {
+        config.mode = if light {
+            veyron_core::ThemeMode::Light
+        } else {
+            veyron_core::ThemeMode::Dark
+        };
+    }
+    let palette = config.palette();
     let colour = |role: &str| {
         palette
             .rgba(role)
@@ -556,7 +601,8 @@ fn refresh(app: &App, state: &Shared) {
     app.set_second_hint(lang.pick(second).into());
     app.set_add_label(lang.pick(add).into());
     app.set_new_chord(pretty_chord(&state.view.new_chord).into());
-    app.set_theme(theme(&state.store));
+    app.set_theme(theme(&state.store, Some(state.light)));
+    app.set_light(state.light);
 }
 
 /// Validate and save, or put the file back and explain.
@@ -818,8 +864,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         lang,
         icon_themes: std::cell::OnceCell::new(),
+        light: load_light(),
     }));
     let app = App::new()?;
+    app.set_logo(logo());
 
     app.set_pages(ModelRc::new(VecModel::from(
         PAGES
@@ -882,6 +930,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .entries
             .get(index.max(0) as usize)
     };
+
+    on!(on_look_toggled, |app, state| {
+        state.light = !state.light;
+        save_light(state.light);
+        refresh(&app, state);
+    });
 
     on!(on_page_selected, |app, state, _page| {
         state.view.search.clear();

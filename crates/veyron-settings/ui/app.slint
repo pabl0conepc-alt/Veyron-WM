@@ -153,22 +153,35 @@ component SidebarItem inherits Rectangle {
     in property <bool> active;
     in property <bool> narrow;
     in property <Theme> theme;
+    // The page's own colour: its icon sits on a tile of it.
+    in property <color> tint;
     callback clicked();
     border-radius: 20px;
     background: touch.has-hover && !root.active ? root.theme.surface-high : transparent;
     animate background { duration: 120ms; }
     HorizontalLayout {
-        padding-left: 16px;
+        padding-left: root.narrow ? 10px : 10px;
         padding-right: 12px;
-        spacing: 14px;
-        Text {
-            width: 20px;
-            text: root.icon;
-            font-size: 17px;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-            color: root.active ? root.theme.on-primary : root.theme.on-surface-variant;
-            animate color { duration: 200ms; }
+        spacing: 12px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 8px;
+                background: @linear-gradient(180deg, root.tint.brighter(18%) 0%, root.tint 100%);
+                drop-shadow-blur: 3px;
+                drop-shadow-offset-y: 1px;
+                drop-shadow-color: #0000002a;
+                Text {
+                    text: root.icon;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    color: white;
+                }
+            }
         }
         if !root.narrow: Text {
             text: root.title;
@@ -384,6 +397,13 @@ export component App inherits Window {
     in property <string> in-use-label;
     in property <string> apply-label;
     in property <int> preview-radius;
+    // The mark, drawn by veyron-core.
+    in property <image> logo;
+    // The app's own look: light (the default) or dark.
+    in property <bool> light: true;
+    callback look-toggled();
+    // Each page's tile colour, in turn.
+    property <[color]> tints: [#0a84ff, #5e5ce6, #bf5af2, #ff375f, #ff9f0a, #30d158, #64d2ff, #ff453a, #ac8e68, #32ade6, #ffd60a, #8e8e93];
     in property <int> preview-border;
 
     callback page-selected(int);
@@ -452,11 +472,10 @@ export component App inherits Window {
                     spacing: 10px;
                     alignment: start;
                     height: 34px;
-                    Rectangle {
-                        width: 22px;
-                        height: 22px;
-                        border-radius: 11px;
-                        background: @radial-gradient(circle, root.theme.tertiary 0%, root.theme.primary 55%, root.theme.primary.darker(40%) 100%);
+                    Image {
+                        width: 28px;
+                        height: 28px;
+                        source: root.logo;
                     }
                     if !root.narrow: Text {
                         text: "Veyron";
@@ -464,6 +483,12 @@ export component App inherits Window {
                         font-weight: 750;
                         color: root.theme.on-surface;
                         vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if !root.narrow: IconButton {
+                        glyph: root.light ? "☾" : "☀";
+                        theme: root.theme;
+                        clicked => { root.look-toggled(); }
                     }
                 }
                 if !root.narrow: LineEdit {
@@ -497,6 +522,7 @@ export component App inherits Window {
                             height: root.item-step - 4px;
                             icon: page.icon;
                             title: page.title;
+                            tint: root.tints[mod(index, root.tints.length)];
                             active: index == root.current-page && !root.searching;
                             narrow: root.narrow;
                             theme: root.theme;
