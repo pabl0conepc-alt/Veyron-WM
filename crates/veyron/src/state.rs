@@ -635,6 +635,11 @@ pub struct Veyron {
     /// The wallpaper picker's shortcut opened it (a press elsewhere, or the
     /// shortcut again, puts it away).
     picker_wanted: bool,
+    /// The picture the arrows stopped on, written when the deck closes.
+    picker_pending: Option<std::path::PathBuf>,
+    /// The compositor wrote the config itself (a pinned app, a wallpaper):
+    /// the reload that follows needs no "reloaded" notice.
+    own_write: bool,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
     /// The window whose title bar buttons are under the pointer.
@@ -950,6 +955,8 @@ impl Veyron {
             wallpaper: wallpaper::Wallpaper::default(),
             wallpaper_button: None,
             picker_wanted: false,
+            picker_pending: None,
+            own_write: false,
             menu_button: None,
             #[cfg(feature = "orb-shell")]
             title_hover: None,
@@ -1102,13 +1109,10 @@ impl Veyron {
                             running
                         },
                         fullscreen,
-                        maximized: {
-                            let snapshot = self.wm.snapshot();
-                            snapshot
-                                .placements
-                                .iter()
-                                .any(|placement| self.wm.is_maximized(placement.window))
-                        },
+                        maximized: snapshot
+                            .placements
+                            .iter()
+                            .any(|placement| self.wm.is_maximized(placement.window)),
                     }
                 };
                 let (generation, backdrop) = self.wallpaper.backdrop();
@@ -1131,6 +1135,11 @@ impl Veyron {
         // The wallpaper picker shows only when its shortcut opened it.
         self.wallpaper
             .set_picker(self.picker_wanted && !self.lock.is_locked());
+        if !self.wallpaper.picker_open() {
+            if let Some(path) = self.picker_pending.take() {
+                self.save_wallpaper(&path);
+            }
+        }
         if self.wallpaper.tick(now) {
             self.needs_redraw = true;
         }
@@ -1704,8 +1713,11 @@ impl Veyron {
                 self.needs_redraw = true;
             }
             Some(KeyAction::Picker(step)) => {
+                // Walking the deck shows each picture; the one it stops on
+                // is written to the config when the deck closes (a write per
+                // key would reload the whole config each time).
                 if let Some(path) = self.wallpaper.step(step) {
-                    self.save_wallpaper(&path);
+                    self.picker_pending = Some(path);
                 }
                 self.needs_redraw = true;
             }
@@ -1924,6 +1936,8 @@ impl Veyron {
         {
             self.wallpaper_button = None;
             if let Some(path) = self.wallpaper.release(self.pointer_location) {
+                // A click wins over where the arrows stopped.
+                self.picker_pending = None;
                 self.save_wallpaper(&path);
             }
             self.needs_redraw = true;
@@ -2531,40 +2545,32 @@ impl Veyron {
         if bar == 0 {
             return None;
         }
-        let snapshot = self.wm.snapshot();
+        // This runs on every pointer motion: no layout snapshot, and the
+        // window's id is looked up only for a window under the pointer.
         let stacked: Vec<&Window> = self.space.elements().collect();
         for window in stacked.into_iter().rev() {
             let Some(location) = self.space.element_location(window) else {
                 continue;
             };
-            let Some(id) = self
-                .windows
-                .iter()
-                .find(|(_, candidate)| *candidate == window)
-                .map(|(id, _)| *id)
-            else {
-                continue;
-            };
-            let Some(placement) = snapshot.placement_of(id) else {
-                continue;
-            };
             let size = window.geometry().size;
             let x = point.x - f64::from(location.x);
             let y = point.y - f64::from(location.y - bar);
-            let across = x >= 0.0 && x < f64::from(size.w);
-            if placement.fullscreen {
-                if across && y >= f64::from(bar) && y < f64::from(bar + size.h) {
-                    return None;
-                }
+            if x < 0.0 || x >= f64::from(size.w) || y < 0.0 || y >= f64::from(bar + size.h) {
                 continue;
             }
-            if across && y >= 0.0 && y < f64::from(bar) {
-                return Some((id, x, y));
-            }
-            // The window itself covers what lies behind it.
-            if across && y >= f64::from(bar) && y < f64::from(bar + size.h) {
+            let Some(id) = self.window_id(window) else {
+                continue;
+            };
+            let on_bar = y < f64::from(bar);
+            // A full-screen window has no bar; it covers what lies behind.
+            if self.wm.is_window_fullscreen(id) {
+                if on_bar {
+                    continue;
+                }
                 return None;
             }
+            // The window itself covers the bars behind it.
+            return on_bar.then_some((id, x, y));
         }
         None
     }
@@ -2708,8 +2714,11 @@ impl Veyron {
         if let Some(dir) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(error) = std::fs::write(&self.config_path, doc.to_string()) {
-            tracing::warn!(%error, path = %self.config_path.display(), "wallpaper not saved");
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "wallpaper not saved");
+            }
         }
     }
 
@@ -2831,8 +2840,11 @@ impl Veyron {
         if let Some(dir) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(error) = std::fs::write(&self.config_path, doc.to_string()) {
-            tracing::warn!(%error, path = %self.config_path.display(), "dock not saved");
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "dock not saved");
+            }
         }
     }
 
@@ -3184,7 +3196,9 @@ impl Veyron {
                 self.wallpaper.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
-                self.notify(Message::ConfigReloaded.text(), None);
+                if !std::mem::take(&mut self.own_write) {
+                    self.notify(Message::ConfigReloaded.text(), None);
+                }
             }
             Err(error) => {
                 tracing::error!(%error, path = %self.config_path.display(), "could not reload configuration");
@@ -3417,7 +3431,7 @@ impl Veyron {
             // A title bar takes the top of the window's place.
             let target = if bar > 0 && !placement.fullscreen {
                 let rect = placement.rect;
-                Rect::new(rect.x, rect.y + bar, rect.w, rect.h - bar)
+                Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(1))
             } else {
                 placement.rect
             };
@@ -3737,18 +3751,35 @@ impl Veyron {
             .collect();
         #[cfg(feature = "orb-shell")]
         {
-            self.chrome.titles = self.glass.titlebars().then(|| TitleFrame {
-                colors: self.glass.title_colors(),
-                titles: snapshot
-                    .placements
-                    .iter()
-                    .filter_map(|placement| {
-                        let window = self.wm.window(placement.window)?;
-                        Some((placement.window, window.title().to_string()))
-                    })
-                    .collect(),
-                hover: self.title_hover,
-            });
+            // Titles are kept from frame to frame and copied only when one
+            // changes, so a still frame allocates nothing here.
+            if self.glass.titlebars() {
+                let frame = self.chrome.titles.get_or_insert_with(|| TitleFrame {
+                    colors: self.glass.title_colors(),
+                    titles: HashMap::new(),
+                    hover: None,
+                });
+                frame.colors = self.glass.title_colors();
+                frame.hover = self.title_hover;
+                frame
+                    .titles
+                    .retain(|id, _| snapshot.placement_of(*id).is_some());
+                for placement in &snapshot.placements {
+                    let Some(window) = self.wm.window(placement.window) else {
+                        continue;
+                    };
+                    let title = window.title();
+                    match frame.titles.get_mut(&placement.window) {
+                        Some(known) if known == title => {}
+                        Some(known) => title.clone_into(known),
+                        None => {
+                            frame.titles.insert(placement.window, title.to_string());
+                        }
+                    }
+                }
+            } else {
+                self.chrome.titles = None;
+            }
         }
         let style = Style::new(
             self.wm.config(),

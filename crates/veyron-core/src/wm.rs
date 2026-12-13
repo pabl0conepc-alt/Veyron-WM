@@ -3205,7 +3205,8 @@ impl Wm {
         self.toggle_fullscreen()
     }
 
-    fn is_window_fullscreen(&self, id: WindowId) -> bool {
+    /// Whether `id` fills its output (without building a snapshot).
+    pub fn is_window_fullscreen(&self, id: WindowId) -> bool {
         self.locate(id)
             .map(|(output, workspace, _)| {
                 self.outputs[output].workspaces[workspace].fullscreen == Some(id)

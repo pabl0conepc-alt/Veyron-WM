@@ -93,15 +93,26 @@ impl Bar {
         hover: bool,
         colors: &Colors,
     ) -> &MemoryRenderBuffer {
-        let look = Look {
-            width: width.max(1),
-            radius: radius.max(0),
-            title: title.to_string(),
-            focused,
-            hover,
-            colors: [key(colors.background), key(colors.text), key(colors.track)],
-        };
-        if self.look.as_ref() != Some(&look) {
+        let (width, radius) = (width.max(1), radius.max(0));
+        let keys = [key(colors.background), key(colors.text), key(colors.track)];
+        // Asked for every frame: compare in place, allocate only on a change.
+        let same = self.look.as_ref().is_some_and(|look| {
+            look.width == width
+                && look.radius == radius
+                && look.title == title
+                && look.focused == focused
+                && look.hover == hover
+                && look.colors == keys
+        });
+        if !same {
+            let look = Look {
+                width,
+                radius,
+                title: title.to_string(),
+                focused,
+                hover,
+                colors: keys,
+            };
             self.buffer = buffer_from(&draw(&look, colors));
             self.look = Some(look);
         }
