@@ -9,6 +9,7 @@
 
 mod actions;
 mod catalog;
+mod icon_themes;
 mod store;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -27,7 +28,7 @@ use store::{Setting, Store};
 mod ui {
     slint::include_modules!();
 }
-use ui::{App, FieldRow, PageInfo, Pair, PresetCard, Row, TableItem, Theme};
+use ui::{App, FieldRow, IconThemeCard, PageInfo, Pair, PresetCard, Row, TableItem, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Lang {
@@ -70,6 +71,50 @@ struct Shared {
     store: Store,
     view: View,
     lang: Lang,
+    /// The installed icon themes and their sample icons, read the first time
+    /// the Icons page opens (the first entry follows the desktop).
+    icon_themes: std::cell::OnceCell<Vec<(String, String, Vec<slint::Image>)>>,
+}
+
+/// The Icons page's cards: "follow the desktop", then every theme.
+fn icon_theme_list(lang: Lang) -> Vec<(String, String, Vec<slint::Image>)> {
+    let desktop = icon_themes::desktop();
+    let installed = icon_themes::installed();
+    let desktop_name = installed
+        .iter()
+        .find(|theme| theme.id == desktop)
+        .map_or(desktop.clone(), |theme| theme.name.clone());
+    let mut list = vec![(
+        String::new(),
+        format!(
+            "{} · {desktop_name}",
+            lang.pick(("Follow the desktop", "Seguir o sistema"))
+        ),
+        icon_themes::preview(&desktop),
+    )];
+    list.extend(installed.into_iter().map(|theme| {
+        let preview = icon_themes::preview(&theme.id);
+        (theme.id, theme.name, preview)
+    }));
+    list
+}
+
+fn icon_theme_cards(state: &Shared) -> Vec<IconThemeCard> {
+    let chosen = match state.store.get(&["theme", "icons"]) {
+        Some(Setting::Text(text)) => text.trim().to_string(),
+        _ => String::new(),
+    };
+    state
+        .icon_themes
+        .get_or_init(|| icon_theme_list(state.lang))
+        .iter()
+        .map(|(id, name, icons)| IconThemeCard {
+            name: name.into(),
+            id: id.into(),
+            active: *id == chosen,
+            icons: ModelRc::new(VecModel::from(icons.clone())),
+        })
+        .collect()
 }
 
 type State = Rc<RefCell<Shared>>;
@@ -401,6 +446,14 @@ fn refresh(app: &App, state: &Shared) {
             ("", ""),
             ("Add", "Adicionar"),
         ),
+        List::IconThemes => (
+            5,
+            Vec::new(),
+            Vec::new(),
+            ("", ""),
+            ("", ""),
+            ("Install from file…", "Instalar de arquivo…"),
+        ),
         List::Presets => (
             4,
             Vec::new(),
@@ -489,6 +542,11 @@ fn refresh(app: &App, state: &Shared) {
     app.set_list_mode(mode);
     app.set_presets(ModelRc::new(VecModel::from(if mode == 4 {
         preset_cards(&state.store, lang)
+    } else {
+        Vec::new()
+    })));
+    app.set_icon_themes(ModelRc::new(VecModel::from(if mode == 5 {
+        icon_theme_cards(state)
     } else {
         Vec::new()
     })));
@@ -759,6 +817,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         store: Store::load(&path)?,
         view: View::default(),
         lang,
+        icon_themes: std::cell::OnceCell::new(),
     }));
     let app = App::new()?;
 
@@ -783,6 +842,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_search_hint(lang.pick(("Search settings", "Buscar ajustes")).into());
     app.set_nothing_found(lang.pick(("Nothing found.", "Nada encontrado.")).into());
     app.set_in_use_label(lang.pick(("In use", "Em uso")).into());
+    app.set_apply_label(lang.pick(("Use", "Usar")).into());
     app.set_empty_label(
         lang.pick((
             "Nothing here yet: add the first one below.",
@@ -1114,6 +1174,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         commit(&app, state);
     });
 
+    on!(on_icon_theme_picked, |app, state, index| {
+        let Some((id, ..)) = state
+            .icon_themes
+            .get()
+            .and_then(|list| list.get(index.max(0) as usize))
+            .cloned()
+        else {
+            return;
+        };
+        if id.is_empty() {
+            state.store.reset(&["theme", "icons"]);
+        } else {
+            state.store.set(&["theme", "icons"], &Setting::Text(id));
+        }
+        commit(&app, state);
+    });
+
+    on!(on_icon_theme_install, |app, state| {
+        if !icon_themes::can_choose() {
+            refuse(
+                &app,
+                state
+                    .lang
+                    .pick((
+                        "Install kdialog or zenity to pick a file.",
+                        "Instale o kdialog ou o zenity para escolher um arquivo.",
+                    ))
+                    .into(),
+            );
+            return;
+        }
+        let lang = state.lang;
+        let weak = app.as_weak();
+        // The chooser and the unpacking run beside the window.
+        let _ = std::thread::Builder::new()
+            .name("veyron-settings-icons".into())
+            .spawn(move || {
+                let title = lang.pick(("Icon theme archive", "Arquivo do tema de ícones"));
+                let Some(archive) = icon_themes::choose_archive(title) else {
+                    return;
+                };
+                let message = match icon_themes::install(&archive) {
+                    Ok(new) if new.is_empty() => lang
+                        .pick((
+                            "Unpacked, but no new icon theme was found in it.",
+                            "Desempacotado, mas nenhum tema de ícones novo foi encontrado.",
+                        ))
+                        .to_string(),
+                    Ok(new) => format!(
+                        "{} {}",
+                        lang.pick(("Installed:", "Instalado:")),
+                        new.iter()
+                            .map(|theme| theme.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    Err(error) => format!("! {error}"),
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.invoke_icon_themes_installed(message.into());
+                    }
+                });
+            });
+    });
+
+    on!(on_icon_themes_installed, |app, state, message| {
+        state.icon_themes = std::cell::OnceCell::new();
+        refresh(&app, state);
+        match message.strip_prefix("! ") {
+            Some(error) => refuse(&app, error.into()),
+            None => {
+                app.set_status(message);
+                app.set_status_error(false);
+            }
+        }
+    });
+
     on!(on_item_removed, |app, state, item| {
         edit_tables(&app, state, |tables, _| {
             let item = item.max(0) as usize;
@@ -1232,6 +1370,7 @@ mod tests {
                 ..View::default()
             },
             lang: Lang::Pt,
+            icon_themes: std::cell::OnceCell::new(),
         };
         let found = rows(&state, 0);
         assert!(found.iter().any(|row| row.label == "Animações"));

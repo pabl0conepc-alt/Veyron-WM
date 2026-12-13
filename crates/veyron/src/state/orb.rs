@@ -539,6 +539,11 @@ impl Orb {
         self.mode == MenuMode::Normal
     }
 
+    /// The icon theme changed: the launcher reads its icons again.
+    pub fn reload_icons(&mut self) {
+        self.launcher.reload_icons();
+    }
+
     pub fn restyle(&mut self, palette: &Palette) {
         self.palette = Some(palette.clone());
         self.launcher.restyle(self.colors());

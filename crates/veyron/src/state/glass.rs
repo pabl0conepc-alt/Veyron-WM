@@ -31,6 +31,7 @@ use veyron_core::{
 mod control;
 mod dock;
 mod launchpad;
+mod tile;
 
 pub use launchpad::Key as LaunchpadKey;
 
@@ -315,6 +316,14 @@ impl Glass {
             self.control.dark = dark;
             self.control_dirty = true;
         }
+    }
+
+    /// The icon theme changed: the dock and the app grid read their icons
+    /// again.
+    pub fn reload_icons(&mut self) {
+        self.dock.reload_icons();
+        self.launchpad.restyle(self.colors());
+        self.launchpad_apps = usize::MAX;
     }
 
     /// The wallpaper changed: the glass shows its frosted copy.

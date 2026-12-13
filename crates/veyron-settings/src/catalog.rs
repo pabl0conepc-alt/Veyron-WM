@@ -58,6 +58,8 @@ pub enum List {
     Bindings,
     /// The theme presets.
     Presets,
+    /// The installed icon themes, each with a few of its icons.
+    IconThemes,
     /// A list of strings (commands, folders).
     Strings {
         key: &'static [&'static str],
@@ -441,6 +443,20 @@ pub const PAGES: &[Page] = &[
         title: ("Themes", "Temas"),
         list: List::Presets,
         entries: &[],
+    },
+    Page {
+        id: "icons",
+        icon: "▦",
+        title: ("Icons", "Ícones"),
+        list: List::IconThemes,
+        entries: &[text(
+            &["theme", "icons"],
+            ("Icon theme", "Tema de ícones"),
+            (
+                "Folder name of the theme the dock, app grid and launcher use; empty follows KDE or GTK.",
+                "Nome da pasta do tema usado no dock, na grade de apps e no lançador; vazio segue o KDE ou o GTK.",
+            ),
+        )],
     },
     Page {
         id: "appearance",
@@ -1288,7 +1304,7 @@ mod tests {
             match page.list {
                 List::Strings { key, .. } | List::Tables { key, .. } => covered.push(key.join(".")),
                 List::Bindings => covered.push("bindings".into()),
-                List::None | List::Presets => {}
+                List::None | List::Presets | List::IconThemes => {}
             }
         }
         let missing: Vec<&String> = keys

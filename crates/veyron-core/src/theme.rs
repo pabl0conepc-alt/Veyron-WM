@@ -85,6 +85,10 @@ pub struct ThemeConfig {
     pub use_surface_background: bool,
     /// Write the scheme to `$XDG_STATE_HOME/veyron/theme/` whenever it changes.
     pub export: bool,
+    /// Icon theme for the shell's apps (a folder name under
+    /// `/usr/share/icons` or `~/.local/share/icons`). Empty follows the
+    /// desktop's: KDE's, else GTK's.
+    pub icons: String,
 }
 
 impl Default for ThemeConfig {
@@ -105,6 +109,7 @@ impl Default for ThemeConfig {
             border_inactive: None,
             use_surface_background: false,
             export: true,
+            icons: String::new(),
         }
     }
 }

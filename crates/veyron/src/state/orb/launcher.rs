@@ -275,6 +275,13 @@ impl Launcher {
         }
     }
 
+    /// The icon theme changed: the icons are read again on the next open.
+    pub fn reload_icons(&mut self) {
+        self.icons.clear();
+        self.tiles.clear();
+        self.scanned = None;
+    }
+
     pub fn toggle(&mut self, now: Instant) {
         self.set_open(!self.open, false, now);
         self.quick = true;
