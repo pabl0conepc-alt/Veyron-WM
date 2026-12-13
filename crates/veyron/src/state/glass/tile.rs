@@ -193,7 +193,7 @@ impl Source<'_> {
     fn average(&self) -> [f32; 4] {
         let mut sum = [0.0f32; 3];
         let mut weight = 0.0f32;
-        for pixel in self.pixels.chunks_exact(4) {
+        for pixel in self.pixels.as_chunks::<4>().0 {
             let a = f32::from(pixel[3]) / 255.0;
             if a > 0.5 {
                 for channel in 0..3 {

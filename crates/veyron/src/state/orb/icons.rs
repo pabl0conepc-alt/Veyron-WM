@@ -50,9 +50,31 @@ fn icon_bases() -> Vec<PathBuf> {
     bases
 }
 
-/// The theme the desktop asked for: KDE's `[Icons] Theme`, else GTK's
-/// `gtk-icon-theme-name`, else `hicolor`.
+/// The icon theme `[theme] icons` asks for; empty follows the desktop.
+static CHOSEN: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Use the icon theme `name` (empty: the desktop's). Returns whether it
+/// changed, so the icons already read are read again.
+pub fn set_theme(name: &str) -> bool {
+    let Ok(mut chosen) = CHOSEN.write() else {
+        return false;
+    };
+    let name = name.trim();
+    if *chosen == name {
+        return false;
+    }
+    *chosen = name.to_string();
+    true
+}
+
+/// The theme to use: the one `[theme] icons` names, else the desktop's
+/// (KDE's `[Icons] Theme`, else GTK's `gtk-icon-theme-name`), else `hicolor`.
 pub fn theme_name() -> String {
+    if let Ok(chosen) = CHOSEN.read() {
+        if !chosen.is_empty() {
+            return chosen.clone();
+        }
+    }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));

@@ -318,6 +318,14 @@ impl Glass {
         }
     }
 
+    /// The icon theme changed: the dock and the app grid read their icons
+    /// again.
+    pub fn reload_icons(&mut self) {
+        self.dock.reload_icons();
+        self.launchpad.restyle(self.colors());
+        self.launchpad_apps = usize::MAX;
+    }
+
     /// The wallpaper changed: the glass shows its frosted copy.
     pub fn set_backdrop(&mut self, generation: u64, backdrop: Option<&Backdrop>) {
         if generation == self.backdrop_generation {

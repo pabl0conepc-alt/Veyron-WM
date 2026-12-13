@@ -65,6 +65,13 @@ export struct TableItem {
     fields: [FieldRow],
 }
 
+export struct IconThemeCard {
+    name: string,
+    id: string,
+    active: bool,
+    icons: [image],
+}
+
 export struct PresetCard {
     name: string,
     about: string,
@@ -373,7 +380,9 @@ export component App inherits Window {
     in property <bool> show-preview;
     in property <bool> focus-filter;
     in property <[PresetCard]> presets;
+    in property <[IconThemeCard]> icon-themes;
     in property <string> in-use-label;
+    in property <string> apply-label;
     in property <int> preview-radius;
     in property <int> preview-border;
 
@@ -396,6 +405,9 @@ export component App inherits Window {
     callback item-removed(int);
     callback item-moved(int, int);
     callback preset-applied(int);
+    callback icon-theme-picked(int);
+    callback icon-theme-install();
+    callback icon-themes-installed(string);
 
     background: root.theme.background;
 
@@ -828,6 +840,82 @@ export component App inherits Window {
                                         primary: !preset.active;
                                         theme: root.theme;
                                         clicked => { root.preset-applied(preset-index); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Icon themes: each card shows a few of the theme's icons.
+                    if root.list-mode == 5 && !root.searching: VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: end;
+                            PillButton {
+                                text: root.add-label;
+                                theme: root.theme;
+                                clicked => { root.icon-theme-install(); }
+                            }
+                        }
+                        for card[card-index] in root.icon-themes: Rectangle {
+                            height: 92px;
+                            border-radius: 22px;
+                            background: card-touch.has-hover && !card.active ? root.theme.surface.mix(root.theme.primary, 92%) : root.theme.surface;
+                            border-width: card.active ? 2px : 0px;
+                            border-color: root.theme.primary;
+                            animate background { duration: 150ms; easing: ease-out; }
+                            card-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.icon-theme-picked(card-index); }
+                            }
+                            HorizontalLayout {
+                                padding: 14px;
+                                padding-left: 16px;
+                                spacing: 16px;
+                                Rectangle {
+                                    width: root.narrow ? 172px : 268px;
+                                    border-radius: 16px;
+                                    background: root.theme.primary.darker(60%).transparentize(40%);
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        alignment: space-between;
+                                        for icon[icon-index] in card.icons: Image {
+                                            visible: !root.narrow || icon-index < 4;
+                                            width: root.narrow ? 32px : 36px;
+                                            height: self.width;
+                                            y: (parent.height - self.height) / 2;
+                                            source: icon;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: card.name;
+                                        font-size: 17px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                        color: root.theme.on-surface;
+                                    }
+                                    Text {
+                                        text: card.id == "" ? "" : card.id;
+                                        visible: card.id != "";
+                                        font-size: 13px;
+                                        overflow: elide;
+                                        color: root.theme.on-surface-variant;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 104px;
+                                    PillButton {
+                                        text: card.active ? root.in-use-label : root.apply-label;
+                                        primary: !card.active;
+                                        theme: root.theme;
+                                        clicked => { root.icon-theme-picked(card-index); }
                                     }
                                 }
                             }

@@ -2523,6 +2523,12 @@ impl Veyron {
     /// Apply `[menu]` to the menu (and, in the full edition, the sphere that
     /// hosts it).
     fn configure_shell(&mut self, config: veyron_core::MenuConfig) {
+        // A new icon theme: the shell's icons are read again.
+        #[cfg(feature = "orb-shell")]
+        if orb::icons::set_theme(&self.wm.config().theme.icons) {
+            self.orb.reload_icons();
+            self.glass.reload_icons();
+        }
         #[cfg(feature = "orb-shell")]
         let config = {
             let settings = self.wm.config();

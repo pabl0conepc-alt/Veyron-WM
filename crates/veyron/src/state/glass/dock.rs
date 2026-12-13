@@ -311,6 +311,14 @@ impl Dock {
         }
     }
 
+    /// The icon theme changed: the apps and their icons are read again.
+    pub fn reload_icons(&mut self) {
+        self.receiver = None;
+        self.scanned = false;
+        self.icons.clear();
+        self.tiles.clear();
+    }
+
     fn receive(&mut self) -> bool {
         let Some(receiver) = &self.receiver else {
             return false;
