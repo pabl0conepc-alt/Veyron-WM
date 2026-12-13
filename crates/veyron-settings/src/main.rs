@@ -1425,6 +1425,7 @@ mod tests {
             },
             lang: Lang::Pt,
             icon_themes: std::cell::OnceCell::new(),
+            light: true,
         };
         let found = rows(&state, 0);
         assert!(found.iter().any(|row| row.label == "Animações"));

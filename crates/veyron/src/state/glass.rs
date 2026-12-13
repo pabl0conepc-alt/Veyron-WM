@@ -1555,24 +1555,26 @@ pub(super) fn glass_panel_over(
     });
 }
 
-/// The shell's mark: a small drop of the accent colour with a highlight.
-fn mark(canvas: &mut Canvas, cx: f32, cy: f32, colors: &Colors) {
-    let r = 7.5;
-    fill_in(
-        canvas,
-        (cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0),
-        colors.accent,
-        |px, py| 0.5 - ((px - cx).hypot(py - cy) - r),
+/// The shell's mark: Veyron's orb of light, drawn once.
+fn mark(canvas: &mut Canvas, cx: f32, cy: f32, _colors: &Colors) {
+    const SIDE: u32 = 18;
+    static PIXELS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let pixels =
+        PIXELS.get_or_init(|| veyron_core::logo::render(SIDE, veyron_core::logo::LogoStyle::Orb));
+    let (x0, y0) = (
+        (cx - SIDE as f32 / 2.0).round() as i32,
+        (cy - SIDE as f32 / 2.0).round() as i32,
     );
-    fill_in(
-        canvas,
-        (cx - r, cy - r, cx + r, cy + r),
-        [1.0, 1.0, 1.0, 0.55],
-        |px, py| {
-            let (hx, hy) = (cx - 2.6, cy - 2.8);
-            0.5 - ((px - hx).hypot((py - hy) * 1.4) - 2.6)
-        },
-    );
+    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = ((index as u32 % SIDE) as i32, (index as u32 / SIDE) as i32);
+        let color = [
+            f32::from(pixel[0]) / 255.0,
+            f32::from(pixel[1]) / 255.0,
+            f32::from(pixel[2]) / 255.0,
+            1.0,
+        ];
+        canvas.blend(x0 + x, y0 + y, color, f32::from(pixel[3]) / 255.0);
+    }
 }
 
 /// The control centre's button: two small switches, one on, one off.
