@@ -26,6 +26,7 @@ use super::super::orb::icons::{Icon, ICON_SIZE};
 use super::super::orb::launcher::initial_tile;
 use super::super::orb::{fill_in, push};
 use super::super::ZoomElement;
+use super::tile::squircle;
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
 /// A cell of the grid and the icon in it.
@@ -485,10 +486,10 @@ impl Launchpad {
             }
             if !self.tiles.contains_key(&app.app_id) {
                 let pixels: std::sync::Arc<[u8]> = match icon {
-                    Some(icon) => std::sync::Arc::clone(&icon.pixels),
+                    Some(icon) => squircle(&icon.pixels, ICON_SIZE as usize).into(),
                     None => {
                         self.lettered.insert(app.app_id.clone());
-                        initial_tile(&app.name, &colors).into()
+                        squircle(&initial_tile(&app.name, &colors), ICON_SIZE as usize).into()
                     }
                 };
                 let buffer = MemoryRenderBuffer::from_slice(

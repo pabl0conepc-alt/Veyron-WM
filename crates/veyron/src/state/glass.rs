@@ -31,6 +31,7 @@ use veyron_core::{
 mod control;
 mod dock;
 mod launchpad;
+mod tile;
 
 pub use launchpad::Key as LaunchpadKey;
 

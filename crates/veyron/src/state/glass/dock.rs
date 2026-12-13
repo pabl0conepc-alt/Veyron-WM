@@ -37,6 +37,7 @@ use super::super::orb::launcher::initial_tile;
 use super::super::orb::{fill_in, push};
 use super::super::wallpaper::{Backdrop, FROST};
 use super::super::ZoomElement;
+use super::tile::squircle;
 use super::{glass_panel, glass_panel_over, push_crop, Through, SHADOW};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
@@ -695,8 +696,8 @@ impl Dock {
                     .and_then(|entry| entry.icon.as_ref())
                     .and_then(|name| self.icons.get(name))
                 {
-                    Some(icon) => Arc::clone(&icon.pixels),
-                    None => initial_tile(&item.name, &colors).into(),
+                    Some(icon) => squircle(&icon.pixels, ICON_SIZE as usize).into(),
+                    None => squircle(&initial_tile(&item.name, &colors), ICON_SIZE as usize).into(),
                 },
                 Kind::Apps => apps_tile(&colors).into(),
                 Kind::Separator => return None,
