@@ -177,6 +177,8 @@ pub struct Dock {
     reveal: Spring,
     revealed_until: Option<Instant>,
     fullscreen: bool,
+    /// A maximized window is on screen: it takes the dock's place.
+    maximized: bool,
     held: Option<usize>,
 }
 
@@ -212,6 +214,7 @@ impl Default for Dock {
             reveal: Spring::new(100.0),
             revealed_until: None,
             fullscreen: false,
+            maximized: false,
             held: None,
         }
     }
@@ -290,9 +293,15 @@ impl Dock {
         self.shelf_height() + MARGIN
     }
 
+    /// Whether the dock stays hidden until the pointer reaches the bottom
+    /// edge: by choice, or while a maximized window uses its place.
+    fn hides(&self) -> bool {
+        self.autohide || self.maximized
+    }
+
     /// The strip windows keep free along the bottom edge.
     pub fn reserve(&self) -> i32 {
-        if self.autohide {
+        if self.hides() {
             0
         } else {
             self.shelf_height() + MARGIN
@@ -522,8 +531,9 @@ impl Dock {
     }
 
     /// The apps that have a window, by app id.
-    pub fn set_running(&mut self, running: Vec<String>, fullscreen: bool) {
+    pub fn set_running(&mut self, running: Vec<String>, fullscreen: bool, maximized: bool) {
         self.fullscreen = fullscreen;
+        self.maximized = maximized;
         if running != self.running {
             self.running = running;
             self.rebuild();
@@ -615,7 +625,7 @@ impl Dock {
         if self.fullscreen && self.revealed_until.is_none_or(|until| now >= until) {
             return 0.0;
         }
-        if !self.autohide {
+        if !self.hides() {
             return 100.0;
         }
         if self.revealed_until.is_some_and(|until| now < until) || self.held.is_some() {
@@ -695,7 +705,7 @@ impl Dock {
             }
             changed = true;
         }
-        if self.revealed_until.is_some_and(|until| now >= until) && self.autohide {
+        if self.revealed_until.is_some_and(|until| now >= until) && self.hides() {
             // Let it fall back once the time is up.
             changed = true;
         }
@@ -775,7 +785,7 @@ impl Dock {
     /// When the hidden dock is due to leave.
     pub fn next_wake(&self, now: Instant) -> Option<Duration> {
         self.revealed_until
-            .filter(|until| *until > now && self.autohide)
+            .filter(|until| *until > now && self.hides())
             .map(|until| until - now)
     }
 
@@ -1193,7 +1203,7 @@ mod tests {
     #[test]
     fn a_running_app_is_kept_and_a_pinned_one_removed_by_its_app_id() {
         let mut dock = dock();
-        dock.set_running(vec!["kitty".into()], false);
+        dock.set_running(vec!["kitty".into()], false, false);
         assert!(!dock.is_pinned("kitty"));
         let pinned = dock.with_pin("kitty", true);
         assert_eq!(pinned, ["firefox", "dolphin", "missing", "kitty"]);
@@ -1215,9 +1225,25 @@ mod tests {
     }
 
     #[test]
+    fn a_maximized_window_takes_the_docks_place_until_the_bottom_edge() {
+        let mut dock = dock();
+        let now = Instant::now();
+        assert!(dock.reserve() > 0);
+        assert_eq!(dock.shown_target(now), 100.0);
+        dock.set_running(vec!["kitty".into()], false, true);
+        assert_eq!(dock.reserve(), 0, "the window gets the strip");
+        assert_eq!(dock.shown_target(now), 0.0);
+        // The pointer at the bottom edge still brings it up.
+        dock.pointer_moved(Point::from((600.0, 767.5)), now);
+        assert_eq!(dock.shown_target(now), 100.0);
+        dock.set_running(vec!["kitty".into()], false, false);
+        assert!(dock.reserve() > 0);
+    }
+
+    #[test]
     fn pinned_apps_then_running_ones_then_the_apps_tile() {
         let mut dock = dock();
-        dock.set_running(vec!["kitty".into(), "org.kde.dolphin".into()], false);
+        dock.set_running(vec!["kitty".into(), "org.kde.dolphin".into()], false, false);
         assert_eq!(
             dock.keys(),
             ["firefox", "org.kde.dolphin", "kitty", "separator", "apps"]
@@ -1230,7 +1256,7 @@ mod tests {
     #[test]
     fn a_click_starts_an_app_or_brings_its_window() {
         let mut dock = dock();
-        dock.set_running(vec!["org.kde.dolphin".into()], false);
+        dock.set_running(vec!["org.kde.dolphin".into()], false, false);
         let now = Instant::now();
         let (slots, _, _) = dock.layout();
         let y = dock.shelf_top() + 20.0;

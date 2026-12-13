@@ -667,8 +667,9 @@ fonts or names.
 - **Dock.** Pinned apps, then running ones (a dot under each), then the
   apps tile. Icons grow under the pointer, and the name shows above the
   hovered one. A click starts an app, or brings its windows forward one by
-  one. It hides in full screen; `dock_autohide` hides it until the pointer
-  reaches the bottom edge.
+  one. It hides in full screen, and while a window is maximized (the green
+  button): the window takes its place and the dock comes up at the bottom
+  edge. `dock_autohide` hides it that way all the time.
 - **Control centre.** Wi-Fi (`nmcli`), Bluetooth (`rfkill`, when there is
   an adapter), do not disturb (holds back notifications), dark mode,
   brightness (through logind, no root needed), volume (the `[osd]` backend),
@@ -693,7 +694,7 @@ fonts or names.
 [shell]
 style = "glass"        # "veyron" (the sphere, default) or "glass"
 dock = ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
-dock_size = 52         # 32–96 pixels
+dock_size = 46         # 32–96 pixels
 magnify = true         # icons grow under the pointer
 dock_autohide = false
 titlebars = true       # close, minimize and maximize over each window

@@ -3358,6 +3358,7 @@ impl Wm {
     /// Each window is clamped to the viewport of the output it belongs to,
     /// including the untiled windows of floating workspaces.
     fn clamp_floating_windows(&mut self) {
+        let gap = smart_gap(&self.config.layout, 1).max(0);
         for index in 0..self.outputs.len() {
             let viewport = self.viewport_of(index);
             for workspace in &self.outputs[index].workspaces {
@@ -3365,8 +3366,14 @@ impl Wm {
                 // explicitly floating ones are kept on screen.
                 for id in &workspace.floating {
                     if let Some(window) = self.windows.get_mut(id) {
-                        let rect = window.floating_rect();
-                        window.set_floating_rect(clamp_into(rect, viewport));
+                        // A maximized window follows the usable area as it
+                        // grows or shrinks (a bar or dock coming or going).
+                        let rect = if self.maximized.contains_key(id) {
+                            SnapZone::Maximize.rect(viewport, gap)
+                        } else {
+                            clamp_into(window.floating_rect(), viewport)
+                        };
+                        window.set_floating_rect(rect);
                     }
                 }
             }
@@ -5338,6 +5345,22 @@ mod tests {
         // The `maximize` binding still maximizes a tiled window on purpose.
         assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
         assert!(wm.is_maximized(second));
+    }
+
+    #[test]
+    fn a_maximized_window_follows_the_usable_area() {
+        let mut wm = wm();
+        let id = wm.create_window(NewWindow::default());
+        assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
+        let output = wm.active_output_index();
+        // A dock keeps 80 px at the bottom, then gives them up.
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 690)));
+        let short = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(short.y + short.h <= 720, "{short:?}");
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 770)));
+        let tall = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(tall.h > short.h + 70, "{short:?} {tall:?}");
+        assert!(tall.y + tall.h <= 800);
     }
 
     #[test]

@@ -573,7 +573,7 @@ impl Default for ShellConfig {
             dock: ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
                 .map(String::from)
                 .to_vec(),
-            dock_size: 52,
+            dock_size: 46,
             magnify: true,
             dock_autohide: false,
             titlebars: true,

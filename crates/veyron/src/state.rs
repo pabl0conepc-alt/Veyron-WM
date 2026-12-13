@@ -1102,11 +1102,25 @@ impl Veyron {
                             running
                         },
                         fullscreen,
+                        maximized: {
+                            let snapshot = self.wm.snapshot();
+                            snapshot
+                                .placements
+                                .iter()
+                                .any(|placement| self.wm.is_maximized(placement.window))
+                        },
                     }
                 };
                 let (generation, backdrop) = self.wallpaper.backdrop();
                 self.glass.set_backdrop(generation, backdrop);
+                let reserved = self.glass.reserve();
                 if self.glass.tick(now, info) {
+                    self.needs_redraw = true;
+                }
+                // A maximized window takes the dock's strip (and gives it
+                // back): the usable area changes.
+                if self.glass.reserve() != reserved {
+                    self.arrange_layers();
                     self.needs_redraw = true;
                 }
             }

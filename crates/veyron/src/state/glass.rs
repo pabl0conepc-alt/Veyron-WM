@@ -43,7 +43,7 @@ use super::{SceneElement, ZoomElement};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas, Face};
 
 /// The menu bar's height.
-pub const BAR: i32 = 30;
+pub const BAR: i32 = 26;
 /// A menu row, the padding around the rows and a separator's height.
 const ROW: i32 = 28;
 const MENU_PAD: i32 = 6;
@@ -152,6 +152,9 @@ pub struct Info {
     pub running: Vec<String>,
     /// A window fills the screen: the dock steps aside.
     pub fullscreen: bool,
+    /// A maximized window is on screen: the dock hides (it comes back at
+    /// the bottom edge) and the window takes its place.
+    pub maximized: bool,
 }
 
 #[derive(Debug)]
@@ -580,7 +583,8 @@ impl Glass {
         }
         let mut changed = false;
         if info != self.info {
-            self.dock.set_running(info.running.clone(), info.fullscreen);
+            self.dock
+                .set_running(info.running.clone(), info.fullscreen, info.maximized);
             self.info = info;
             self.bar_dirty = true;
             if let Some(open) = self.open {
