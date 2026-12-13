@@ -243,6 +243,7 @@ impl Wallpaper {
     /// Apply `[wallpaper]`.
     /// Open the picker in the middle of the screen instead of along the
     /// bottom edge.
+    #[cfg_attr(not(feature = "orb-shell"), allow(dead_code))]
     pub fn set_centered(&mut self, centered: bool) {
         self.centered = centered;
     }

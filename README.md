@@ -677,6 +677,13 @@ fonts or names.
   over the blurred wallpaper. Typing filters by name (accents and case
   ignored); the arrows and Enter pick one; the wheel or the dots turn the
   page; Escape clears the search, then closes.
+- **Title bars.** Each window gets a bar with its title and three buttons
+  on the left: close, minimize, maximize (the symbols show under the
+  pointer). Dragging the bar moves a floating window; a double click
+  maximizes. A minimized window leaves the screen and comes back from its
+  dock icon. A right click on a dock icon offers a new window, keeping or
+  removing it from the dock, and quitting; in the app grid, a right click
+  adds any app to the dock.
 - **Glass.** Every panel shows a blurred, slightly more saturated copy of
   the wallpaper through its tint. The copy is made once per wallpaper, on
   the wallpaper's worker thread; nothing is blurred per frame.
@@ -688,6 +695,7 @@ dock = ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
 dock_size = 52         # 32–96 pixels
 magnify = true         # icons grow under the pointer
 dock_autohide = false
+titlebars = true       # close, minimize and maximize over each window
 ```
 
 A launcher of your own (`[behavior] launcher`) still wins over the app grid.

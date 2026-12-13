@@ -635,6 +635,12 @@ pub struct Veyron {
     picker_wanted: bool,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
+    /// The window whose title bar buttons are under the pointer.
+    #[cfg(feature = "orb-shell")]
+    title_hover: Option<WindowId>,
+    /// The last click on a title bar, for a double click.
+    #[cfg(feature = "orb-shell")]
+    title_click: Option<(WindowId, Instant)>,
     /// Button whose press hit a notification: its release is swallowed too.
     notification_button: Option<u32>,
     /// Set when the compositor should exit.
@@ -943,6 +949,10 @@ impl Veyron {
             wallpaper_button: None,
             picker_wanted: false,
             menu_button: None,
+            #[cfg(feature = "orb-shell")]
+            title_hover: None,
+            #[cfg(feature = "orb-shell")]
+            title_click: None,
             notification_button: None,
         };
 
@@ -1775,6 +1785,17 @@ impl Veyron {
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
+        {
+            let hover = self
+                .titlebar_at(self.to_canvas(location))
+                .filter(|(_, x, y)| glass::titlebar::over_buttons(*x, *y))
+                .map(|(id, ..)| id);
+            if hover != self.title_hover {
+                self.title_hover = hover;
+                self.needs_redraw = true;
+            }
+        }
+        #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked()
             && self
                 .orb
@@ -1972,6 +1993,17 @@ impl Veyron {
         // to that layer surface; it must not focus, raise or drag the window
         // underneath. A launcher or panel that accepts the keyboard on demand
         // takes it with the click.
+        #[cfg(feature = "orb-shell")]
+        if event.state() == ButtonState::Pressed
+            && event.button_code() == BTN_LEFT
+            && self.grab.is_none()
+            && self.layer_under(self.pointer_location).is_none()
+        {
+            if let Some((id, x, y)) = self.titlebar_at(self.canvas_pointer()) {
+                self.titlebar_press(id, x, y, event.button_code());
+                return;
+            }
+        }
         // Dragging the empty background with the left button moves the
         // camera (driftwm's canvas pan); wallpapers do not count as content.
         if event.button_code() == BTN_LEFT {
@@ -2435,6 +2467,109 @@ impl Veyron {
         match command.spawn() {
             Ok(child) => self.launcher = Some(child),
             Err(error) => tracing::error!(%error, "could not start the app launcher"),
+        }
+    }
+
+    /// The window whose title bar is at `point` (canvas coordinates), with
+    /// the point measured from the bar's top-left corner. A window in front
+    /// covers the bars behind it.
+    #[cfg(feature = "orb-shell")]
+    fn titlebar_at(&self, point: Point<f64, Logical>) -> Option<(WindowId, f64, f64)> {
+        let bar = self.titlebar_height();
+        if bar == 0 {
+            return None;
+        }
+        let snapshot = self.wm.snapshot();
+        let stacked: Vec<&Window> = self.space.elements().collect();
+        for window in stacked.into_iter().rev() {
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let Some(id) = self
+                .windows
+                .iter()
+                .find(|(_, candidate)| *candidate == window)
+                .map(|(id, _)| *id)
+            else {
+                continue;
+            };
+            let Some(placement) = snapshot.placement_of(id) else {
+                continue;
+            };
+            let size = window.geometry().size;
+            let x = point.x - f64::from(location.x);
+            let y = point.y - f64::from(location.y - bar);
+            let across = x >= 0.0 && x < f64::from(size.w);
+            if placement.fullscreen {
+                if across && y >= f64::from(bar) && y < f64::from(bar + size.h) {
+                    return None;
+                }
+                continue;
+            }
+            if across && y >= 0.0 && y < f64::from(bar) {
+                return Some((id, x, y));
+            }
+            // The window itself covers what lies behind it.
+            if across && y >= f64::from(bar) && y < f64::from(bar + size.h) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// A click on a window's title bar: its buttons, a double click to
+    /// maximize, or a drag to move a floating window.
+    #[cfg(feature = "orb-shell")]
+    fn titlebar_press(&mut self, id: WindowId, x: f64, y: f64, button: u32) {
+        use glass::titlebar::Button;
+        let now = Instant::now();
+        self.needs_redraw = true;
+        match glass::titlebar::button_at(x, y) {
+            Some(Button::Close) => {
+                if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
+                    toplevel.send_close();
+                }
+            }
+            Some(Button::Minimize) => {
+                if self.wm.minimize_window(id) {
+                    self.title_hover = None;
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+            }
+            Some(Button::Maximize) => {
+                if self.wm.focus_window(id) {
+                    self.sync_focus();
+                }
+                self.apply_action(Action::ToggleMaximize);
+            }
+            None => {
+                let double = self.title_click.is_some_and(|(window, at)| {
+                    window == id && now.duration_since(at) < Duration::from_millis(400)
+                });
+                if double {
+                    self.title_click = None;
+                    if self.wm.focus_window(id) {
+                        self.sync_focus();
+                    }
+                    self.apply_action(Action::ToggleMaximize);
+                    return;
+                }
+                self.title_click = Some((id, now));
+                if let Some(grab) = self.start_grab(id, None, button, false) {
+                    self.grab = Some(grab);
+                    return;
+                }
+                // A tiled window: the click only focuses and raises it.
+                let from_layer = self.layer_focus.take().is_some();
+                if self.wm.focus_window(id) || from_layer {
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+                if let Some(window) = self.windows.get(&id).cloned() {
+                    self.space.raise_element(&window, false);
+                }
+            }
         }
     }
 
@@ -3203,6 +3338,15 @@ impl Veyron {
     }
 
     /// Match the scene graph to the layout snapshot and configure clients.
+    /// The height of the glass shell's title bars (0: none).
+    fn titlebar_height(&self) -> i32 {
+        #[cfg(feature = "orb-shell")]
+        if self.glass.titlebars() {
+            return glass::titlebar::HEIGHT;
+        }
+        0
+    }
+
     fn sync_layout(&mut self) {
         let snapshot = self.wm.snapshot();
         let motion = self.wm.config().motion;
@@ -3212,12 +3356,19 @@ impl Veyron {
             snapshot.viewport,
         );
         self.last_workspace_position = snapshot.workspace_position;
+        let bar = self.titlebar_height();
 
         for placement in &snapshot.placements {
             let Some(window) = self.windows.get(&placement.window) else {
                 continue;
             };
-            let target = placement.rect;
+            // A title bar takes the top of the window's place.
+            let target = if bar > 0 && !placement.fullscreen {
+                let rect = placement.rect;
+                Rect::new(rect.x, rect.y + bar, rect.w, rect.h - bar)
+            } else {
+                placement.rect
+            };
             let animator = self.animations.entry(placement.window).or_insert_with(|| {
                 let drawn = match (
                     self.mapped.get(&placement.window),
@@ -3532,6 +3683,21 @@ impl Veyron {
             .iter()
             .filter_map(|id| Some((*id, self.animations.get(id)?.progress() as f32)))
             .collect();
+        #[cfg(feature = "orb-shell")]
+        {
+            self.chrome.titles = self.glass.titlebars().then(|| TitleFrame {
+                colors: self.glass.title_colors(),
+                titles: snapshot
+                    .placements
+                    .iter()
+                    .filter_map(|placement| {
+                        let window = self.wm.window(placement.window)?;
+                        Some((placement.window, window.title().to_string()))
+                    })
+                    .collect(),
+                hover: self.title_hover,
+            });
+        }
         let style = Style::new(
             self.wm.config(),
             &self.palette,
@@ -3865,6 +4031,22 @@ struct Chrome {
     /// Focused window of the last frame: with `dim_inactive` a focus change
     /// changes shader uniforms the damage tracker cannot see.
     last_focus: Option<WindowId>,
+    /// The glass shell's title bars: what this frame shows, and each
+    /// window's picture.
+    #[cfg(feature = "orb-shell")]
+    titles: Option<TitleFrame>,
+    #[cfg(feature = "orb-shell")]
+    bars: HashMap<WindowId, glass::titlebar::Bar>,
+}
+
+/// What the title bars show this frame.
+#[cfg(feature = "orb-shell")]
+#[derive(Debug)]
+struct TitleFrame {
+    colors: menu::Colors,
+    titles: HashMap<WindowId, String>,
+    /// The window whose buttons are under the pointer.
+    hover: Option<WindowId>,
 }
 
 impl Chrome {
@@ -3887,6 +4069,19 @@ impl Chrome {
             .retain(|id, _| snapshot.placement_of(*id).is_some());
         self.dims
             .retain(|id, _| snapshot.placement_of(*id).is_some());
+        #[cfg(feature = "orb-shell")]
+        self.bars
+            .retain(|id, _| snapshot.placement_of(*id).is_some());
+    }
+
+    /// The height of the title bar over this window (0: none).
+    fn bar_height(&self, placement: Option<veyron_core::PlacementInfo>) -> i32 {
+        #[cfg(feature = "orb-shell")]
+        if self.titles.is_some() && placement.is_some_and(|placement| !placement.fullscreen) {
+            return glass::titlebar::HEIGHT;
+        }
+        let _ = placement;
+        0
     }
 }
 
@@ -4077,6 +4272,46 @@ fn scene_elements(
         let Some(id) = id.filter(|_| placement.is_some() && !fullscreen) else {
             continue;
         };
+        // The title bar sits above the window, behind it (it runs on under
+        // the window's rounded top corners); the frame and shadow go around
+        // both.
+        let bar = chrome.bar_height(placement);
+        #[cfg(feature = "orb-shell")]
+        if bar > 0 {
+            let radius = if shaders.is_some() {
+                design.corner_radius
+            } else {
+                0
+            };
+            if let Some(frame) = &chrome.titles {
+                let title = frame.titles.get(&id).map_or("", String::as_str);
+                let hover = frame.hover == Some(id);
+                let buffer = chrome.bars.entry(id).or_default().buffer(
+                    geometry.size.w,
+                    radius,
+                    title,
+                    focused,
+                    hover,
+                    &frame.colors,
+                );
+                let at = Point::<i32, Logical>::from((location.x, location.y - bar));
+                if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    at.to_f64().to_physical(1.0),
+                    buffer,
+                    Some(alpha),
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    elements.push(SceneElement::from(element));
+                }
+            }
+        }
+        let window_rect = Rectangle::new(
+            (location.x, location.y - bar).into(),
+            (geometry.size.w, geometry.size.h + bar).into(),
+        );
         let mut border = if focused {
             style.active
         } else {
@@ -4115,9 +4350,9 @@ fn scene_elements(
         }
         let (x, y, w, h, b) = (
             location.x,
-            location.y,
+            location.y - bar,
             geometry.size.w,
-            geometry.size.h,
+            geometry.size.h + bar,
             design.border_width,
         );
         // Top, bottom, left, right: the frame sits just outside the window.

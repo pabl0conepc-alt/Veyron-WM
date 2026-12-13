@@ -92,6 +92,7 @@ pub fn describe(action: &str, pt: bool) -> String {
             say("Pin on every workspace", "Fixar em todos os workspaces")
         }
         "maximize" | "toggle-maximize" => say("Maximise", "Maximizar"),
+        "minimize" | "minimise" => say("Minimise", "Minimizar"),
         "mark" | "unmark" | "focus-mark" => with("Window mark", "Marca da janela"),
         "gaps" => with("Change the gaps", "Mudar os espaços"),
         "opacity" => with("Change the opacity", "Mudar a opacidade"),

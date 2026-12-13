@@ -265,6 +265,8 @@ pub enum Action {
     LayoutNext,
     /// Show the scratchpad windows, or hide them again.
     ToggleScratchpad,
+    /// Minimize the focused window (focusing it again brings it back).
+    Minimize,
     /// Toggle fullscreen for the focused window.
     ToggleFullscreen,
     /// Toggle floating for the focused window.
@@ -522,6 +524,7 @@ impl Action {
             }
             "layout-next" | "next-layout" => without_argument(rest, Action::LayoutNext),
             "scratchpad" | "toggle-scratchpad" => without_argument(rest, Action::ToggleScratchpad),
+            "minimize" | "minimise" => without_argument(rest, Action::Minimize),
             "toggle-fullscreen" | "fullscreen" => without_argument(rest, Action::ToggleFullscreen),
             "toggle-floating" | "floating" => without_argument(rest, Action::ToggleFloating),
             "center" | "center-column" => without_argument(rest, Action::CenterColumn),
@@ -713,6 +716,7 @@ impl fmt::Display for Action {
             Action::Layout { kind } => write!(f, "layout {kind}"),
             Action::LayoutNext => f.write_str("layout next"),
             Action::ToggleScratchpad => f.write_str("scratchpad"),
+            Action::Minimize => f.write_str("minimize"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::ToggleFloating => f.write_str("toggle-floating"),
             Action::CenterColumn => f.write_str("center-column"),
@@ -839,6 +843,7 @@ mod tests {
             },
             Action::LayoutNext,
             Action::ToggleScratchpad,
+            Action::Minimize,
             Action::ToggleFullscreen,
             Action::ToggleFloating,
             Action::CenterColumn,

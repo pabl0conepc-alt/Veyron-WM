@@ -558,6 +558,9 @@ pub struct ShellConfig {
     pub magnify: bool,
     /// Glass: the dock slides away and comes back at the bottom edge.
     pub dock_autohide: bool,
+    /// Glass: a title bar over each window, with close, minimize and
+    /// maximize buttons on its left.
+    pub titlebars: bool,
 }
 
 impl Default for ShellConfig {
@@ -570,6 +573,7 @@ impl Default for ShellConfig {
             dock_size: 52,
             magnify: true,
             dock_autohide: false,
+            titlebars: true,
         }
     }
 }

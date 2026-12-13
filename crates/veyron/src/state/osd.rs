@@ -366,6 +366,7 @@ impl Osd {
     }
 
     /// Keep clear of strips along the top and bottom edges.
+    #[cfg_attr(not(feature = "orb-shell"), allow(dead_code))]
     pub fn set_margins(&mut self, top: i32, bottom: i32) {
         self.top = top.max(0);
         self.bottom = bottom.max(0);

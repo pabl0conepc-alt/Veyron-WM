@@ -338,6 +338,8 @@ pub struct Wm {
     next_id: u64,
     /// Windows parked in the scratchpad layer.
     scratchpad: Vec<WindowId>,
+    /// Minimized windows: out of every workspace until focused again.
+    minimized: Vec<WindowId>,
     /// Last floating geometry per app id, used by window memory.
     remembered: HashMap<String, Rect>,
     /// Window groups.
@@ -384,6 +386,7 @@ impl Wm {
             active_output: 0,
             next_id: 0,
             scratchpad: Vec::new(),
+            minimized: Vec::new(),
             remembered: HashMap::new(),
             groups: GroupSet::new(),
             focus_history: Vec::new(),
@@ -1000,6 +1003,7 @@ impl Wm {
             return false;
         }
         self.scratchpad.retain(|window| *window != id);
+        self.minimized.retain(|window| *window != id);
         self.pip.remove(&id);
         self.sticky.retain(|window| *window != id);
         self.marks.retain(|_, window| *window != id);
@@ -1267,11 +1271,13 @@ impl Wm {
         if !self.windows.contains_key(&id) {
             return false;
         }
+        let previous = self.focused_window();
+        // A minimized window comes back first, on the workspace in view.
+        let restored = self.restore_minimized(id);
         let Some((output_index, workspace_index, floating)) = self.locate(id) else {
             return false;
         };
 
-        let previous = self.focused_window();
         self.active_output = output_index;
         self.outputs[output_index].active = workspace_index;
 
@@ -1285,7 +1291,7 @@ impl Wm {
             workspace.layout.focus_window(id);
         }
 
-        let changed = previous != self.focused_window();
+        let changed = restored || previous != self.focused_window();
         self.note_focus();
         self.note_affinity(id);
         changed
@@ -1366,6 +1372,12 @@ impl Wm {
             Action::ToggleScratchpad => {
                 effects.layout_changed = self.toggle_scratchpad();
                 effects.focus_changed = effects.layout_changed;
+            }
+            Action::Minimize => {
+                if let Some(id) = self.focused_window() {
+                    effects.layout_changed = self.minimize_window(id);
+                    effects.focus_changed = effects.layout_changed;
+                }
             }
             Action::Resize { axis, delta } => {
                 effects.layout_changed = self.resize_focused_floating(axis, delta)
@@ -1941,6 +1953,52 @@ impl Wm {
             window.set_floating(true);
         }
         self.refresh_tiled_rects();
+    }
+
+    /// Minimize a window: it leaves its workspace (the dock still lists it)
+    /// until it is focused again. Returns whether it was on screen.
+    pub fn minimize_window(&mut self, id: WindowId) -> bool {
+        if self.minimized.contains(&id) || self.locate(id).is_none() {
+            return false;
+        }
+        self.maximized.remove(&id);
+        self.detach_window(id);
+        self.minimized.push(id);
+        self.refresh_tiled_rects();
+        self.note_focus();
+        true
+    }
+
+    /// Whether a window is minimized.
+    pub fn is_minimized(&self, id: WindowId) -> bool {
+        self.minimized.contains(&id)
+    }
+
+    /// Put a minimized window back on the active workspace, where a new
+    /// window of its kind would go.
+    fn restore_minimized(&mut self, id: WindowId) -> bool {
+        if !self.minimized.contains(&id) {
+            return false;
+        }
+        self.minimized.retain(|window| *window != id);
+        let floats = self.windows.get(&id).is_some_and(Window::is_floating);
+        let output_index = self.active_output;
+        let viewport = self.viewport_of(output_index);
+        let gap = self.config.layout.gap;
+        let workspace = self.active_workspace_mut();
+        if floats {
+            workspace.floating.push(id);
+            workspace.focused_floating = Some(id);
+        } else {
+            workspace.focused_floating = None;
+            let previous = workspace.layout.focused_window();
+            workspace.layout.insert_window(id);
+            if workspace.layout_mode == LayoutKind::Tree {
+                workspace.tree.insert(id, None, previous, viewport, gap);
+            }
+        }
+        self.refresh_tiled_rects();
+        true
     }
 
     /// Put a window in the floating layer with an explicit geometry, clamped to
@@ -4818,6 +4876,29 @@ mod tests {
 
         wm.remove_window(id);
         assert!(wm.scratchpad_windows().is_empty());
+    }
+
+    #[test]
+    fn a_minimized_window_leaves_the_screen_until_focused_again() {
+        let mut wm = wm();
+        let ids = open(&mut wm, 2);
+        assert_eq!(wm.snapshot().focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        assert!(wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 1, "only the other window shows");
+        assert_eq!(snapshot.focused, Some(ids[0]));
+
+        assert!(wm.focus_window(ids[1]));
+        assert!(!wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 2);
+        assert_eq!(snapshot.focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        wm.remove_window(ids[1]);
+        assert!(!wm.is_minimized(ids[1]));
     }
 
     #[test]

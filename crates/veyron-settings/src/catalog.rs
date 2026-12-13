@@ -1060,6 +1060,14 @@ pub const PAGES: &[Page] = &[
                     "Ele volta pela borda de baixo.",
                 ),
             ),
+            toggle(
+                &["shell", "titlebars"],
+                ("Title bars", "Barras de título"),
+                (
+                    "Close, minimise and maximise buttons over each window.",
+                    "Botões de fechar, minimizar e maximizar em cada janela.",
+                ),
+            ),
         ],
     },
     Page {

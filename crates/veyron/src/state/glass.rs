@@ -32,6 +32,7 @@ mod control;
 mod dock;
 mod launchpad;
 mod tile;
+pub mod titlebar;
 
 pub use launchpad::Key as LaunchpadKey;
 
@@ -327,6 +328,16 @@ impl Glass {
         }
     }
 
+    /// Whether windows get title bars.
+    pub fn titlebars(&self) -> bool {
+        self.enabled() && self.config.titlebars
+    }
+
+    /// The colours title bars are drawn in.
+    pub(super) fn title_colors(&self) -> Colors {
+        self.colors()
+    }
+
     /// The sound server and the highest level, for the sound slider; and
     /// whether the theme is dark.
     pub fn set_system(&mut self, backend: veyron_core::AudioBackend, max: u32, dark: bool) {
@@ -484,6 +495,7 @@ impl Glass {
             Title::App => {
                 let mut items = vec![
                     action(word("Tela cheia", "Full screen"), "toggle-fullscreen"),
+                    action(word("Minimizar", "Minimize"), "minimize"),
                     action(word("Maximizar", "Maximize"), "maximize"),
                     action(
                         word("Flutuar ou encaixar", "Float or tile"),
