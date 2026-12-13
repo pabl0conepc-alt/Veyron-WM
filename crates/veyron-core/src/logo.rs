@@ -90,6 +90,13 @@ fn tone(x: f32) -> f32 {
     1.0 - (-x).exp()
 }
 
+/// The orb's colour at (`u`, `v`) on the unit disc (y up), for something
+/// drawn in its own shape: the sphere in the corner of the screen.
+pub fn orb_at(u: f32, v: f32) -> [f32; 3] {
+    let [r, g, b, _] = orb(u * (R - 0.02), v * (R - 0.02));
+    [r, g, b]
+}
+
 fn orb(u: f32, v: f32) -> [f32; 4] {
     let r = (u * u + v * v).sqrt();
     let edge = smooth(R + 0.015, R - 0.015, r);

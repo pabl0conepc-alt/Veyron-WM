@@ -243,6 +243,7 @@ const CENTERING: &[(&str, &str, &str)] = &[
 ];
 
 const SPHERES: &[(&str, &str, &str)] = &[
+    ("siri", "Orb of light", "Orbe de luz"),
     ("liquid", "Liquid drop", "Gota líquida"),
     ("pearl", "Glass pearl", "Pérola de vidro"),
     ("flat", "Flat disc", "Disco plano"),

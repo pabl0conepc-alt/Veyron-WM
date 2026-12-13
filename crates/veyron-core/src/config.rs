@@ -305,12 +305,15 @@ impl Default for MenuConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SphereStyle {
+    /// Veyron's mark: a dark glass orb with ribbons of coloured light
+    /// inside, like a voice assistant's.
+    #[default]
+    Siri,
     /// Glass: the colour inside, a bright rim and a soft highlight.
     Pearl,
     /// A flat disc in the accent colour with a soft halo.
     Flat,
     /// A glossy drop flowing through three colours of the theme.
-    #[default]
     Liquid,
     /// The shaded ball of earlier versions.
     Classic,
@@ -323,7 +326,7 @@ pub enum SphereStyle {
 pub struct OrbConfig {
     /// Radius of the sphere at rest, in pixels (8–40).
     pub radius: f64,
-    /// Its look: `liquid` (default), `pearl`, `flat` or `classic`.
+    /// Its look: `siri` (default), `liquid`, `pearl`, `flat` or `classic`.
     pub style: SphereStyle,
     /// The sphere sways and breathes gently.
     pub sway: bool,

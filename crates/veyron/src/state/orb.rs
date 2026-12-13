@@ -2244,6 +2244,11 @@ fn opaque(rgb: [f64; 3]) -> [f32; 4] {
 fn sphere_color(style: veyron_core::SphereStyle, s: &Surface, tones: &Tones) -> [f32; 4] {
     use veyron_core::SphereStyle;
     match style {
+        SphereStyle::Siri => {
+            // Veyron's mark; its picture has y up.
+            let [r, g, b] = veyron_core::logo::orb_at(s.u as f32, -s.v as f32);
+            [r, g, b, 1.0]
+        }
         SphereStyle::Classic => {
             // Accent where the light falls, container in the shade, a broad
             // soft sheen and an edge that darkens a little.
@@ -2841,6 +2846,7 @@ mod preview {
         orb.restyle(&theme.palette());
         let side = orb.sphere_side();
         for style in [
+            veyron_core::SphereStyle::Siri,
             veyron_core::SphereStyle::Pearl,
             veyron_core::SphereStyle::Flat,
             veyron_core::SphereStyle::Liquid,
