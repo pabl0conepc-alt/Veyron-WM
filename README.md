@@ -647,6 +647,52 @@ command = "df -h / | tail -1 | awk '{print $3 \" de \" $2}'"
 every = 10   # seconds between runs (default 30)
 ```
 
+#### The glass shell (full edition)
+
+`[shell] style = "glass"` swaps the sphere and its bars for a desktop shell
+of frosted glass: a menu bar along the top, a dock along the bottom, a
+control centre and an app grid. The **Liquid Glass** theme in the settings
+app turns it on. It is drawn from scratch: no third-party artwork, icons,
+fonts or names.
+
+- **Menu bar.** On the left: the shell's mark (system menu: settings,
+  shortcuts, wallpaper, reload, lock, suspend, hibernate, reboot, power off,
+  log out; the last ones ask for a second click), the focused app (full
+  screen, maximize, float, centre, picture in picture, pin, close), View
+  (launcher, terminal, zoom, special workspace, scratchpad), Layout (every
+  layout, the current one ticked), Spaces (each workspace) and Profiles.
+  Each item shows its key binding. On the right: battery, the control
+  centre's button and the clock. Windows keep clear of the bar.
+- **Dock.** Pinned apps, then running ones (a dot under each), then the
+  apps tile. Icons grow under the pointer, and the name shows above the
+  hovered one. A click starts an app, or brings its windows forward one by
+  one. It hides in full screen; `dock_autohide` hides it until the pointer
+  reaches the bottom edge.
+- **Control centre.** Wi-Fi (`nmcli`), Bluetooth (`rfkill`, when there is
+  an adapter), do not disturb (holds back notifications), dark mode,
+  brightness (through logind, no root needed), volume (the `[osd]` backend),
+  what is playing (MPRIS) and buttons for the next layout, the wallpaper
+  picker, locking and settings.
+- **App grid.** Super, or the dock's apps tile, opens every installed app
+  over the blurred wallpaper. Typing filters by name (accents and case
+  ignored); the arrows and Enter pick one; the wheel or the dots turn the
+  page; Escape clears the search, then closes.
+- **Glass.** Every panel shows a blurred, slightly more saturated copy of
+  the wallpaper through its tint. The copy is made once per wallpaper, on
+  the wallpaper's worker thread; nothing is blurred per frame.
+
+```toml
+[shell]
+style = "glass"        # "veyron" (the sphere, default) or "glass"
+dock = ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
+dock_size = 52         # 32–96 pixels
+magnify = true         # icons grow under the pointer
+dock_autohide = false
+```
+
+A launcher of your own (`[behavior] launcher`) still wins over the app grid.
+The lite edition reads these keys and ignores them.
+
 ### Wallpaper
 
 Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the
