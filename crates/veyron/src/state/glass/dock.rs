@@ -325,6 +325,7 @@ impl Dock {
     }
 
     /// The apps pinned to the dock, as the config names them.
+    #[cfg(test)]
     pub fn pinned(&self) -> &[String] {
         &self.pinned
     }
