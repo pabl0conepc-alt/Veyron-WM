@@ -979,10 +979,16 @@ impl Veyron {
         state.menu.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.orb.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.glass.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
         state.orb.set_output(size.w, size.h);
+        // The glass shell needs the size as well: a standalone session keeps
+        // its first mode, so no later mode change would give it one.
+        #[cfg(feature = "orb-shell")]
+        state.glass.set_output(size.w, size.h);
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
         let wallpaper = state.wm.config().wallpaper.clone();
