@@ -127,8 +127,8 @@ pub struct Dock {
     autohide: bool,
     output: (i32, i32),
     colors: Option<Colors>,
-    apps: Vec<DesktopEntry>,
-    icons: HashMap<String, Icon>,
+    pub(super) apps: Vec<DesktopEntry>,
+    pub(super) icons: HashMap<String, Icon>,
     receiver: Option<Receiver<Message>>,
     scanned: bool,
     /// The installed apps arrived: pinned ones not among them are left out.
@@ -227,6 +227,11 @@ impl Dock {
     /// The shelf's height (without its margin).
     fn shelf_height(&self) -> i32 {
         self.size + 2 * PAD
+    }
+
+    /// The strip the dock covers when shown.
+    pub fn strip(&self) -> i32 {
+        self.shelf_height() + MARGIN
     }
 
     /// The strip windows keep free along the bottom edge.

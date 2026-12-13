@@ -344,6 +344,9 @@ enum KeyAction {
     /// The compositor used the key itself (Escape closing a menu).
     #[cfg(feature = "orb-shell")]
     Consumed,
+    /// A key for the glass shell's app grid.
+    #[cfg(feature = "orb-shell")]
+    Launchpad(glass::LaunchpadKey),
 }
 
 /// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
@@ -1532,6 +1535,34 @@ impl Veyron {
                 if data.lock.is_locked() {
                     return FilterResult::Forward;
                 }
+                // The glass shell's app grid takes typing while it is open;
+                // chords with super, ctrl or alt still reach the bindings.
+                #[cfg(feature = "orb-shell")]
+                if data.glass.launchpad_open()
+                    && !modifiers.logo
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                {
+                    let sym = keysym.modified_sym();
+                    let key = match sym.raw() {
+                        xkb::keysyms::KEY_Escape => Some(glass::LaunchpadKey::Escape),
+                        xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => {
+                            Some(glass::LaunchpadKey::Enter)
+                        }
+                        xkb::keysyms::KEY_BackSpace => Some(glass::LaunchpadKey::Backspace),
+                        xkb::keysyms::KEY_Left => Some(glass::LaunchpadKey::Left),
+                        xkb::keysyms::KEY_Right => Some(glass::LaunchpadKey::Right),
+                        xkb::keysyms::KEY_Up => Some(glass::LaunchpadKey::Up),
+                        xkb::keysyms::KEY_Down => Some(glass::LaunchpadKey::Down),
+                        _ => sym
+                            .key_char()
+                            .filter(|c| !c.is_control())
+                            .map(glass::LaunchpadKey::Char),
+                    };
+                    if let Some(key) = key {
+                        return FilterResult::Intercept(KeyAction::Launchpad(key));
+                    }
+                }
                 // Escape closes an open menu of the glass shell.
                 #[cfg(feature = "orb-shell")]
                 if keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape && data.glass.escape() {
@@ -1602,6 +1633,12 @@ impl Veyron {
             }
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Consumed) => {}
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Launchpad(key)) => {
+                let output = self.glass.launchpad_key(key);
+                self.glass_output(output);
+                self.needs_redraw = true;
+            }
             None => {}
         }
     }
@@ -1832,22 +1869,8 @@ impl Veyron {
             && self.glass.holding()
         {
             self.menu_button = None;
-            match self.glass.release(self.pointer_location, Instant::now()) {
-                Some(glass::GlassOutput::Power(action)) => self.run_menu_action(action),
-                Some(glass::GlassOutput::Action(action)) => self.apply_action(action),
-                Some(glass::GlassOutput::Spawn(command)) => {
-                    spawn(&command);
-                }
-                Some(glass::GlassOutput::Launch(entry)) => {
-                    if let Err(error) = crate::apps::start(&entry) {
-                        tracing::warn!(%error, app = %entry.app_id, "could not start the application");
-                        self.notify(&error, None);
-                    }
-                }
-                Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
-                Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
-                None => {}
-            }
+            let output = self.glass.release(self.pointer_location, Instant::now());
+            self.glass_output(output);
             self.needs_redraw = true;
             return;
         }
@@ -2296,6 +2319,11 @@ impl Veyron {
                 return;
             }
             #[cfg(feature = "orb-shell")]
+            if self.glass.scroll(notches) {
+                self.needs_redraw = true;
+                return;
+            }
+            #[cfg(feature = "orb-shell")]
             if self.orb.scroll(self.pointer_location, notches, pixels) {
                 self.needs_redraw = true;
                 return;
@@ -2353,6 +2381,13 @@ impl Veyron {
 
     /// Open the app launcher, or close it if it is still open.
     fn toggle_launcher(&mut self) {
+        // The glass shell: its app grid, unless a launcher is set.
+        #[cfg(feature = "orb-shell")]
+        if self.wm.config().behavior.launcher.trim().is_empty() && self.glass.enabled() {
+            self.glass.toggle_launchpad();
+            self.needs_redraw = true;
+            return;
+        }
         // The full edition: the sphere's own launcher, unless one is set.
         #[cfg(feature = "orb-shell")]
         if self.wm.config().behavior.launcher.trim().is_empty() && self.orb.enabled() {
@@ -2522,6 +2557,27 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         if !self.menu.is_open() {
             self.orb.host_at_sphere(&mut self.menu);
+        }
+    }
+
+    /// Carry out what a click or key in the glass shell asked for.
+    #[cfg(feature = "orb-shell")]
+    fn glass_output(&mut self, output: Option<glass::GlassOutput>) {
+        match output {
+            Some(glass::GlassOutput::Power(action)) => self.run_menu_action(action),
+            Some(glass::GlassOutput::Action(action)) => self.apply_action(action),
+            Some(glass::GlassOutput::Spawn(command)) => {
+                spawn(&command);
+            }
+            Some(glass::GlassOutput::Launch(entry)) => {
+                if let Err(error) = crate::apps::start(&entry) {
+                    tracing::warn!(%error, app = %entry.app_id, "could not start the application");
+                    self.notify(&error, None);
+                }
+            }
+            Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
+            Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
+            None => {}
         }
     }
 

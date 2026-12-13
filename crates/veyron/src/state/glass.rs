@@ -24,6 +24,9 @@ use veyron_core::{
 
 mod control;
 mod dock;
+mod launchpad;
+
+pub use launchpad::Key as LaunchpadKey;
 
 use super::menu::{empty_buffer, local_time, Colors, MenuAction};
 use super::orb::{fill_in, push, upload};
@@ -175,6 +178,9 @@ pub struct Glass {
     control_fade: Spring,
     /// The control centre's button in the bar: left and right edges.
     control_button: (i32, i32),
+    launchpad: launchpad::Launchpad,
+    /// How many apps the launchpad was last given.
+    launchpad_apps: usize,
 }
 
 impl Default for Glass {
@@ -213,6 +219,8 @@ impl Default for Glass {
             control_dirty: true,
             control_fade: Spring::new(0.0),
             control_button: (0, 0),
+            launchpad: launchpad::Launchpad::default(),
+            launchpad_apps: 0,
         }
     }
 }
@@ -300,6 +308,7 @@ impl Glass {
     pub fn restyle(&mut self, palette: &Palette) {
         self.palette = Some(palette.clone());
         self.dock.restyle(self.colors());
+        self.launchpad.restyle(self.colors());
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -310,6 +319,7 @@ impl Glass {
         if output != self.output {
             self.output = output;
             self.dock.set_output(output.0, output.1);
+            self.launchpad.set_output(output.0, output.1);
             self.bar_dirty = true;
         }
     }
@@ -540,6 +550,16 @@ impl Glass {
         if self.dock.tick(now, dt) {
             changed = true;
         }
+        if self.dock.apps.len() != self.launchpad_apps {
+            self.launchpad_apps = self.dock.apps.len();
+            self.launchpad.set_apps(&self.dock.apps);
+            changed = true;
+        }
+        self.launchpad.set_bottom(self.dock.strip());
+        if self.launchpad.tick(dt) {
+            changed = true;
+        }
+        self.launchpad.prepare(&self.dock.icons);
         if self.control.receive(now) {
             self.control_dirty = true;
         }
@@ -591,6 +611,7 @@ impl Glass {
             || self.menu_dirty
             || (self.control_dirty && self.control.open)
             || self.dock.moving(now)
+            || self.launchpad.moving()
         {
             return Some(FRAME);
         }
@@ -659,6 +680,31 @@ impl Glass {
         self.menu_x = x0;
         self.menu_dirty = true;
         self.bar_dirty = true;
+    }
+
+    /// The `launcher` action (a super tap, the dock's apps tile): the app
+    /// grid.
+    pub fn toggle_launchpad(&mut self) {
+        let open = !self.launchpad.open;
+        self.close();
+        self.set_control(false, Instant::now());
+        self.launchpad.set_open(open, &self.dock.apps);
+    }
+
+    pub fn launchpad_open(&self) -> bool {
+        self.enabled() && self.launchpad.open
+    }
+
+    /// A key while the app grid is open.
+    pub fn launchpad_key(&mut self, key: LaunchpadKey) -> Option<GlassOutput> {
+        match self.launchpad.key(key, &self.dock.apps)? {
+            launchpad::LaunchpadOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
+        }
+    }
+
+    /// The wheel: the app grid's pages. Returns whether it took it.
+    pub fn scroll(&mut self, notches: f64) -> bool {
+        self.enabled() && self.launchpad.scroll(notches)
     }
 
     /// The control centre's box on screen (without its shadow).
@@ -742,6 +788,9 @@ impl Glass {
             return false;
         }
         let now = Instant::now();
+        if self.launchpad.press(point) {
+            return true;
+        }
         let on_button = point.y >= 0.0
             && point.y < f64::from(BAR)
             && point.x >= f64::from(self.control_button.0)
@@ -796,11 +845,16 @@ impl Glass {
 
     /// Whether the shell holds the button.
     pub fn holding(&self) -> bool {
-        self.held.is_some() || self.dock_held || self.control.holding()
+        self.held.is_some() || self.dock_held || self.control.holding() || self.launchpad.holding()
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if self.launchpad.holding() {
+            return match self.launchpad.release(point, &self.dock.apps)? {
+                launchpad::LaunchpadOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
+            };
+        }
         if self.control.holding() {
             let inner = self.control_point(point);
             let output = self.control.release(inner);
@@ -1112,6 +1166,8 @@ impl Glass {
         if !self.enabled() {
             return elements;
         }
+        // The app grid covers everything else.
+        elements.extend(self.launchpad.elements(renderer));
         let shown = (self.control_fade.position() / 100.0).clamp(0.0, 1.0);
         if shown > 0.01 {
             let (x, y, w, _) = self.control_rect();
