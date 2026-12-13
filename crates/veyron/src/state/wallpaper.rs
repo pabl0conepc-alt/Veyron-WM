@@ -174,6 +174,9 @@ pub struct Wallpaper {
     add_tile: MemoryRenderBuffer,
     /// The file chooser of the + button is open.
     adding: bool,
+    /// Open in the middle of the screen (the glass shell keeps its dock
+    /// along the bottom, where the picker would cover it).
+    centered: bool,
     last_tick: Instant,
     /// The frosted copy of the picture, and how many times it changed.
     #[cfg(feature = "orb-shell")]
@@ -222,6 +225,7 @@ impl Default for Wallpaper {
             hover_ring: empty_buffer(),
             add_tile: empty_buffer(),
             adding: false,
+            centered: false,
             last_tick: Instant::now(),
             #[cfg(feature = "orb-shell")]
             backdrop: None,
@@ -237,6 +241,12 @@ fn empty_buffer() -> MemoryRenderBuffer {
 
 impl Wallpaper {
     /// Apply `[wallpaper]`.
+    /// Open the picker in the middle of the screen instead of along the
+    /// bottom edge.
+    pub fn set_centered(&mut self, centered: bool) {
+        self.centered = centered;
+    }
+
     pub fn configure(&mut self, config: &WallpaperConfig) {
         let folders = config.folder_paths();
         if folders != self.folders {
@@ -467,7 +477,11 @@ impl Wallpaper {
         let panel_width = wanted.min(width - SIDE * 2).max(THUMB.0 + PAD * 2);
         let panel_height = THUMB.1 + PAD * 2;
         let x = (width - panel_width) / 2;
-        let y = height - BOTTOM - panel_height;
+        let y = if self.centered {
+            (height - panel_height) / 2
+        } else {
+            height - BOTTOM - panel_height
+        };
         (panel_width, Point::from((f64::from(x), f64::from(y))))
     }
 
