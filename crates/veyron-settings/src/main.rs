@@ -74,34 +74,6 @@ struct Shared {
     /// The installed icon themes and their sample icons, read the first time
     /// the Icons page opens (the first entry follows the desktop).
     icon_themes: std::cell::OnceCell<Vec<(String, String, Vec<slint::Image>)>>,
-    /// The app's own look: light unless the user switched it to dark.
-    light: bool,
-}
-
-/// Where the app remembers its light or dark look.
-fn look_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("veyron").join("settings-look"))
-}
-
-fn load_light() -> bool {
-    look_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_none_or(|text| text.trim() != "dark")
-}
-
-fn save_light(light: bool) {
-    if let Some(path) = look_path() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(path, if light { "light\n" } else { "dark\n" });
-    }
 }
 
 /// Veyron's mark for the sidebar.
@@ -358,6 +330,7 @@ fn theme(store: &Store, light: Option<bool>) -> Theme {
             veyron_core::ThemeMode::Dark
         };
     }
+    let light = config.mode == veyron_core::ThemeMode::Light;
     let palette = config.palette();
     let colour = |role: &str| {
         palette
@@ -365,10 +338,25 @@ fn theme(store: &Store, light: Option<bool>) -> Theme {
             .map(|[r, g, b, a]| Color::from_argb_f32(a, r, g, b))
             .unwrap_or_else(|| Color::from_rgb_u8(128, 128, 128))
     };
+    // Light: white cards on a grey window, so the parts stand apart (an
+    // all-white page loses them).
+    let (background, surface, surface_high) = if light {
+        (
+            colour("surface_container_high"),
+            colour("surface_container_lowest"),
+            colour("surface_container"),
+        )
+    } else {
+        (
+            colour("background"),
+            colour("surface_container"),
+            colour("surface_container_highest"),
+        )
+    };
     Theme {
-        background: colour("background"),
-        surface: colour("surface_container"),
-        surface_high: colour("surface_container_highest"),
+        background,
+        surface,
+        surface_high,
         primary: colour("primary"),
         on_primary: colour("on_primary"),
         secondary: colour("secondary"),
@@ -601,8 +589,13 @@ fn refresh(app: &App, state: &Shared) {
     app.set_second_hint(lang.pick(second).into());
     app.set_add_label(lang.pick(add).into());
     app.set_new_chord(pretty_chord(&state.view.new_chord).into());
-    app.set_theme(theme(&state.store, Some(state.light)));
-    app.set_light(state.light);
+    // The app follows the desktop's light or dark mode.
+    let light = state
+        .store
+        .validate()
+        .is_ok_and(|config| config.theme.mode == veyron_core::ThemeMode::Light);
+    app.set_theme(theme(&state.store, None));
+    app.set_light(light);
 }
 
 /// Validate and save, or put the file back and explain.
@@ -864,7 +857,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         lang,
         icon_themes: std::cell::OnceCell::new(),
-        light: load_light(),
     }));
     let app = App::new()?;
     app.set_logo(logo());
@@ -931,9 +923,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get(index.max(0) as usize)
     };
 
+    // The moon and sun switch the whole desktop between dark and light.
     on!(on_look_toggled, |app, state| {
-        state.light = !state.light;
-        save_light(state.light);
+        let light = state
+            .store
+            .validate()
+            .is_ok_and(|config| config.theme.mode == veyron_core::ThemeMode::Light);
+        let mode = if light { "dark" } else { "light" };
+        state
+            .store
+            .set(&["theme", "mode"], &Setting::Text(mode.into()));
+        commit(&app, state);
         refresh(&app, state);
     });
 
@@ -1425,7 +1425,6 @@ mod tests {
             },
             lang: Lang::Pt,
             icon_themes: std::cell::OnceCell::new(),
-            light: true,
         };
         let found = rows(&state, 0);
         assert!(found.iter().any(|row| row.label == "Animações"));
