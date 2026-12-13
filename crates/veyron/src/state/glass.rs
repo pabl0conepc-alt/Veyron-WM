@@ -22,6 +22,8 @@ use veyron_core::{
     Action, LayoutKind, Palette, ShellConfig, ShellStyle,
 };
 
+mod dock;
+
 use super::menu::{empty_buffer, local_time, Colors, MenuAction};
 use super::orb::{fill_in, push, upload};
 use super::ZoomElement;
@@ -56,6 +58,10 @@ pub enum GlassOutput {
     Action(Action),
     Power(MenuAction),
     Spawn(String),
+    /// Start an app from the dock.
+    Launch(veyron_core::DesktopEntry),
+    /// Bring forward a window of this app (its app id).
+    Focus(String),
 }
 
 /// The menus of the bar, left to right.
@@ -117,6 +123,10 @@ pub struct Info {
     pub workspace: usize,
     pub workspaces: usize,
     pub layout: LayoutKind,
+    /// The app ids that have a window, in the order they opened.
+    pub running: Vec<String>,
+    /// A window fills the screen: the dock steps aside.
+    pub fullscreen: bool,
 }
 
 #[derive(Debug)]
@@ -152,6 +162,9 @@ pub struct Glass {
     /// A power entry waiting for its second click.
     confirm: Option<(MenuAction, Instant)>,
     stepped: Option<Instant>,
+    dock: dock::Dock,
+    /// The dock holds the button (else the bar or a menu does).
+    dock_held: bool,
 }
 
 impl Default for Glass {
@@ -182,6 +195,8 @@ impl Default for Glass {
             held: None,
             confirm: None,
             stepped: None,
+            dock: dock::Dock::default(),
+            dock_held: false,
         }
     }
 }
@@ -247,6 +262,7 @@ impl Glass {
         profiles: Vec<String>,
     ) {
         if *config != self.config || bindings != self.bindings || profiles != self.profiles {
+            self.dock.configure(config);
             self.config = config.clone();
             self.bindings = bindings;
             self.profiles = profiles;
@@ -257,6 +273,7 @@ impl Glass {
 
     pub fn restyle(&mut self, palette: &Palette) {
         self.palette = Some(palette.clone());
+        self.dock.restyle(self.colors());
         self.bar_dirty = true;
         self.menu_dirty = true;
     }
@@ -265,6 +282,7 @@ impl Glass {
         let output = (width.max(1), height.max(1));
         if output != self.output {
             self.output = output;
+            self.dock.set_output(output.0, output.1);
             self.bar_dirty = true;
         }
     }
@@ -272,7 +290,7 @@ impl Glass {
     /// The space the shell keeps along the top and bottom edges.
     pub fn reserve(&self) -> (i32, i32) {
         if self.enabled() {
-            (BAR, 0)
+            (BAR, self.dock.reserve())
         } else {
             (0, 0)
         }
@@ -455,6 +473,7 @@ impl Glass {
         }
         let mut changed = false;
         if info != self.info {
+            self.dock.set_running(info.running.clone(), info.fullscreen);
             self.info = info;
             self.bar_dirty = true;
             if let Some(open) = self.open {
@@ -491,6 +510,10 @@ impl Glass {
             .map_or(1.0 / 60.0, |at| now.duration_since(at).as_secs_f64())
             .clamp(0.0, 0.05);
         self.stepped = Some(now);
+        if self.dock.tick(now, dt) {
+            changed = true;
+        }
+        self.dock.prepare();
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE) {
             self.fade.step(target, dt, &FADE);
@@ -512,13 +535,20 @@ impl Glass {
 
     /// When something is due: the next frame of a fade, else the next
     /// minute.
-    pub fn next_wake(&self, _now: Instant) -> Option<Duration> {
+    pub fn next_wake(&self, now: Instant) -> Option<Duration> {
         if !self.enabled() {
             return None;
         }
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
-        if !self.fade.is_settled(target, &FADE) || self.bar_dirty || self.menu_dirty {
+        if !self.fade.is_settled(target, &FADE)
+            || self.bar_dirty
+            || self.menu_dirty
+            || self.dock.moving(now)
+        {
             return Some(FRAME);
+        }
+        if let Some(wait) = self.dock.next_wake(now) {
+            return Some(wait);
         }
         let since = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -598,9 +628,13 @@ impl Glass {
     }
 
     /// The pointer moved. Returns whether the picture changes.
-    pub fn pointer_moved(&mut self, point: Point<f64, Logical>) -> bool {
-        if !self.enabled() || self.open.is_none() {
+    pub fn pointer_moved(&mut self, point: Point<f64, Logical>, now: Instant) -> bool {
+        if !self.enabled() {
             return false;
+        }
+        let dock = self.dock.pointer_moved(point, now);
+        if self.open.is_none() {
+            return dock;
         }
         // With a menu open, passing over another title opens that one.
         if let Some(title) = self.title_at(point) {
@@ -646,16 +680,27 @@ impl Glass {
             self.close();
             return true;
         }
+        if self.dock.press(point) {
+            self.dock_held = self.dock.holding();
+            return true;
+        }
         false
     }
 
     /// Whether the shell holds the button.
     pub fn holding(&self) -> bool {
-        self.held.is_some()
+        self.held.is_some() || self.dock_held
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if std::mem::take(&mut self.dock_held) {
+            return match self.dock.release(point, now)? {
+                dock::DockOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
+                dock::DockOutput::Focus(app) => Some(GlassOutput::Focus(app)),
+                dock::DockOutput::Apps => Action::parse("launcher").ok().map(GlassOutput::Action),
+            };
+        }
         let held = self.held.take()??;
         if self.row_at(point) != Some(held) {
             return None;
@@ -916,7 +961,7 @@ impl Glass {
         upload(&mut self.menu, &mut self.menu_drawn, &canvas);
     }
 
-    pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
+    pub fn elements(&self, renderer: &mut GlesRenderer, now: Instant) -> Vec<ZoomElement> {
         let mut elements = Vec::new();
         if !self.enabled() {
             return elements;
@@ -943,6 +988,7 @@ impl Glass {
             Point::from((0.0, 0.0)),
             (1.0, 1.0),
         );
+        elements.extend(self.dock.elements(renderer, now));
         elements
     }
 }
@@ -1117,6 +1163,7 @@ mod tests {
                 workspace: 1,
                 workspaces: 3,
                 layout: LayoutKind::Grid,
+                ..Info::default()
             },
         );
         glass
@@ -1244,6 +1291,7 @@ mod preview {
             workspace: 0,
             workspaces: 4,
             layout: LayoutKind::Scroll,
+            ..Info::default()
         };
         let now = Instant::now();
         glass.tick(now, info.clone());

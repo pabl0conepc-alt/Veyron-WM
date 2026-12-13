@@ -23,9 +23,9 @@
 
 mod dashboard;
 mod feeds;
-mod icons;
+pub(super) mod icons;
 mod lamp;
-mod launcher;
+pub(super) mod launcher;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

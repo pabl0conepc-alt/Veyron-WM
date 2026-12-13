@@ -133,7 +133,7 @@ macro_rules! shell_elements {
                 .into_iter()
                 .map(|osd| ZoomElement::from(SceneElement::from(osd)))
                 .collect();
-            elements.extend($state.glass.elements(renderer));
+            elements.extend($state.glass.elements(renderer, $now));
             elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
             elements
@@ -1064,6 +1064,17 @@ impl Veyron {
                         workspace: snapshot.workspace_index,
                         workspaces: snapshot.workspace_count,
                         layout: snapshot.layout,
+                        running: {
+                            let mut running: Vec<String> = Vec::new();
+                            for window in self.wm.windows() {
+                                let app = window.app_id();
+                                if !app.is_empty() && !running.iter().any(|known| known == app) {
+                                    running.push(app.to_string());
+                                }
+                            }
+                            running
+                        },
+                        fullscreen,
                     }
                 };
                 if self.glass.tick(now, info) {
@@ -1709,7 +1720,7 @@ impl Veyron {
             }
         }
         #[cfg(feature = "orb-shell")]
-        if !self.lock.is_locked() && self.glass.pointer_moved(location) {
+        if !self.lock.is_locked() && self.glass.pointer_moved(location, self.last_motion) {
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
@@ -1821,6 +1832,13 @@ impl Veyron {
                 Some(glass::GlassOutput::Spawn(command)) => {
                     spawn(&command);
                 }
+                Some(glass::GlassOutput::Launch(entry)) => {
+                    if let Err(error) = crate::apps::start(&entry) {
+                        tracing::warn!(%error, app = %entry.app_id, "could not start the application");
+                        self.notify(&error, None);
+                    }
+                }
+                Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
                 None => {}
             }
             self.needs_redraw = true;
@@ -2490,6 +2508,31 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         if !self.menu.is_open() {
             self.orb.host_at_sphere(&mut self.menu);
+        }
+    }
+
+    /// Bring forward a window of `app`: the next one after the window in
+    /// focus when that is one of its own, so clicks cycle through them.
+    #[cfg(feature = "orb-shell")]
+    fn focus_app(&mut self, app: &str) {
+        let mut windows: Vec<_> = self
+            .wm
+            .windows()
+            .filter(|window| window.app_id() == app)
+            .map(|window| window.id())
+            .collect();
+        windows.sort();
+        let focused = self.wm.snapshot().focused;
+        let next = match focused.and_then(|id| windows.iter().position(|window| *window == id)) {
+            Some(at) => windows.get((at + 1) % windows.len()).copied(),
+            None => windows.first().copied(),
+        };
+        if let Some(id) = next {
+            if self.wm.focus_window(id) {
+                self.sync_layout();
+                self.sync_focus();
+            }
+            self.needs_redraw = true;
         }
     }
 
