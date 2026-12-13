@@ -133,6 +133,7 @@ macro_rules! shell_elements {
                 .into_iter()
                 .map(|osd| ZoomElement::from(SceneElement::from(osd)))
                 .collect();
+            elements.extend($state.glass.elements(renderer));
             elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
             elements
@@ -156,6 +157,8 @@ macro_rules! shell_elements {
 mod control;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
+#[cfg(feature = "orb-shell")]
+mod glass;
 mod menu;
 mod menu_layout;
 #[cfg(feature = "orb-shell")]
@@ -338,6 +341,9 @@ enum KeyAction {
     Action(Action),
     /// Switch to virtual terminal n (standalone session only).
     SwitchVt(i32),
+    /// The compositor used the key itself (Escape closing a menu).
+    #[cfg(feature = "orb-shell")]
+    Consumed,
 }
 
 /// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
@@ -600,6 +606,9 @@ pub struct Veyron {
     /// The full edition's sphere, which hosts the menu.
     #[cfg(feature = "orb-shell")]
     orb: orb::Orb,
+    /// The full edition's other shell: menu bar, dock (`[shell] style`).
+    #[cfg(feature = "orb-shell")]
+    glass: glass::Glass,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
@@ -914,6 +923,8 @@ impl Veyron {
             super_shift_tapped: false,
             #[cfg(feature = "orb-shell")]
             orb: orb::Orb::default(),
+            #[cfg(feature = "orb-shell")]
+            glass: glass::Glass::default(),
             launcher: None,
             notifications: Notifications::default(),
             osd: osd::Osd::default(),
@@ -1041,6 +1052,24 @@ impl Veyron {
             if self.orb.tick(now, &mut self.menu) {
                 self.needs_redraw = true;
             }
+            if self.glass.enabled() {
+                let info = {
+                    let snapshot = self.wm.snapshot();
+                    glass::Info {
+                        app: snapshot
+                            .focused
+                            .and_then(|id| self.wm.window(id))
+                            .map(|window| window.app_id().to_string())
+                            .filter(|app| !app.is_empty()),
+                        workspace: snapshot.workspace_index,
+                        workspaces: snapshot.workspace_count,
+                        layout: snapshot.layout,
+                    }
+                };
+                if self.glass.tick(now, info) {
+                    self.needs_redraw = true;
+                }
+            }
         }
         if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
@@ -1122,6 +1151,11 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.orb.next_wake(Instant::now())) {
             (Some(wait), Some(orb)) => Some(wait.min(orb)),
             (wait, orb) => wait.or(orb),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.glass.next_wake(Instant::now())) {
+            (Some(wait), Some(glass)) => Some(wait.min(glass)),
+            (wait, glass) => wait.or(glass),
         };
         let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
@@ -1481,6 +1515,12 @@ impl Veyron {
                 if data.lock.is_locked() {
                     return FilterResult::Forward;
                 }
+                // Escape closes an open menu of the glass shell.
+                #[cfg(feature = "orb-shell")]
+                if keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape && data.glass.escape() {
+                    data.needs_redraw = true;
+                    return FilterResult::Intercept(KeyAction::Consumed);
+                }
                 let modifiers = Modifiers {
                     ctrl: modifiers.ctrl,
                     alt: modifiers.alt,
@@ -1543,6 +1583,8 @@ impl Veyron {
                     drm.change_vt(vt);
                 }
             }
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Consumed) => {}
             None => {}
         }
     }
@@ -1667,6 +1709,10 @@ impl Veyron {
             }
         }
         #[cfg(feature = "orb-shell")]
+        if !self.lock.is_locked() && self.glass.pointer_moved(location) {
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked()
             && self
                 .orb
@@ -1766,6 +1812,23 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         if event.state() == ButtonState::Released
             && self.menu_button == Some(event.button_code())
+            && self.glass.holding()
+        {
+            self.menu_button = None;
+            match self.glass.release(self.pointer_location, Instant::now()) {
+                Some(glass::GlassOutput::Power(action)) => self.run_menu_action(action),
+                Some(glass::GlassOutput::Action(action)) => self.apply_action(action),
+                Some(glass::GlassOutput::Spawn(command)) => {
+                    spawn(&command);
+                }
+                None => {}
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        #[cfg(feature = "orb-shell")]
+        if event.state() == ButtonState::Released
+            && self.menu_button == Some(event.button_code())
             && self.orb.holding()
         {
             self.menu_button = None;
@@ -1796,6 +1859,12 @@ impl Veyron {
             && self.pan_from.is_none()
             && !self.lock.is_locked()
         {
+            #[cfg(feature = "orb-shell")]
+            if self.glass.press(self.pointer_location) {
+                self.menu_button = Some(event.button_code());
+                self.needs_redraw = true;
+                return;
+            }
             #[cfg(feature = "orb-shell")]
             if self.orb.press(self.pointer_location, Instant::now()) == orb::OrbPress::Taken {
                 self.menu_button = Some(event.button_code());
@@ -2389,6 +2458,33 @@ impl Veyron {
     /// hosts it).
     fn configure_shell(&mut self, config: veyron_core::MenuConfig) {
         #[cfg(feature = "orb-shell")]
+        let config = {
+            let settings = self.wm.config();
+            let bindings = settings
+                .bindings
+                .iter()
+                .map(|binding| (binding.action.clone(), binding.chord()))
+                .collect();
+            let profiles = settings
+                .profiles
+                .as_slice()
+                .iter()
+                .map(|profile| profile.name.clone())
+                .collect();
+            let shell = settings.shell.clone();
+            let was = self.glass.reserve();
+            self.glass.configure(&shell, bindings, profiles);
+            if self.glass.reserve() != was {
+                self.arrange_layers();
+            }
+            // The glass shell takes the place of the sphere and its bars.
+            let mut config = config;
+            if self.glass.enabled() {
+                config.mode = veyron_core::MenuMode::Off;
+            }
+            config
+        };
+        #[cfg(feature = "orb-shell")]
         let config = self.orb.configure(&config);
         self.menu.configure(config);
         #[cfg(feature = "orb-shell")]
@@ -2464,10 +2560,18 @@ impl Veyron {
         let viewport = self.wm.viewport();
         // The menu's dot sits in the top-left corner; the stack starts below.
         #[cfg(feature = "orb-shell")]
-        let space = self.orb.space();
+        let space = if self.glass.enabled() {
+            glass::BAR + 8
+        } else {
+            self.orb.space()
+        };
         #[cfg(not(feature = "orb-shell"))]
         let space = menu::DOT_SPACE;
-        let below_dot = if self.menu.enabled() {
+        #[cfg(feature = "orb-shell")]
+        let shown = self.menu.enabled() || self.glass.enabled();
+        #[cfg(not(feature = "orb-shell"))]
+        let shown = self.menu.enabled();
+        let below_dot = if shown {
             (space - viewport.y).max(0)
         } else {
             0
@@ -2658,6 +2762,8 @@ impl Veyron {
         self.menu.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.orb.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.glass.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
@@ -2772,6 +2878,8 @@ impl Veyron {
         self.menu.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.orb.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.glass.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -2799,7 +2907,15 @@ impl Veyron {
         };
         // The only output sits at the origin, so its local coordinates are
         // global ones.
-        let area = Rect::new(zone.loc.x, zone.loc.y, zone.size.w, zone.size.h);
+        #[allow(unused_mut)]
+        let mut area = Rect::new(zone.loc.x, zone.loc.y, zone.size.w, zone.size.h);
+        // The glass shell's menu bar and dock keep their strips.
+        #[cfg(feature = "orb-shell")]
+        {
+            let (top, bottom) = self.glass.reserve();
+            let top = (top - area.y).max(0);
+            area = Rect::new(area.x, area.y + top, area.w, (area.h - top - bottom).max(1));
+        }
         if self.wm.set_usable_area(self.wm.active_output_index(), area) {
             self.sync_layout();
             self.needs_redraw = true;

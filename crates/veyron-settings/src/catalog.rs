@@ -247,6 +247,19 @@ const SPHERES: &[(&str, &str, &str)] = &[
     ("classic", "Classic", "Clássica"),
 ];
 
+const SHELL_STYLES: &[(&str, &str, &str)] = &[
+    (
+        "veyron",
+        "Sphere and hanging pieces",
+        "Esfera e peças penduradas",
+    ),
+    (
+        "glass",
+        "Glass: menu bar and dock",
+        "Vidro: barra de menu e dock",
+    ),
+];
+
 const OSD_STYLES: &[(&str, &str, &str)] = &[
     (
         "compact",
@@ -342,7 +355,8 @@ const WIDGET_FIELDS: &[Field] = &[
 /// Settings every preset writes, so applying one replaces the last fully.
 macro_rules! look {
     ($seed:expr, $variant:expr, $mode:expr, $design:expr, $radius:expr, $border:expr,
-     $shadow:expr, $shadow_opacity:expr, $inactive:expr, $sphere:expr, $osd:expr, $gap:expr) => {
+     $shadow:expr, $shadow_opacity:expr, $inactive:expr, $sphere:expr, $osd:expr, $gap:expr,
+     $shell:expr) => {
         &[
             (&["theme", "seed"], Value::Text($seed)),
             (&["theme", "variant"], Value::Text($variant)),
@@ -356,6 +370,7 @@ macro_rules! look {
             (&["menu", "orb", "style"], Value::Text($sphere)),
             (&["osd", "style"], Value::Text($osd)),
             (&["layout", "gap"], Value::Int($gap)),
+            (&["shell", "style"], Value::Text($shell)),
         ]
     };
 }
@@ -367,7 +382,7 @@ pub const PRESETS: &[Preset] = &[
             "Translucent glass, large soft corners, gentle shadows, the classic volume square: inspired by macOS.",
             "Vidro translúcido, cantos grandes e suaves, sombras leves, o quadrado clássico de volume: inspirado no macOS.",
         ),
-        values: look!("#0a84ff", "content", "dark", "glass", 16, 1, 40, 0.35, 0.92, "pearl", "expanded", 10),
+        values: look!("#0a84ff", "content", "dark", "glass", 16, 1, 40, 0.35, 0.92, "pearl", "expanded", 10, "glass"),
     },
     Preset {
         name: "Breeze",
@@ -375,7 +390,7 @@ pub const PRESETS: &[Preset] = &[
             "KDE Plasma's blue, thin borders and small corners.",
             "O azul do KDE Plasma, bordas finas e cantos pequenos.",
         ),
-        values: look!("#3daee9", "tonal-spot", "dark", "flat", 6, 1, 16, 0.3, 1.0, "flat", "compact", 6),
+        values: look!("#3daee9", "tonal-spot", "dark", "flat", 6, 1, 16, 0.3, 1.0, "flat", "compact", 6, "veyron"),
     },
     Preset {
         name: "Adwaita",
@@ -383,7 +398,7 @@ pub const PRESETS: &[Preset] = &[
             "GNOME's blue, round corners, no borders.",
             "O azul do GNOME, cantos redondos, sem bordas.",
         ),
-        values: look!("#3584e4", "tonal-spot", "dark", "material", 12, 0, 24, 0.4, 1.0, "flat", "compact", 8),
+        values: look!("#3584e4", "tonal-spot", "dark", "material", 12, 0, 24, 0.4, 1.0, "flat", "compact", 8, "veyron"),
     },
     Preset {
         name: "Nord",
@@ -391,7 +406,7 @@ pub const PRESETS: &[Preset] = &[
             "Frosty blue-grey, calm and low in contrast.",
             "Azul-acinzentado gelado, calmo e de pouco contraste.",
         ),
-        values: look!("#88c0d0", "neutral", "dark", "minimal", 8, 2, 12, 0.25, 0.95, "flat", "compact", 8),
+        values: look!("#88c0d0", "neutral", "dark", "minimal", 8, 2, 12, 0.25, 0.95, "flat", "compact", 8, "veyron"),
     },
     Preset {
         name: "Catppuccin",
@@ -399,7 +414,7 @@ pub const PRESETS: &[Preset] = &[
             "Soft pastel mauve, cosy and rounded.",
             "Malva pastel suave, aconchegante e arredondado.",
         ),
-        values: look!("#cba6f7", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 0.95, "liquid", "compact", 10),
+        values: look!("#cba6f7", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 0.95, "liquid", "compact", 10, "veyron"),
     },
     Preset {
         name: "Dracula",
@@ -407,7 +422,7 @@ pub const PRESETS: &[Preset] = &[
             "Vivid purple and pink on deep dark.",
             "Roxo e rosa vivos no escuro profundo.",
         ),
-        values: look!("#bd93f9", "vibrant", "dark", "neon", 8, 2, 20, 0.4, 0.95, "liquid", "compact", 8),
+        values: look!("#bd93f9", "vibrant", "dark", "neon", 8, 2, 20, 0.4, 0.95, "liquid", "compact", 8, "veyron"),
     },
     Preset {
         name: "Material You",
@@ -415,7 +430,7 @@ pub const PRESETS: &[Preset] = &[
             "Veyron's own: violet tonal scheme, the liquid sphere.",
             "O do Veyron: esquema tonal violeta, a esfera líquida.",
         ),
-        values: look!("material", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 1.0, "liquid", "compact", 8),
+        values: look!("material", "tonal-spot", "dark", "material", 12, 2, 24, 0.35, 1.0, "liquid", "compact", 8, "veyron"),
     },
 ];
 
@@ -982,6 +997,51 @@ pub const PAGES: &[Page] = &[
                 (
                     "From wttr.in, every 30 minutes.",
                     "Do wttr.in, a cada 30 minutos.",
+                ),
+            ),
+        ],
+    },
+    Page {
+        id: "shell",
+        icon: "▭",
+        title: ("Desktop shell", "Shell"),
+        list: List::Strings {
+            key: &["shell", "dock"],
+            hint: (
+                "App kept in the dock, e.g. firefox",
+                "App fixo no dock, ex. firefox",
+            ),
+        },
+        entries: &[
+            choice(
+                &["shell", "style"],
+                SHELL_STYLES,
+                ("Shell", "Shell"),
+                (
+                    "Glass swaps the sphere for a menu bar and a dock.",
+                    "Vidro troca a esfera por barra de menu e dock.",
+                ),
+            ),
+            int(
+                &["shell", "dock_size"],
+                (32, 96, 4),
+                ("Dock icons", "Ícones do dock"),
+                ("Size in pixels.", "Tamanho em pixels."),
+            ),
+            toggle(
+                &["shell", "magnify"],
+                ("Magnify", "Ampliar"),
+                (
+                    "Icons grow under the pointer.",
+                    "Ícones crescem sob o ponteiro.",
+                ),
+            ),
+            toggle(
+                &["shell", "dock_autohide"],
+                ("Hide the dock", "Esconder o dock"),
+                (
+                    "It comes back at the bottom edge.",
+                    "Ele volta pela borda de baixo.",
                 ),
             ),
         ],

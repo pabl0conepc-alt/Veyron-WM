@@ -532,6 +532,60 @@ impl OsdConfig {
     }
 }
 
+/// Which desktop shell the full edition shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellStyle {
+    /// The sphere and the pieces hanging from the top edge.
+    #[default]
+    Veyron,
+    /// A menu bar along the top, a dock along the bottom, a control centre
+    /// and an app grid, all in translucent glass.
+    Glass,
+}
+
+/// `[shell]`: the full edition's desktop shell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShellConfig {
+    pub style: ShellStyle,
+    /// Glass: the apps kept in the dock, by desktop file name or name
+    /// (`firefox`, `org.kde.dolphin`). Running apps join them.
+    pub dock: Vec<String>,
+    /// Glass: the dock's icon size in pixels (32–96).
+    pub dock_size: u32,
+    /// Glass: icons grow under the pointer.
+    pub magnify: bool,
+    /// Glass: the dock slides away and comes back at the bottom edge.
+    pub dock_autohide: bool,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            style: ShellStyle::Veyron,
+            dock: ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
+                .map(String::from)
+                .to_vec(),
+            dock_size: 52,
+            magnify: true,
+            dock_autohide: false,
+        }
+    }
+}
+
+impl ShellConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(32..=96).contains(&self.dock_size) {
+            return Err(format!(
+                "shell.dock_size is 32 to 96 pixels, got {}",
+                self.dock_size
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `~/` is the home directory.
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
@@ -557,6 +611,8 @@ pub struct Config {
     pub wallpaper: WallpaperConfig,
     /// The volume on screen and the sound server behind it.
     pub osd: OsdConfig,
+    /// The desktop shell of the full edition.
+    pub shell: ShellConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -694,6 +750,7 @@ impl Default for Config {
             menu: MenuConfig::default(),
             wallpaper: WallpaperConfig::default(),
             osd: OsdConfig::default(),
+            shell: ShellConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -823,6 +880,8 @@ impl Config {
         input.validate().map_err(ConfigError::Invalid)?;
         let osd = raw.osd.unwrap_or_default();
         osd.validate().map_err(ConfigError::Invalid)?;
+        let shell = raw.shell.unwrap_or_default();
+        shell.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -834,6 +893,7 @@ impl Config {
             menu,
             wallpaper: raw.wallpaper.unwrap_or_default(),
             osd,
+            shell,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -908,6 +968,7 @@ impl Config {
             menu: &'a MenuConfig,
             wallpaper: &'a WallpaperConfig,
             osd: &'a OsdConfig,
+            shell: &'a ShellConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -926,6 +987,7 @@ impl Config {
             menu: &self.menu,
             wallpaper: &self.wallpaper,
             osd: &self.osd,
+            shell: &self.shell,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -964,6 +1026,7 @@ struct RawConfig {
     menu: Option<MenuConfig>,
     wallpaper: Option<WallpaperConfig>,
     osd: Option<OsdConfig>,
+    shell: Option<ShellConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -1158,6 +1221,22 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn the_shell_section_parses_validates_and_round_trips() {
+        assert_eq!(Config::default().shell.style, ShellStyle::Veyron);
+        let config = Config::from_toml_str(
+            "[shell]\nstyle = \"glass\"\ndock = [\"kitty\"]\ndock_size = 64\n",
+        )
+        .expect("valid shell section");
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+        assert_eq!(config.shell.dock, vec!["kitty".to_string()]);
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.shell, config.shell);
+        assert!(Config::from_toml_str("[shell]\ndock_size = 10\n").is_err());
+        assert!(Config::from_toml_str("[shell]\nstyle = \"aqua\"\n").is_err());
     }
 
     #[test]

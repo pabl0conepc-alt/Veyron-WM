@@ -1,0 +1,1319 @@
+//! The glass shell (`[shell] style = "glass"`, full edition): a desktop in
+//! the shape people know from other systems, drawn from scratch. A thin menu
+//! bar along the top edge holds Veyron's own menus (the system, the window
+//! in focus, the layout, the workspaces, the profiles), each entry with its
+//! shortcut, and on the right the battery and the date and time.
+//!
+//! The sphere and the pieces hanging from the top edge stay away while it
+//! shows. Everything is drawn on the CPU with the built-in font, in
+//! translucent "glass": a tinted body, a sheen along the top and a thin
+//! bright rim. The bar is painted again only when what it shows changes
+//! (the minute, the window in focus, the open menu), so an idle desktop
+//! wakes once a minute.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use smithay::{
+    backend::renderer::{element::memory::MemoryRenderBuffer, gles::GlesRenderer},
+    utils::{Logical, Point},
+};
+use veyron_core::{
+    motion::{Spring, SpringConfig},
+    Action, LayoutKind, Palette, ShellConfig, ShellStyle,
+};
+
+use super::menu::{empty_buffer, local_time, Colors, MenuAction};
+use super::orb::{fill_in, push, upload};
+use super::ZoomElement;
+use crate::ui::{ellipsize, font, rounded_rect, Canvas, Face};
+
+/// The menu bar's height.
+pub const BAR: i32 = 30;
+/// A menu row, the padding around the rows and a separator's height.
+const ROW: i32 = 28;
+const MENU_PAD: i32 = 6;
+const SEPARATOR: i32 = 11;
+const MENU_MIN: i32 = 230;
+const MENU_RADIUS: f32 = 12.0;
+/// The soft shadow around a menu.
+const SHADOW: i32 = 18;
+/// The space around a title in the bar.
+const TITLE_PAD: i32 = 10;
+/// A second click within this time confirms restart, shut down and leaving.
+const CONFIRM_FOR: Duration = Duration::from_secs(4);
+const FRAME: Duration = Duration::from_millis(16);
+
+/// A menu fades in at once and out a little slower; it never slides.
+const FADE: SpringConfig = SpringConfig {
+    stiffness: 900.0,
+    damping: 60.0,
+    mass: 1.0,
+};
+
+/// What a click in the shell asks the compositor to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlassOutput {
+    Action(Action),
+    Power(MenuAction),
+    Spawn(String),
+}
+
+/// The menus of the bar, left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Title {
+    /// The mark: settings, wallpaper, power.
+    System,
+    /// The window in focus, by its app's name.
+    App,
+    View,
+    Layout,
+    Spaces,
+    Profiles,
+}
+
+/// What a menu entry does.
+#[derive(Debug, Clone, PartialEq)]
+enum Run {
+    Action(String),
+    Power(MenuAction),
+    Spawn(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    label: String,
+    /// The entry's shortcut, as drawn.
+    chord: String,
+    /// `None`: a separator.
+    run: Option<Run>,
+    checked: bool,
+}
+
+impl Item {
+    fn separator() -> Self {
+        Item {
+            label: String::new(),
+            chord: String::new(),
+            run: None,
+            checked: false,
+        }
+    }
+
+    fn height(&self) -> i32 {
+        if self.run.is_some() {
+            ROW
+        } else {
+            SEPARATOR
+        }
+    }
+}
+
+/// What the bar shows about the desktop.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Info {
+    /// The app id of the window in focus.
+    pub app: Option<String>,
+    /// The active workspace (0-based) and how many there are.
+    pub workspace: usize,
+    pub workspaces: usize,
+    pub layout: LayoutKind,
+}
+
+#[derive(Debug)]
+pub struct Glass {
+    config: ShellConfig,
+    palette: Option<Palette>,
+    output: (i32, i32),
+    info: Info,
+    /// Each bound action and its key chord.
+    bindings: Vec<(Action, String)>,
+    profiles: Vec<String>,
+    clock: (String, String),
+    battery: Option<(u8, bool)>,
+    /// When the clock was read (it is read again at the next minute).
+    read_at: Option<SystemTime>,
+    bar: MemoryRenderBuffer,
+    bar_drawn: (i32, i32),
+    bar_dirty: bool,
+    /// The titles' places in the bar: left and right edges.
+    titles: Vec<(Title, i32, i32)>,
+    open: Option<Title>,
+    items: Vec<Item>,
+    /// The open menu's left edge on screen.
+    menu_x: i32,
+    menu: MemoryRenderBuffer,
+    menu_drawn: (i32, i32),
+    menu_size: (i32, i32),
+    menu_dirty: bool,
+    fade: Spring,
+    hover: Option<usize>,
+    /// The row pressed, released over the same row to run it.
+    held: Option<Option<usize>>,
+    /// A power entry waiting for its second click.
+    confirm: Option<(MenuAction, Instant)>,
+    stepped: Option<Instant>,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            config: ShellConfig::default(),
+            palette: None,
+            output: (1, 1),
+            info: Info::default(),
+            bindings: Vec::new(),
+            profiles: Vec::new(),
+            clock: (String::new(), String::new()),
+            battery: None,
+            read_at: None,
+            bar: empty_buffer(),
+            bar_drawn: (0, 0),
+            bar_dirty: true,
+            titles: Vec::new(),
+            open: None,
+            items: Vec::new(),
+            menu_x: 0,
+            menu: empty_buffer(),
+            menu_drawn: (0, 0),
+            menu_size: (1, 1),
+            menu_dirty: true,
+            fade: Spring::new(0.0),
+            hover: None,
+            held: None,
+            confirm: None,
+            stepped: None,
+        }
+    }
+}
+
+fn pt() -> bool {
+    crate::notify::portuguese()
+}
+
+/// `kitty` → `Kitty`, `org.kde.dolphin` → `Dolphin`.
+fn app_name(app_id: &str) -> String {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    let last = last.trim_end_matches(".desktop");
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A key binding as the menus show it: `super+shift+q` → `Super ⇧ Q`
+/// where the font has the symbols, else `Super+Shift+Q`.
+fn chord_label(face: &Face, chord: &str) -> String {
+    let symbols = ['⇧', '⌃', '⌥'].iter().all(|c| face.glyphs.contains_key(c));
+    let words: Vec<String> = chord
+        .split('+')
+        .map(|key| {
+            let key = key.trim();
+            match key.to_ascii_lowercase().as_str() {
+                "shift" if symbols => "⇧".to_string(),
+                "ctrl" | "control" if symbols => "⌃".to_string(),
+                "alt" if symbols => "⌥".to_string(),
+                "super" | "mod4" | "logo" => "Super".to_string(),
+                "shift" => "Shift".to_string(),
+                "ctrl" | "control" => "Ctrl".to_string(),
+                "alt" => "Alt".to_string(),
+                "return" | "enter" => "↵".to_string(),
+                "space" => if pt() { "Espaço" } else { "Space" }.to_string(),
+                other if other.chars().count() == 1 => other.to_uppercase(),
+                _ => {
+                    let mut chars = key.chars();
+                    chars
+                        .next()
+                        .map(|first| first.to_uppercase().chain(chars).collect())
+                        .unwrap_or_default()
+                }
+            }
+        })
+        .collect();
+    words.join(if symbols { " " } else { "+" })
+}
+
+impl Glass {
+    pub fn enabled(&self) -> bool {
+        self.config.style == ShellStyle::Glass
+    }
+
+    /// Apply `[shell]`, the key bindings (for the shortcuts in the menus)
+    /// and the profiles' names.
+    pub fn configure(
+        &mut self,
+        config: &ShellConfig,
+        bindings: Vec<(Action, String)>,
+        profiles: Vec<String>,
+    ) {
+        if *config != self.config || bindings != self.bindings || profiles != self.profiles {
+            self.config = config.clone();
+            self.bindings = bindings;
+            self.profiles = profiles;
+            self.close();
+            self.bar_dirty = true;
+        }
+    }
+
+    pub fn restyle(&mut self, palette: &Palette) {
+        self.palette = Some(palette.clone());
+        self.bar_dirty = true;
+        self.menu_dirty = true;
+    }
+
+    pub fn set_output(&mut self, width: i32, height: i32) {
+        let output = (width.max(1), height.max(1));
+        if output != self.output {
+            self.output = output;
+            self.bar_dirty = true;
+        }
+    }
+
+    /// The space the shell keeps along the top and bottom edges.
+    pub fn reserve(&self) -> (i32, i32) {
+        if self.enabled() {
+            (BAR, 0)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn colors(&self) -> Colors {
+        Colors::from_palette(self.palette.as_ref())
+    }
+
+    fn chord_of(&self, action: &str) -> String {
+        let Some(font) = font() else {
+            return String::new();
+        };
+        let Ok(action) = Action::parse(action) else {
+            return String::new();
+        };
+        self.bindings
+            .iter()
+            .find(|(bound, _)| *bound == action)
+            .map(|(_, chord)| chord_label(&font.faces[0], chord))
+            .unwrap_or_default()
+    }
+
+    fn title_text(&self, title: Title) -> String {
+        let pt = pt();
+        match title {
+            Title::System => String::new(),
+            Title::App => self
+                .info
+                .app
+                .as_deref()
+                .map(app_name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Veyron".to_string()),
+            Title::View => if pt { "Exibir" } else { "View" }.to_string(),
+            Title::Layout => "Layout".to_string(),
+            Title::Spaces => if pt { "Áreas" } else { "Spaces" }.to_string(),
+            Title::Profiles => if pt { "Perfis" } else { "Profiles" }.to_string(),
+        }
+    }
+
+    fn shown_titles(&self) -> Vec<Title> {
+        let mut titles = vec![
+            Title::System,
+            Title::App,
+            Title::View,
+            Title::Layout,
+            Title::Spaces,
+        ];
+        if !self.profiles.is_empty() {
+            titles.push(Title::Profiles);
+        }
+        titles
+    }
+
+    /// The entries of a menu.
+    fn items(&self, title: Title) -> Vec<Item> {
+        let pt = pt();
+        let word = |pt_text: &str, en_text: &str| if pt { pt_text } else { en_text }.to_string();
+        let action = |label: String, action: &str| Item {
+            chord: self.chord_of(action),
+            label,
+            run: Some(Run::Action(action.to_string())),
+            checked: false,
+        };
+        let power = |label: String, power: MenuAction| Item {
+            chord: String::new(),
+            label,
+            run: Some(Run::Power(power)),
+            checked: false,
+        };
+        let spawn = |label: String, command: &str| Item {
+            chord: String::new(),
+            label,
+            run: Some(Run::Spawn(command.to_string())),
+            checked: false,
+        };
+        match title {
+            Title::System => vec![
+                spawn(word("Configurações…", "Settings…"), "veyron-settings"),
+                spawn(
+                    word("Atalhos de teclado…", "Keyboard shortcuts…"),
+                    "veyron-settings --page shortcuts --search",
+                ),
+                action(word("Papel de parede…", "Wallpaper…"), "wallpaper-picker"),
+                Item::separator(),
+                action(word("Recarregar configuração", "Reload settings"), "reload"),
+                Item::separator(),
+                power(word("Bloquear tela", "Lock screen"), MenuAction::Lock),
+                power(word("Suspender", "Sleep"), MenuAction::Suspend),
+                power(word("Hibernar", "Hibernate"), MenuAction::Hibernate),
+                power(word("Reiniciar…", "Restart…"), MenuAction::Reboot),
+                power(word("Desligar…", "Shut down…"), MenuAction::PowerOff),
+                Item::separator(),
+                power(word("Sair do Veyron…", "Leave Veyron…"), MenuAction::Logout),
+            ],
+            Title::App => {
+                let mut items = vec![
+                    action(word("Tela cheia", "Full screen"), "toggle-fullscreen"),
+                    action(word("Maximizar", "Maximize"), "maximize"),
+                    action(
+                        word("Flutuar ou encaixar", "Float or tile"),
+                        "toggle-floating",
+                    ),
+                    action(word("Centralizar", "Centre"), "center-floating"),
+                    action(word("Imagem no canto", "Picture in picture"), "pip"),
+                    action(
+                        word("Fixar em todas as áreas", "Show on every space"),
+                        "pin",
+                    ),
+                    Item::separator(),
+                    action(word("Fechar janela", "Close window"), "close"),
+                ];
+                if self.info.app.is_none() {
+                    // No window: only what opens things.
+                    items = vec![
+                        action(word("Abrir terminal", "Open terminal"), "terminal"),
+                        action(word("Apps", "Apps"), "launcher"),
+                    ];
+                }
+                items
+            }
+            Title::View => vec![
+                action(word("Apps", "Apps"), "launcher"),
+                action(word("Abrir terminal", "Open terminal"), "terminal"),
+                Item::separator(),
+                action(word("Aproximar", "Zoom in"), "zoom in"),
+                action(word("Afastar", "Zoom out"), "zoom out"),
+                action(word("Tamanho real", "Actual size"), "zoom reset"),
+                Item::separator(),
+                action(word("Área especial", "Special space"), "workspace special"),
+                action(word("Bloco de rascunho", "Scratchpad"), "scratchpad"),
+            ],
+            Title::Layout => {
+                let mut items: Vec<Item> = LayoutKind::SELECTABLE
+                    .iter()
+                    .map(|kind| {
+                        let mut item =
+                            action(layout_name(*kind, pt), &format!("layout {}", kind.as_str()));
+                        item.checked = *kind == self.info.layout;
+                        item
+                    })
+                    .collect();
+                items.push(Item::separator());
+                items.push(action(word("Próximo layout", "Next layout"), "layout-next"));
+                items
+            }
+            Title::Spaces => {
+                let count = self.info.workspaces.max(1);
+                let mut items: Vec<Item> = (1..=count)
+                    .map(|number| {
+                        let mut item = action(
+                            format!("{} {number}", word("Área", "Space")),
+                            &format!("workspace {number}"),
+                        );
+                        item.checked = number == self.info.workspace + 1;
+                        item
+                    })
+                    .collect();
+                items.push(Item::separator());
+                items.push(action(word("Próxima área", "Next space"), "workspace next"));
+                items.push(action(
+                    word("Área anterior", "Previous space"),
+                    "workspace prev",
+                ));
+                items
+            }
+            Title::Profiles => self
+                .profiles
+                .iter()
+                .map(|name| action(name.clone(), &format!("profile {name}")))
+                .collect(),
+        }
+    }
+
+    /// Update what the bar shows. Returns whether the picture changed.
+    pub fn tick(&mut self, now: Instant, info: Info) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        let mut changed = false;
+        if info != self.info {
+            self.info = info;
+            self.bar_dirty = true;
+            if let Some(open) = self.open {
+                self.items = self.items(open);
+                self.menu_dirty = true;
+            }
+        }
+        // The clock (and the battery) at each new minute.
+        let wall = SystemTime::now();
+        let minute = |time: SystemTime| {
+            time.duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() / 60)
+        };
+        if self.read_at.is_none_or(|at| minute(at) != minute(wall)) {
+            self.read_at = Some(wall);
+            let clock = local_time();
+            let battery = super::menu::read_battery();
+            if clock != self.clock || battery != self.battery {
+                self.clock = clock;
+                self.battery = battery;
+                self.bar_dirty = true;
+            }
+        }
+        if self
+            .confirm
+            .is_some_and(|(_, at)| now.duration_since(at) > CONFIRM_FOR)
+        {
+            self.confirm = None;
+            self.menu_dirty = true;
+        }
+        // The menu's fade.
+        let dt = self
+            .stepped
+            .map_or(1.0 / 60.0, |at| now.duration_since(at).as_secs_f64())
+            .clamp(0.0, 0.05);
+        self.stepped = Some(now);
+        let target = if self.open.is_some() { 100.0 } else { 0.0 };
+        if !self.fade.is_settled(target, &FADE) {
+            self.fade.step(target, dt, &FADE);
+            if self.fade.is_settled(target, &FADE) {
+                self.fade.set_position(target);
+            }
+            changed = true;
+        }
+        if self.bar_dirty {
+            self.redraw_bar();
+            changed = true;
+        }
+        if self.menu_dirty && (self.open.is_some() || self.fade.position() > 0.5) {
+            self.redraw_menu();
+            changed = true;
+        }
+        changed
+    }
+
+    /// When something is due: the next frame of a fade, else the next
+    /// minute.
+    pub fn next_wake(&self, _now: Instant) -> Option<Duration> {
+        if !self.enabled() {
+            return None;
+        }
+        let target = if self.open.is_some() { 100.0 } else { 0.0 };
+        if !self.fade.is_settled(target, &FADE) || self.bar_dirty || self.menu_dirty {
+            return Some(FRAME);
+        }
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let into_minute = Duration::from_millis((since.as_millis() % 60_000) as u64);
+        Some(Duration::from_secs(60).saturating_sub(into_minute) + Duration::from_millis(50))
+    }
+
+    fn title_at(&self, point: Point<f64, Logical>) -> Option<Title> {
+        if point.y < 0.0 || point.y >= f64::from(BAR) {
+            return None;
+        }
+        self.titles
+            .iter()
+            .find(|(_, x0, x1)| point.x >= f64::from(*x0) && point.x < f64::from(*x1))
+            .map(|(title, ..)| *title)
+    }
+
+    /// The open menu's box on screen (without its shadow).
+    fn menu_rect(&self) -> (f64, f64, f64, f64) {
+        let (w, h) = self.menu_size;
+        (
+            f64::from(self.menu_x),
+            f64::from(BAR + 2),
+            f64::from(w - 2 * SHADOW),
+            f64::from(h - 2 * SHADOW),
+        )
+    }
+
+    fn row_at(&self, point: Point<f64, Logical>) -> Option<usize> {
+        let (x, y, w, h) = self.menu_rect();
+        if self.open.is_none() || point.x < x || point.x >= x + w || point.y < y || point.y >= y + h
+        {
+            return None;
+        }
+        let mut top = y + f64::from(MENU_PAD);
+        for (index, item) in self.items.iter().enumerate() {
+            let bottom = top + f64::from(item.height());
+            if point.y >= top && point.y < bottom {
+                return item.run.is_some().then_some(index);
+            }
+            top = bottom;
+        }
+        None
+    }
+
+    fn open_menu(&mut self, title: Title) {
+        self.open = Some(title);
+        self.items = self.items(title);
+        self.hover = None;
+        self.confirm = None;
+        let x0 = self
+            .titles
+            .iter()
+            .find(|(shown, ..)| *shown == title)
+            .map_or(0, |(_, x0, _)| *x0);
+        self.menu_x = x0;
+        self.menu_dirty = true;
+        self.bar_dirty = true;
+    }
+
+    fn close(&mut self) {
+        if self.open.is_some() {
+            self.open = None;
+            self.hover = None;
+            self.held = None;
+            self.confirm = None;
+            self.bar_dirty = true;
+        }
+    }
+
+    /// Escape: close the open menu. Returns whether one was open.
+    pub fn escape(&mut self) -> bool {
+        let open = self.open.is_some();
+        self.close();
+        open
+    }
+
+    /// The pointer moved. Returns whether the picture changes.
+    pub fn pointer_moved(&mut self, point: Point<f64, Logical>) -> bool {
+        if !self.enabled() || self.open.is_none() {
+            return false;
+        }
+        // With a menu open, passing over another title opens that one.
+        if let Some(title) = self.title_at(point) {
+            if Some(title) != self.open {
+                self.open_menu(title);
+                return true;
+            }
+        }
+        let hover = self.row_at(point);
+        if hover != self.hover {
+            self.hover = hover;
+            self.menu_dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// A button went down. Returns whether the shell took it.
+    pub fn press(&mut self, point: Point<f64, Logical>) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        if let Some(title) = self.title_at(point) {
+            if self.open == Some(title) {
+                self.close();
+            } else {
+                self.open_menu(title);
+            }
+            self.held = None;
+            return true;
+        }
+        if point.y >= 0.0 && point.y < f64::from(BAR) {
+            self.close();
+            return true;
+        }
+        if self.open.is_some() {
+            let (x, y, w, h) = self.menu_rect();
+            if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
+                self.held = Some(self.row_at(point));
+                return true;
+            }
+            // A click elsewhere only closes the menu.
+            self.close();
+            return true;
+        }
+        false
+    }
+
+    /// Whether the shell holds the button.
+    pub fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The button came up.
+    pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        let held = self.held.take()??;
+        if self.row_at(point) != Some(held) {
+            return None;
+        }
+        let run = self.items.get(held)?.run.clone()?;
+        match run {
+            Run::Power(action) => {
+                if action.needs_confirmation()
+                    && self.confirm.is_none_or(|(asked, at)| {
+                        asked != action || now.duration_since(at) > CONFIRM_FOR
+                    })
+                {
+                    self.confirm = Some((action, now));
+                    self.menu_dirty = true;
+                    return None;
+                }
+                self.close();
+                Some(GlassOutput::Power(action))
+            }
+            Run::Action(text) => {
+                self.close();
+                Action::parse(&text).ok().map(GlassOutput::Action)
+            }
+            Run::Spawn(command) => {
+                self.close();
+                Some(GlassOutput::Spawn(command))
+            }
+        }
+    }
+
+    fn redraw_bar(&mut self) {
+        self.bar_dirty = false;
+        let Some(font) = font() else {
+            return;
+        };
+        let colors = self.colors();
+        let body = &font.faces[0];
+        let label = font.label();
+        let title_face = &font.faces[font.faces.len() - 1];
+        let (width, height) = (self.output.0, BAR);
+        let mut canvas = Canvas::new(width, height);
+        let (w, h) = (width as f32, height as f32);
+        // The glass: a tinted body, lighter towards the top, a hairline
+        // along the bottom.
+        let mut tint = colors.background;
+        tint[3] = 0.62;
+        fill_in(&mut canvas, (0.0, 0.0, w, h), tint, |_, _| 1.0);
+        fill_in(
+            &mut canvas,
+            (0.0, 0.0, w, h),
+            [1.0, 1.0, 1.0, 0.07],
+            |_, py| 1.0 - py / h,
+        );
+        fill_in(
+            &mut canvas,
+            (0.0, h - 1.0, w, h),
+            [1.0, 1.0, 1.0, 0.10],
+            |_, _| 1.0,
+        );
+
+        let baseline = (height + label.ascent) / 2 - 1;
+        let mut titles = Vec::new();
+        let mut x = 8;
+        for title in self.shown_titles() {
+            let text = self.title_text(title);
+            let face = if title == Title::App {
+                title_face
+            } else {
+                label
+            };
+            let inner = if title == Title::System {
+                18
+            } else {
+                face.measure(&text)
+            };
+            let (x0, x1) = (x, x + inner + 2 * TITLE_PAD);
+            if self.open == Some(title) {
+                let mut pill = colors.text;
+                pill[3] = 0.16;
+                let (a, b) = (x0 as f32 + 2.0, x1 as f32 - 2.0);
+                fill_in(&mut canvas, (a, 3.0, b, h - 3.0), pill, |px, py| {
+                    0.5 - rounded_rect(px, py, a, 4.0, b, h - 4.0, 7.0)
+                });
+            }
+            if title == Title::System {
+                mark(&mut canvas, (x0 + TITLE_PAD + 9) as f32, h / 2.0, &colors);
+            } else {
+                canvas.text(
+                    face,
+                    &text,
+                    x0 + TITLE_PAD,
+                    baseline,
+                    colors.text,
+                    font.coverage,
+                );
+            }
+            titles.push((title, x0, x1));
+            x = x1;
+        }
+        self.titles = titles;
+
+        // Right side: the date and time, then the battery.
+        let mut right = width - 14;
+        let (clock, date) = &self.clock;
+        let date = match date.split_once(' ') {
+            Some((weekday, rest)) => format!("{} {rest}", super::orb::capitalize(weekday)),
+            None => date.clone(),
+        };
+        let when = format!("{date}   {clock}");
+        let when_w = label.measure(&when);
+        canvas.text(
+            label,
+            &when,
+            right - when_w,
+            baseline,
+            colors.text,
+            font.coverage,
+        );
+        right -= when_w + 18;
+        if let Some((percent, charging)) = self.battery {
+            let text = format!("{percent}%");
+            let text_w = body.measure(&text);
+            canvas.text(
+                body,
+                &text,
+                right - text_w,
+                baseline,
+                colors.text,
+                font.coverage,
+            );
+            right -= text_w + 6;
+            battery(
+                &mut canvas,
+                (right - 26) as f32,
+                h / 2.0,
+                percent,
+                charging,
+                &colors,
+            );
+        }
+        upload(&mut self.bar, &mut self.bar_drawn, &canvas);
+    }
+
+    fn redraw_menu(&mut self) {
+        self.menu_dirty = false;
+        let Some(font) = font() else {
+            return;
+        };
+        let colors = self.colors();
+        let body = &font.faces[0];
+        let pt = pt();
+        // The labels, with a confirmation in place of the entry it asks for.
+        let labels: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| match (&item.run, self.confirm) {
+                (Some(Run::Power(action)), Some((asked, _))) if *action == asked => {
+                    if pt {
+                        "Clique de novo para confirmar".to_string()
+                    } else {
+                        "Click again to confirm".to_string()
+                    }
+                }
+                _ => item.label.clone(),
+            })
+            .collect();
+        let check = 22;
+        let widest = self
+            .items
+            .iter()
+            .zip(&labels)
+            .map(|(item, label)| {
+                let chord = if item.chord.is_empty() {
+                    0
+                } else {
+                    body.measure(&item.chord) + 28
+                };
+                check + body.measure(label) + chord
+            })
+            .max()
+            .unwrap_or(0);
+        let inner_w = (widest + 2 * 14).clamp(MENU_MIN, 420);
+        let inner_h = self.items.iter().map(Item::height).sum::<i32>() + 2 * MENU_PAD;
+        let (width, height) = (inner_w + 2 * SHADOW, inner_h + 2 * SHADOW);
+        // Keep the menu on screen.
+        self.menu_x = self.menu_x.min(self.output.0 - inner_w - 4).max(4);
+        self.menu_size = (width, height);
+
+        let mut canvas = Canvas::new(width, height);
+        let (x0, y0) = (SHADOW as f32, SHADOW as f32);
+        let (x1, y1) = (x0 + inner_w as f32, y0 + inner_h as f32);
+        glass_panel(&mut canvas, (x0, y0, x1, y1), MENU_RADIUS, &colors);
+
+        let mut top = SHADOW + MENU_PAD;
+        for (index, (item, label)) in self.items.iter().zip(&labels).enumerate() {
+            let row_h = item.height();
+            if item.run.is_none() {
+                let line_y = (top + row_h / 2) as f32;
+                let mut line = colors.text;
+                line[3] = 0.12;
+                fill_in(
+                    &mut canvas,
+                    (x0 + 12.0, line_y - 0.5, x1 - 12.0, line_y + 0.5),
+                    line,
+                    |_, _| 1.0,
+                );
+                top += row_h;
+                continue;
+            }
+            let hovered = self.hover == Some(index);
+            let asking = matches!((&item.run, self.confirm), (Some(Run::Power(action)), Some((asked, _))) if *action == asked);
+            let (ink, muted) = if hovered {
+                let (a, b) = (x0 + 6.0, x1 - 6.0);
+                let (c, d) = (top as f32 + 1.0, (top + row_h) as f32 - 1.0);
+                let fill = if asking { colors.danger } else { colors.accent };
+                fill_in(&mut canvas, (a, c, b, d), fill, |px, py| {
+                    0.5 - rounded_rect(px, py, a, c, b, d, 7.0)
+                });
+                let on = if asking {
+                    colors.on_danger
+                } else {
+                    colors.on_accent
+                };
+                let mut soft = on;
+                soft[3] *= 0.75;
+                (on, soft)
+            } else if asking {
+                (colors.danger, colors.muted)
+            } else {
+                (colors.text, colors.muted)
+            };
+            let baseline = top + (row_h + body.ascent) / 2 - 1;
+            if item.checked {
+                tick_mark(
+                    &mut canvas,
+                    (SHADOW + 14 + 6) as f32,
+                    (top + row_h / 2) as f32,
+                    ink,
+                );
+            }
+            let text_x = SHADOW + 14 + check;
+            let room = inner_w - 28 - check;
+            let text = ellipsize(body, label, room);
+            canvas.text(body, &text, text_x, baseline, ink, font.coverage);
+            if !item.chord.is_empty() && !asking {
+                let chord_w = body.measure(&item.chord);
+                canvas.text(
+                    body,
+                    &item.chord,
+                    SHADOW + inner_w - 14 - chord_w,
+                    baseline,
+                    muted,
+                    font.coverage,
+                );
+            }
+            top += row_h;
+        }
+        upload(&mut self.menu, &mut self.menu_drawn, &canvas);
+    }
+
+    pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
+        let mut elements = Vec::new();
+        if !self.enabled() {
+            return elements;
+        }
+        let fade = (self.fade.position() / 100.0).clamp(0.0, 1.0) as f32;
+        if fade > 0.01 {
+            let origin = Point::from((f64::from(self.menu_x), f64::from(BAR)));
+            push(
+                &mut elements,
+                renderer,
+                &self.menu,
+                Point::from((f64::from(self.menu_x - SHADOW), f64::from(BAR + 2 - SHADOW))),
+                fade,
+                origin,
+                (1.0, 1.0),
+            );
+        }
+        push(
+            &mut elements,
+            renderer,
+            &self.bar,
+            Point::from((0.0, 0.0)),
+            1.0,
+            Point::from((0.0, 0.0)),
+            (1.0, 1.0),
+        );
+        elements
+    }
+}
+
+fn layout_name(kind: LayoutKind, pt: bool) -> String {
+    let (pt_name, en_name) = match kind {
+        LayoutKind::Scroll => ("Colunas rolantes", "Scrolling columns"),
+        LayoutKind::MasterStack => ("Mestre e pilha", "Master and stack"),
+        LayoutKind::Tree => ("Árvore", "Tree"),
+        LayoutKind::Dwindle => ("Divisões", "Dwindle"),
+        LayoutKind::Spiral => ("Espiral", "Spiral"),
+        LayoutKind::Grid => ("Grade", "Grid"),
+        LayoutKind::CenterTile => ("Mestre no centro", "Centred master"),
+        LayoutKind::Deck => ("Baralho", "Deck"),
+        LayoutKind::Monocle => ("Uma janela", "Monocle"),
+        LayoutKind::Floating => ("Flutuante", "Floating"),
+        LayoutKind::Auto => ("Automático", "Automatic"),
+    };
+    if pt { pt_name } else { en_name }.to_string()
+}
+
+/// A glass panel: a soft shadow, a tinted body, a sheen along the top and
+/// a thin rim that is brighter where the light falls.
+pub(super) fn glass_panel(
+    canvas: &mut Canvas,
+    (x0, y0, x1, y1): (f32, f32, f32, f32),
+    radius: f32,
+    colors: &Colors,
+) {
+    let reach = SHADOW as f32;
+    let shape = |px: f32, py: f32| rounded_rect(px, py, x0, y0, x1, y1, radius);
+    // The shadow, a little lower than the panel.
+    fill_in(
+        canvas,
+        (x0 - reach, y0 - reach, x1 + reach, y1 + reach),
+        [0.0, 0.0, 0.0, 0.26],
+        |px, py| {
+            if rounded_rect(px, py, x0, y0, x1, y1, radius) <= 0.0 {
+                // Under the panel: the body covers it.
+                return 0.0;
+            }
+            // A blurred copy of the shape, a little lower.
+            let d = rounded_rect(px, py - 3.0, x0, y0, x1, y1, radius) + 2.0;
+            let t = (1.0 - d.max(0.0) / reach).max(0.0);
+            t * t * t
+        },
+    );
+    let mut tint = colors.background;
+    tint[3] = 0.86;
+    fill_in(canvas, (x0, y0, x1, y1), tint, |px, py| 0.5 - shape(px, py));
+    let height = y1 - y0;
+    fill_in(canvas, (x0, y0, x1, y1), [1.0, 1.0, 1.0, 0.09], |px, py| {
+        let inside = (0.5 - shape(px, py)).clamp(0.0, 1.0);
+        inside * (1.0 - (py - y0) / (height * 0.45)).max(0.0)
+    });
+    // The rim: bright at the top, fading towards the bottom.
+    fill_in(canvas, (x0, y0, x1, y1), [1.0, 1.0, 1.0, 0.26], |px, py| {
+        let d = shape(px, py);
+        let ring = (1.0 - (d + 0.75).abs() / 0.75).clamp(0.0, 1.0);
+        ring * (1.0 - 0.7 * (py - y0) / height)
+    });
+}
+
+/// The shell's mark: a small drop of the accent colour with a highlight.
+fn mark(canvas: &mut Canvas, cx: f32, cy: f32, colors: &Colors) {
+    let r = 7.5;
+    fill_in(
+        canvas,
+        (cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0),
+        colors.accent,
+        |px, py| 0.5 - ((px - cx).hypot(py - cy) - r),
+    );
+    fill_in(
+        canvas,
+        (cx - r, cy - r, cx + r, cy + r),
+        [1.0, 1.0, 1.0, 0.55],
+        |px, py| {
+            let (hx, hy) = (cx - 2.6, cy - 2.8);
+            0.5 - ((px - hx).hypot((py - hy) * 1.4) - 2.6)
+        },
+    );
+}
+
+/// A battery: an outline, the charge filled, a bolt while charging.
+fn battery(canvas: &mut Canvas, x: f32, cy: f32, percent: u8, charging: bool, colors: &Colors) {
+    let (w, h) = (22.0, 11.0);
+    let (x0, y0, x1, y1) = (x, cy - h / 2.0, x + w, cy + h / 2.0);
+    let mut outline = colors.text;
+    outline[3] *= 0.55;
+    fill_in(
+        canvas,
+        (x0 - 1.0, y0 - 1.0, x1 + 4.0, y1 + 1.0),
+        outline,
+        |px, py| {
+            let d = rounded_rect(px, py, x0, y0, x1, y1, 3.0);
+            let ring = 0.5 - (d.abs() - 0.6);
+            let nub = 0.5 - rounded_rect(px, py, x1 + 1.0, cy - 2.5, x1 + 2.8, cy + 2.5, 1.0);
+            ring.max(nub)
+        },
+    );
+    let level = f32::from(percent.min(100)) / 100.0;
+    let fill_to = x0 + 2.0 + (w - 4.0) * level;
+    let color = if percent <= 15 && !charging {
+        colors.danger
+    } else {
+        colors.text
+    };
+    fill_in(
+        canvas,
+        (x0 + 2.0, y0 + 2.0, fill_to, y1 - 2.0),
+        color,
+        |px, py| 0.5 - rounded_rect(px, py, x0 + 2.0, y0 + 2.0, fill_to, y1 - 2.0, 1.5),
+    );
+    if charging {
+        let mut bolt = colors.background;
+        bolt[3] = 1.0;
+        let (bx, by) = (x0 + w / 2.0, cy);
+        fill_in(
+            canvas,
+            (bx - 5.0, by - 6.0, bx + 5.0, by + 6.0),
+            bolt,
+            |px, py| {
+                let upper = (px - bx).abs() + (py - by + 2.0).abs() * 0.5 - 2.2;
+                0.5 - upper.min((px - bx + 1.0).abs() * 0.8 + (py - by - 3.0).abs() * 0.6 - 1.6)
+            },
+        );
+    }
+}
+
+/// A check mark for the chosen entry.
+fn tick_mark(canvas: &mut Canvas, cx: f32, cy: f32, color: [f32; 4]) {
+    let segment = |px: f32, py: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)| {
+        let (vx, vy, wx, wy) = (bx - ax, by - ay, px - ax, py - ay);
+        let t = ((wx * vx + wy * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+        (wx - vx * t).hypot(wy - vy * t) - 1.0
+    };
+    fill_in(
+        canvas,
+        (cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0),
+        color,
+        |px, py| {
+            let d = segment(px, py, (cx - 4.5, cy), (cx - 1.5, cy + 3.5)).min(segment(
+                px,
+                py,
+                (cx - 1.5, cy + 3.5),
+                (cx + 4.5, cy - 4.0),
+            ));
+            0.5 - d
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glass() -> Glass {
+        let mut glass = Glass::default();
+        glass.configure(
+            &ShellConfig {
+                style: ShellStyle::Glass,
+                ..ShellConfig::default()
+            },
+            vec![(Action::parse("close").expect("action"), "super+q".into())],
+            vec!["work".into()],
+        );
+        glass.set_output(1366, 768);
+        glass.tick(
+            Instant::now(),
+            Info {
+                app: Some("org.kde.dolphin".into()),
+                workspace: 1,
+                workspaces: 3,
+                layout: LayoutKind::Grid,
+            },
+        );
+        glass
+    }
+
+    #[test]
+    fn app_ids_become_names() {
+        assert_eq!(app_name("org.kde.dolphin"), "Dolphin");
+        assert_eq!(app_name("kitty"), "Kitty");
+        assert_eq!(app_name(""), "");
+    }
+
+    #[test]
+    fn every_menu_entry_runs_a_real_action() {
+        let glass = glass();
+        for title in glass.shown_titles() {
+            for item in glass.items(title) {
+                if let Some(Run::Action(text)) = &item.run {
+                    assert!(Action::parse(text).is_ok(), "{text} does not parse");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_menus_show_the_state_and_the_shortcuts() {
+        let glass = glass();
+        let layout = glass.items(Title::Layout);
+        let checked: Vec<_> = layout.iter().filter(|item| item.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].run, Some(Run::Action("layout grid".into())));
+        let spaces = glass.items(Title::Spaces);
+        assert!(spaces[1].checked, "the second space is the active one");
+        let close = glass
+            .items(Title::App)
+            .into_iter()
+            .find(|item| item.run == Some(Run::Action("close".into())))
+            .expect("a close entry");
+        assert!(close.chord.contains('Q'), "{}", close.chord);
+    }
+
+    #[test]
+    fn clicking_a_title_opens_its_menu_and_an_entry_runs() {
+        let mut glass = glass();
+        let now = Instant::now();
+        let (_, x0, x1) = glass.titles[3];
+        let title = Point::from((f64::from(x0 + x1) / 2.0, 10.0));
+        assert!(glass.press(title));
+        assert_eq!(glass.open, Some(Title::Layout));
+        glass.tick(now, glass.info.clone());
+        // The first entry: the first layout.
+        let (x, y, ..) = glass.menu_rect();
+        let row = Point::from((x + 40.0, y + f64::from(MENU_PAD + ROW / 2)));
+        assert!(glass.press(row));
+        let output = glass.release(row, now);
+        assert!(matches!(output, Some(GlassOutput::Action(_))), "{output:?}");
+        assert!(glass.open.is_none());
+    }
+
+    #[test]
+    fn shutting_down_asks_twice() {
+        let mut glass = glass();
+        let now = Instant::now();
+        glass.open_menu(Title::System);
+        glass.tick(now, glass.info.clone());
+        let index = glass
+            .items
+            .iter()
+            .position(|item| item.run == Some(Run::Power(MenuAction::PowerOff)))
+            .expect("shut down");
+        let (x, y, ..) = glass.menu_rect();
+        let top: i32 = glass.items[..index].iter().map(Item::height).sum();
+        let row = Point::from((x + 40.0, y + f64::from(MENU_PAD + top + ROW / 2)));
+        glass.press(row);
+        assert_eq!(glass.release(row, now), None);
+        glass.press(row);
+        assert_eq!(
+            glass.release(row, now),
+            Some(GlassOutput::Power(MenuAction::PowerOff))
+        );
+    }
+
+    #[test]
+    fn off_it_takes_nothing() {
+        let mut glass = Glass::default();
+        assert!(!glass.press(Point::from((10.0, 10.0))));
+        assert_eq!(glass.reserve(), (0, 0));
+        assert!(glass.next_wake(Instant::now()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+
+    /// Writes the bar with a menu open to `$VEYRON_PREVIEW/glass-bar.png`.
+    #[test]
+    #[ignore = "writes a picture; run with VEYRON_PREVIEW=<dir>"]
+    fn preview() {
+        let Some(dir) = std::env::var_os("VEYRON_PREVIEW") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("preview folder");
+        let mut glass = Glass::default();
+        glass.configure(
+            &ShellConfig {
+                style: ShellStyle::Glass,
+                ..ShellConfig::default()
+            },
+            [
+                ("close", "super+q"),
+                ("toggle-fullscreen", "super+f"),
+                ("toggle-floating", "super+shift+space"),
+                ("pip", "super+p"),
+            ]
+            .into_iter()
+            .map(|(action, chord)| (Action::parse(action).expect("action"), chord.to_string()))
+            .collect(),
+            vec![],
+        );
+        glass.set_output(900, 420);
+        let info = Info {
+            app: Some("org.kde.dolphin".into()),
+            workspace: 0,
+            workspaces: 4,
+            layout: LayoutKind::Scroll,
+        };
+        let now = Instant::now();
+        glass.tick(now, info.clone());
+        glass.open_menu(Title::App);
+        glass.hover = Some(1);
+        glass.tick(now, info);
+        // Compose: a wallpaper-like gradient, the bar, the menu.
+        let (w, h) = glass.output;
+        let mut scene = Canvas::new(w, h);
+        fill_in(
+            &mut scene,
+            (0.0, 0.0, w as f32, h as f32),
+            [1.0; 4],
+            |_, _| 1.0,
+        );
+        for y in 0..h {
+            for x in 0..w {
+                let t = x as f32 / w as f32;
+                let s = y as f32 / h as f32;
+                scene.blend(
+                    x,
+                    y,
+                    [0.18 + 0.5 * t, 0.22 + 0.2 * s, 0.55 - 0.2 * t, 1.0],
+                    1.0,
+                );
+            }
+        }
+        let paint = |scene: &mut Canvas,
+                     buffer: &mut MemoryRenderBuffer,
+                     (w, h): (i32, i32),
+                     at: (i32, i32)| {
+            let mut pixels = Vec::new();
+            let mut context = buffer.render();
+            let _ = context.draw(|memory| {
+                pixels.extend_from_slice(&memory[..(w * h * 4) as usize]);
+                Ok::<_, ()>(Vec::new())
+            });
+            drop(context);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    let px = &pixels[i..i + 4];
+                    let alpha = f32::from(px[3]) / 255.0;
+                    if alpha > 0.0 {
+                        let color = [
+                            f32::from(px[2]) / 255.0 / alpha,
+                            f32::from(px[1]) / 255.0 / alpha,
+                            f32::from(px[0]) / 255.0 / alpha,
+                            1.0,
+                        ];
+                        scene.blend(at.0 + x, at.1 + y, color, alpha);
+                    }
+                }
+            }
+        };
+        let (bar_size, menu_size) = (glass.bar_drawn, glass.menu_drawn);
+        let menu_at = (glass.menu_x - SHADOW, BAR + 2 - SHADOW);
+        paint(&mut scene, &mut glass.bar, bar_size, (0, 0));
+        paint(&mut scene, &mut glass.menu, menu_size, menu_at);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for pixel in scene.pixels.chunks(4) {
+            rgba.extend([pixel[2], pixel[1], pixel[0], 255]);
+        }
+        image::save_buffer(
+            dir.join("glass-bar.png"),
+            &rgba,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("save");
+    }
+}

@@ -1927,7 +1927,7 @@ pub fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     Some((total.saturating_sub(available), total))
 }
 
-fn read_battery() -> Option<(u8, bool)> {
+pub(super) fn read_battery() -> Option<(u8, bool)> {
     let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
