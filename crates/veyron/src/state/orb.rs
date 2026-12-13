@@ -22,7 +22,8 @@
 //! sleeps), and stops while a window is in fullscreen.
 
 mod dashboard;
-mod feeds;
+pub(super) mod feeds;
+pub(super) use dashboard::media_glyph;
 pub(super) mod icons;
 mod lamp;
 pub(super) mod launcher;

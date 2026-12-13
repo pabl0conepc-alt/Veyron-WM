@@ -131,6 +131,8 @@ pub struct Dock {
     icons: HashMap<String, Icon>,
     receiver: Option<Receiver<Message>>,
     scanned: bool,
+    /// The installed apps arrived: pinned ones not among them are left out.
+    apps_known: bool,
     running: Vec<String>,
     items: Vec<Item>,
     scales: Vec<Spring>,
@@ -165,6 +167,7 @@ impl Default for Dock {
             icons: HashMap::new(),
             receiver: None,
             scanned: false,
+            apps_known: false,
             running: Vec::new(),
             items: Vec::new(),
             scales: Vec::new(),
@@ -269,6 +272,7 @@ impl Dock {
             match receiver.try_recv() {
                 Ok(Message::Apps(apps)) => {
                     self.apps = apps;
+                    self.apps_known = true;
                     changed = true;
                 }
                 Ok(Message::Icon(name, icon)) => {
@@ -316,7 +320,7 @@ impl Dock {
         };
         for name in &self.pinned {
             let entry = entry_for(name);
-            if self.scanned && self.receiver.is_none() && entry.is_none() {
+            if self.apps_known && entry.is_none() {
                 // Not installed: left out once the apps are known.
                 continue;
             }
@@ -893,6 +897,7 @@ mod tests {
     fn dock() -> Dock {
         let mut dock = Dock {
             scanned: true,
+            apps_known: true,
             apps: vec![
                 entry("firefox", "Firefox"),
                 entry("kitty", "kitty"),

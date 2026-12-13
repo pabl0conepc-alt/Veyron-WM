@@ -609,6 +609,10 @@ pub struct Veyron {
     /// The full edition's other shell: menu bar, dock (`[shell] style`).
     #[cfg(feature = "orb-shell")]
     glass: glass::Glass,
+    /// Do not disturb (the glass shell's control centre): notifications
+    /// are not shown.
+    #[cfg(feature = "orb-shell")]
+    quiet: bool,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
@@ -925,6 +929,8 @@ impl Veyron {
             orb: orb::Orb::default(),
             #[cfg(feature = "orb-shell")]
             glass: glass::Glass::default(),
+            #[cfg(feature = "orb-shell")]
+            quiet: false,
             launcher: None,
             notifications: Notifications::default(),
             osd: osd::Osd::default(),
@@ -1839,6 +1845,7 @@ impl Veyron {
                     }
                 }
                 Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
+                Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
                 None => {}
             }
             self.needs_redraw = true;
@@ -2438,6 +2445,10 @@ impl Veyron {
 
     /// Show a notification unless `behavior.notifications` is off.
     fn notify(&mut self, title: &str, body: Option<&str>) {
+        #[cfg(feature = "orb-shell")]
+        if self.quiet {
+            return;
+        }
         if self.wm.config().behavior.notifications {
             self.notify_always(title, body);
         }
@@ -2490,6 +2501,9 @@ impl Veyron {
                 .map(|profile| profile.name.clone())
                 .collect();
             let shell = settings.shell.clone();
+            let osd = settings.osd.clone();
+            let dark = settings.theme.mode == veyron_core::ThemeMode::Dark;
+            self.glass.set_system(osd.backend, osd.max, dark);
             let was = self.glass.reserve();
             self.glass.configure(&shell, bindings, profiles);
             if self.glass.reserve() != was {

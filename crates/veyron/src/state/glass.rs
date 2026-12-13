@@ -22,6 +22,7 @@ use veyron_core::{
     Action, LayoutKind, Palette, ShellConfig, ShellStyle,
 };
 
+mod control;
 mod dock;
 
 use super::menu::{empty_buffer, local_time, Colors, MenuAction};
@@ -62,6 +63,8 @@ pub enum GlassOutput {
     Launch(veyron_core::DesktopEntry),
     /// Bring forward a window of this app (its app id).
     Focus(String),
+    /// Do not disturb on or off.
+    Quiet(bool),
 }
 
 /// The menus of the bar, left to right.
@@ -165,6 +168,13 @@ pub struct Glass {
     dock: dock::Dock,
     /// The dock holds the button (else the bar or a menu does).
     dock_held: bool,
+    control: control::ControlCentre,
+    control_buffer: MemoryRenderBuffer,
+    control_drawn: (i32, i32),
+    control_dirty: bool,
+    control_fade: Spring,
+    /// The control centre's button in the bar: left and right edges.
+    control_button: (i32, i32),
 }
 
 impl Default for Glass {
@@ -197,6 +207,12 @@ impl Default for Glass {
             stepped: None,
             dock: dock::Dock::default(),
             dock_held: false,
+            control: control::ControlCentre::default(),
+            control_buffer: empty_buffer(),
+            control_drawn: (0, 0),
+            control_dirty: true,
+            control_fade: Spring::new(0.0),
+            control_button: (0, 0),
         }
     }
 }
@@ -271,11 +287,22 @@ impl Glass {
         }
     }
 
+    /// The sound server and the highest level, for the sound slider; and
+    /// whether the theme is dark.
+    pub fn set_system(&mut self, backend: veyron_core::AudioBackend, max: u32, dark: bool) {
+        self.control.set_audio(backend, max);
+        if self.control.dark != dark {
+            self.control.dark = dark;
+            self.control_dirty = true;
+        }
+    }
+
     pub fn restyle(&mut self, palette: &Palette) {
         self.palette = Some(palette.clone());
         self.dock.restyle(self.colors());
         self.bar_dirty = true;
         self.menu_dirty = true;
+        self.control_dirty = true;
     }
 
     pub fn set_output(&mut self, width: i32, height: i32) {
@@ -513,6 +540,23 @@ impl Glass {
         if self.dock.tick(now, dt) {
             changed = true;
         }
+        if self.control.receive(now) {
+            self.control_dirty = true;
+        }
+        let shown = if self.control.open { 100.0 } else { 0.0 };
+        if !self.control_fade.is_settled(shown, &FADE) {
+            self.control_fade.step(shown, dt, &FADE);
+            if self.control_fade.is_settled(shown, &FADE) {
+                self.control_fade.set_position(shown);
+            }
+            changed = true;
+        }
+        if self.control_dirty && (self.control.open || self.control_fade.position() > 0.5) {
+            self.control_dirty = false;
+            let canvas = self.control.draw(&self.colors());
+            upload(&mut self.control_buffer, &mut self.control_drawn, &canvas);
+            changed = true;
+        }
         self.dock.prepare();
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE) {
@@ -540,12 +584,19 @@ impl Glass {
             return None;
         }
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
+        let shown = if self.control.open { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE)
+            || !self.control_fade.is_settled(shown, &FADE)
             || self.bar_dirty
             || self.menu_dirty
+            || (self.control_dirty && self.control.open)
             || self.dock.moving(now)
         {
             return Some(FRAME);
+        }
+        if self.control.open {
+            // The music and the system's answers.
+            return Some(Duration::from_millis(250));
         }
         if let Some(wait) = self.dock.next_wake(now) {
             return Some(wait);
@@ -610,6 +661,30 @@ impl Glass {
         self.bar_dirty = true;
     }
 
+    /// The control centre's box on screen (without its shadow).
+    fn control_rect(&self) -> (f64, f64, f64, f64) {
+        let (w, h) = self.control.size();
+        (
+            f64::from(self.output.0 - w - 8),
+            f64::from(BAR + 4),
+            f64::from(w),
+            f64::from(h),
+        )
+    }
+
+    fn control_point(&self, point: Point<f64, Logical>) -> (f64, f64) {
+        let (x, y, ..) = self.control_rect();
+        (point.x - x, point.y - y)
+    }
+
+    fn set_control(&mut self, open: bool, now: Instant) {
+        if open != self.control.open {
+            self.control.set_open(open, now);
+            self.control_dirty = true;
+            self.bar_dirty = true;
+        }
+    }
+
     fn close(&mut self) {
         if self.open.is_some() {
             self.open = None;
@@ -622,8 +697,9 @@ impl Glass {
 
     /// Escape: close the open menu. Returns whether one was open.
     pub fn escape(&mut self) -> bool {
-        let open = self.open.is_some();
+        let open = self.open.is_some() || self.control.open;
         self.close();
+        self.set_control(false, Instant::now());
         open
     }
 
@@ -633,6 +709,14 @@ impl Glass {
             return false;
         }
         let dock = self.dock.pointer_moved(point, now);
+        if self.control.open {
+            let inner = self.control_point(point);
+            if self.control.pointer_moved(inner) {
+                self.control_dirty = true;
+                return true;
+            }
+            return dock;
+        }
         if self.open.is_none() {
             return dock;
         }
@@ -656,6 +740,29 @@ impl Glass {
     pub fn press(&mut self, point: Point<f64, Logical>) -> bool {
         if !self.enabled() {
             return false;
+        }
+        let now = Instant::now();
+        let on_button = point.y >= 0.0
+            && point.y < f64::from(BAR)
+            && point.x >= f64::from(self.control_button.0)
+            && point.x < f64::from(self.control_button.1);
+        if on_button {
+            self.close();
+            let open = !self.control.open;
+            self.set_control(open, now);
+            return true;
+        }
+        if self.control.open {
+            let (x, y, w, h) = self.control_rect();
+            if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
+                if self.control.press(self.control_point(point)) {
+                    self.control_dirty = true;
+                }
+                return true;
+            }
+            // A click elsewhere only closes it.
+            self.set_control(false, now);
+            return true;
         }
         if let Some(title) = self.title_at(point) {
             if self.open == Some(title) {
@@ -689,11 +796,37 @@ impl Glass {
 
     /// Whether the shell holds the button.
     pub fn holding(&self) -> bool {
-        self.held.is_some() || self.dock_held
+        self.held.is_some() || self.dock_held || self.control.holding()
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if self.control.holding() {
+            let inner = self.control_point(point);
+            let output = self.control.release(inner);
+            self.control_dirty = true;
+            return match output? {
+                control::ControlOutput::Quiet(quiet) => Some(GlassOutput::Quiet(quiet)),
+                control::ControlOutput::Dark => {
+                    Action::parse("theme toggle").ok().map(GlassOutput::Action)
+                }
+                control::ControlOutput::Button(button) => {
+                    self.set_control(false, now);
+                    match button {
+                        control::Button::Layout => {
+                            Action::parse("layout-next").ok().map(GlassOutput::Action)
+                        }
+                        control::Button::Wallpaper => Action::parse("wallpaper-picker")
+                            .ok()
+                            .map(GlassOutput::Action),
+                        control::Button::Lock => Some(GlassOutput::Power(MenuAction::Lock)),
+                        control::Button::Settings => {
+                            Some(GlassOutput::Spawn("veyron-settings".into()))
+                        }
+                    }
+                }
+            };
+        }
         if std::mem::take(&mut self.dock_held) {
             return match self.dock.release(point, now)? {
                 dock::DockOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
@@ -819,7 +952,20 @@ impl Glass {
             colors.text,
             font.coverage,
         );
-        right -= when_w + 18;
+        right -= when_w + 10;
+        // The control centre's button: two switches.
+        let (b0, b1) = (right - 34, right);
+        if self.control.open {
+            let mut pill = colors.text;
+            pill[3] = 0.16;
+            let (a, b) = (b0 as f32 + 2.0, b1 as f32 - 2.0);
+            fill_in(&mut canvas, (a, 3.0, b, h - 3.0), pill, |px, py| {
+                0.5 - rounded_rect(px, py, a, 4.0, b, h - 4.0, 7.0)
+            });
+        }
+        switches(&mut canvas, (b0 + b1) as f32 / 2.0, h / 2.0, colors.text);
+        self.control_button = (b0, b1);
+        right = b0 - 8;
         if let Some((percent, charging)) = self.battery {
             let text = format!("{percent}%");
             let text_w = body.measure(&text);
@@ -966,6 +1112,21 @@ impl Glass {
         if !self.enabled() {
             return elements;
         }
+        let shown = (self.control_fade.position() / 100.0).clamp(0.0, 1.0);
+        if shown > 0.01 {
+            let (x, y, w, _) = self.control_rect();
+            // It grows a little out of its button as it fades in.
+            let scale = 0.96 + 0.04 * shown;
+            push(
+                &mut elements,
+                renderer,
+                &self.control_buffer,
+                Point::from((x - f64::from(SHADOW), y - f64::from(SHADOW))),
+                shown as f32,
+                Point::from((x + w, y)),
+                (scale, scale),
+            );
+        }
         let fade = (self.fade.position() / 100.0).clamp(0.0, 1.0) as f32;
         if fade > 0.01 {
             let origin = Point::from((f64::from(self.menu_x), f64::from(BAR)));
@@ -1068,6 +1229,23 @@ fn mark(canvas: &mut Canvas, cx: f32, cy: f32, colors: &Colors) {
         |px, py| {
             let (hx, hy) = (cx - 2.6, cy - 2.8);
             0.5 - ((px - hx).hypot((py - hy) * 1.4) - 2.6)
+        },
+    );
+}
+
+/// The control centre's button: two small switches, one on, one off.
+fn switches(canvas: &mut Canvas, cx: f32, cy: f32, ink: [f32; 4]) {
+    fill_in(
+        canvas,
+        (cx - 10.0, cy - 9.0, cx + 10.0, cy + 9.0),
+        ink,
+        |px, py| {
+            let pill = |y: f32| rounded_rect(px, py, cx - 8.0, y - 3.5, cx + 8.0, y + 3.5, 3.5);
+            let top =
+                (pill(cy - 4.5).abs() - 0.7).min((px - (cx + 4.0)).hypot(py - (cy - 4.5)) - 2.2);
+            let bottom =
+                (pill(cy + 4.5).abs() - 0.7).min((px - (cx - 4.0)).hypot(py - (cy + 4.5)) - 2.2);
+            0.5 - top.min(bottom)
         },
     );
 }
