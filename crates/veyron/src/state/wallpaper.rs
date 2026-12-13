@@ -110,6 +110,9 @@ enum Loaded {
         path: PathBuf,
         size: (i32, i32),
         result: Result<Pixels, String>,
+        /// The glass shell's frosted copy.
+        #[cfg(feature = "orb-shell")]
+        backdrop: Option<Backdrop>,
     },
     Thumb {
         scan: u64,
@@ -172,6 +175,20 @@ pub struct Wallpaper {
     /// The file chooser of the + button is open.
     adding: bool,
     last_tick: Instant,
+    /// The frosted copy of the picture, and how many times it changed.
+    #[cfg(feature = "orb-shell")]
+    backdrop: Option<Backdrop>,
+    #[cfg(feature = "orb-shell")]
+    backdrop_generation: u64,
+}
+
+#[cfg(feature = "orb-shell")]
+impl Wallpaper {
+    /// The frosted copy of the wallpaper on screen, and a number that
+    /// changes with it.
+    pub fn backdrop(&self) -> (u64, Option<&Backdrop>) {
+        (self.backdrop_generation, self.backdrop.as_ref())
+    }
 }
 
 impl Default for Wallpaper {
@@ -206,6 +223,10 @@ impl Default for Wallpaper {
             add_tile: empty_buffer(),
             adding: false,
             last_tick: Instant::now(),
+            #[cfg(feature = "orb-shell")]
+            backdrop: None,
+            #[cfg(feature = "orb-shell")]
+            backdrop_generation: 0,
         }
     }
 }
@@ -296,7 +317,15 @@ impl Wallpaper {
             .name("veyron-wallpaper".into())
             .spawn(move || {
                 let result = decode_cover(&path, size);
-                let _ = sender.send(Loaded::Wallpaper { path, size, result });
+                #[cfg(feature = "orb-shell")]
+                let backdrop = result.as_ref().ok().map(frost);
+                let _ = sender.send(Loaded::Wallpaper {
+                    path,
+                    size,
+                    result,
+                    #[cfg(feature = "orb-shell")]
+                    backdrop,
+                });
             });
         if spawned.is_err() {
             self.loads -= 1;
@@ -350,7 +379,13 @@ impl Wallpaper {
         while let Ok(loaded) = self.receiver.try_recv() {
             changed = true;
             match loaded {
-                Loaded::Wallpaper { path, size, result } => {
+                Loaded::Wallpaper {
+                    path,
+                    size,
+                    result,
+                    #[cfg(feature = "orb-shell")]
+                    backdrop,
+                } => {
                     self.loads = self.loads.saturating_sub(1);
                     if self.want.as_ref() != Some(&path) || size != self.output {
                         continue;
@@ -363,6 +398,11 @@ impl Wallpaper {
                             // A wave already running finishes at once.
                             if let Some((previous, _)) = self.incoming.take() {
                                 self.current = Some(previous);
+                            }
+                            #[cfg(feature = "orb-shell")]
+                            {
+                                self.backdrop = backdrop;
+                                self.backdrop_generation += 1;
                             }
                             self.incoming = Some((picture, now));
                         }
@@ -1297,6 +1337,116 @@ fn round_corners(pixels: &mut Pixels, radius: f32) {
                 *channel = (f32::from(*channel) * coverage).round() as u8;
             }
         }
+    }
+}
+
+/// A small, heavily blurred copy of the wallpaper: what the glass shell's
+/// panels show through their glass. One pixel stands for `FROST` × `FROST`
+/// of the screen.
+#[cfg(feature = "orb-shell")]
+#[derive(Debug, Clone)]
+pub struct Backdrop {
+    pub width: i32,
+    pub height: i32,
+    /// B G R A, opaque.
+    pub data: std::sync::Arc<[u8]>,
+}
+
+#[cfg(feature = "orb-shell")]
+pub const FROST: i32 = 8;
+
+#[cfg(feature = "orb-shell")]
+impl Backdrop {
+    /// The colour at screen point (`x`, `y`), smoothly in between pixels.
+    pub fn sample(&self, x: f32, y: f32) -> [f32; 4] {
+        let fx = (x / FROST as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let fy = (y / FROST as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let at = |x: i32, y: i32, channel: usize| {
+            f32::from(self.data[((y * self.width + x) * 4) as usize + channel]) / 255.0
+        };
+        let mut out = [0.0, 0.0, 0.0, 1.0];
+        // B G R in the buffer; R G B out.
+        for (index, channel) in [2usize, 1, 0].into_iter().enumerate() {
+            let top = at(x0, y0, channel) * (1.0 - tx) + at(x1, y0, channel) * tx;
+            let bottom = at(x0, y1, channel) * (1.0 - tx) + at(x1, y1, channel) * tx;
+            out[index] = top * (1.0 - ty) + bottom * ty;
+        }
+        out
+    }
+
+    pub fn buffer(&self) -> MemoryRenderBuffer {
+        MemoryRenderBuffer::from_slice(
+            &self.data,
+            Fourcc::Argb8888,
+            (self.width, self.height),
+            1,
+            Transform::Normal,
+            None,
+        )
+    }
+}
+
+/// The wallpaper, shrunk `FROST` times, blurred (three box passes, close
+/// to a gaussian) and a little more saturated, like frosted glass.
+#[cfg(feature = "orb-shell")]
+fn frost(pixels: &Pixels) -> Backdrop {
+    let (w, h) = (
+        (pixels.width + FROST - 1) / FROST,
+        (pixels.height + FROST - 1) / FROST,
+    );
+    let mut small = vec![[0.0f32; 3]; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0.0f32; 3];
+            let mut count = 0.0f32;
+            for sy in (y * FROST)..((y + 1) * FROST).min(pixels.height) {
+                for sx in (x * FROST)..((x + 1) * FROST).min(pixels.width) {
+                    let at = ((sy * pixels.width + sx) * 4) as usize;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += f32::from(pixels.data[at + channel]);
+                    }
+                    count += 1.0;
+                }
+            }
+            small[(y * w + x) as usize] = sum.map(|total| total / count.max(1.0));
+        }
+    }
+    let radius = 2i32;
+    for _ in 0..3 {
+        for horizontal in [true, false] {
+            let source = small.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = [0.0f32; 3];
+                    for step in -radius..=radius {
+                        let (sx, sy) = if horizontal {
+                            ((x + step).clamp(0, w - 1), y)
+                        } else {
+                            (x, (y + step).clamp(0, h - 1))
+                        };
+                        let pixel = source[(sy * w + sx) as usize];
+                        for channel in 0..3 {
+                            sum[channel] += pixel[channel];
+                        }
+                    }
+                    small[(y * w + x) as usize] = sum.map(|total| total / (2 * radius + 1) as f32);
+                }
+            }
+        }
+    }
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for [b, g, r] in small {
+        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
+        let saturate = |c: f32| (grey + (c - grey) * 1.25).clamp(0.0, 255.0) as u8;
+        data.extend_from_slice(&[saturate(b), saturate(g), saturate(r), 255]);
+    }
+    Backdrop {
+        width: w,
+        height: h,
+        data: data.into(),
     }
 }
 

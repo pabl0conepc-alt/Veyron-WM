@@ -22,10 +22,11 @@
 //! sleeps), and stops while a window is in fullscreen.
 
 mod dashboard;
-mod feeds;
-mod icons;
+pub(super) mod feeds;
+pub(super) use dashboard::media_glyph;
+pub(super) mod icons;
 mod lamp;
-mod launcher;
+pub(super) mod launcher;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1995,7 +1996,7 @@ impl Orb {
 }
 
 /// "seg" → "Seg".
-fn capitalize(word: &str) -> String {
+pub(super) fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -2116,7 +2117,7 @@ pub(super) fn upload(buffer: &mut MemoryRenderBuffer, size: &mut (i32, i32), can
 }
 
 /// A picture at `location`, faded to `alpha` and scaled around `origin`.
-fn push(
+pub(super) fn push(
     elements: &mut Vec<ZoomElement>,
     renderer: &mut GlesRenderer,
     buffer: &MemoryRenderBuffer,

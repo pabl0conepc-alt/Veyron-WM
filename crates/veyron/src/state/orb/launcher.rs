@@ -919,7 +919,7 @@ fn ink_square(canvas: &Canvas) -> (Canvas, i32) {
 }
 
 /// A placeholder icon: the app's initial on a disc.
-fn initial_tile(name: &str, colors: &Colors) -> Vec<u8> {
+pub(in crate::state) fn initial_tile(name: &str, colors: &Colors) -> Vec<u8> {
     let side = ICON_SIZE as i32;
     let mut canvas = Canvas::new(side, side);
     let center = side as f32 / 2.0;

@@ -784,7 +784,7 @@ fn segment(px: f32, py: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32), width: 
 }
 
 /// Previous, play or pause, next.
-fn media_glyph(
+pub(in crate::state) fn media_glyph(
     canvas: &mut Canvas,
     control: Control,
     playing: bool,

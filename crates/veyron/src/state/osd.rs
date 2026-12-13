@@ -691,6 +691,63 @@ fn apply(batch: &[Job]) -> Result<Reading, String> {
     }
 }
 
+/// The default output's level and mute, read now (the glass shell's
+/// control centre).
+#[cfg(feature = "orb-shell")]
+pub(super) fn read_volume(backend: AudioBackend) -> Option<Reading> {
+    match server(backend)? {
+        Server::PipeWire => {
+            parse_wpctl(&run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).ok()?)
+        }
+        Server::PulseAudio => {
+            const SINK: &str = "@DEFAULT_SINK@";
+            let percent = parse_pactl_volume(&run("pactl", &["get-sink-volume", SINK]).ok()?)?;
+            let muted =
+                parse_pactl_mute(&run("pactl", &["get-sink-mute", SINK]).ok()?).unwrap_or(false);
+            Some(Reading { percent, muted })
+        }
+    }
+}
+
+/// Set the default output's level (percent, already within the maximum)
+/// and bring the sound back; or flip mute.
+#[cfg(feature = "orb-shell")]
+pub(super) fn set_volume(backend: AudioBackend, level: Option<u32>, flip_mute: bool) {
+    let Some(server) = server(backend) else {
+        return;
+    };
+    let result = match server {
+        Server::PipeWire => {
+            const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+            let mut result = Ok(String::new());
+            if let Some(level) = level {
+                let value = format!("{:.2}", f64::from(level) / 100.0);
+                result = run("wpctl", &["set-volume", SINK, &value])
+                    .and_then(|_| run("wpctl", &["set-mute", SINK, "0"]));
+            }
+            if flip_mute {
+                result = run("wpctl", &["set-mute", SINK, "toggle"]);
+            }
+            result
+        }
+        Server::PulseAudio => {
+            const SINK: &str = "@DEFAULT_SINK@";
+            let mut result = Ok(String::new());
+            if let Some(level) = level {
+                result = run("pactl", &["set-sink-volume", SINK, &format!("{level}%")])
+                    .and_then(|_| run("pactl", &["set-sink-mute", SINK, "0"]));
+            }
+            if flip_mute {
+                result = run("pactl", &["set-sink-mute", SINK, "toggle"]);
+            }
+            result
+        }
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "volume");
+    }
+}
+
 /// `now` changed by `delta` percent, kept within 0 and `max`.
 fn clamp_level(now: u32, delta: i64, max: u32) -> u32 {
     (i64::from(now) + delta).clamp(0, i64::from(max)) as u32
