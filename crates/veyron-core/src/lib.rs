@@ -31,6 +31,7 @@ pub mod hotcorner;
 pub mod input;
 pub mod launcher;
 pub mod layout;
+pub mod logo;
 pub mod motion;
 #[cfg(feature = "overview")]
 pub mod overview;

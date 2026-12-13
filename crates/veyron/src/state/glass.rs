@@ -1779,6 +1779,53 @@ mod tests {
 mod preview {
     use super::*;
 
+    /// Writes the three logo styles on dark and light grounds, large and
+    /// small, to `$VEYRON_PREVIEW/logos.png`.
+    #[test]
+    #[ignore = "writes a picture; run with VEYRON_PREVIEW=<dir>"]
+    fn logos() {
+        use veyron_core::logo::{render, LogoStyle};
+        let Some(dir) = std::env::var_os("VEYRON_PREVIEW") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("preview folder");
+        let (big, small, pad) = (240u32, 32u32, 30u32);
+        let cell = big + small + 3 * pad;
+        let styles = [LogoStyle::Orb, LogoStyle::Halo, LogoStyle::Bloom];
+        let grounds = [[18u8, 18, 24], [236, 236, 240]];
+        let (w, h) = (cell * 3, (big + 2 * pad) * 2);
+        let mut sheet = image::RgbImage::new(w, h);
+        for (row, ground) in grounds.iter().enumerate() {
+            for x in 0..w {
+                for y in 0..big + 2 * pad {
+                    sheet.put_pixel(x, row as u32 * (big + 2 * pad) + y, image::Rgb(*ground));
+                }
+            }
+            for (column, style) in styles.iter().enumerate() {
+                let x0 = column as u32 * cell + pad;
+                let y0 = row as u32 * (big + 2 * pad) + pad;
+                for (size, dx, dy) in [(big, 0, 0), (small, big + pad, (big - small) / 2)] {
+                    let pixels = render(size, *style);
+                    for y in 0..size {
+                        for x in 0..size {
+                            let i = ((y * size + x) * 4) as usize;
+                            let a = f32::from(pixels[i + 3]) / 255.0;
+                            let at = (x0 + dx + x, y0 + dy + y);
+                            let under = sheet.get_pixel(at.0, at.1).0;
+                            let mix = |c: usize| {
+                                (f32::from(pixels[i + c]) * a + f32::from(under[c]) * (1.0 - a))
+                                    .round() as u8
+                            };
+                            sheet.put_pixel(at.0, at.1, image::Rgb([mix(0), mix(1), mix(2)]));
+                        }
+                    }
+                }
+            }
+        }
+        sheet.save(dir.join("logos.png")).expect("written");
+    }
+
     /// Writes the bar with a menu open to `$VEYRON_PREVIEW/glass-bar.png`.
     #[test]
     #[ignore = "writes a picture; run with VEYRON_PREVIEW=<dir>"]
