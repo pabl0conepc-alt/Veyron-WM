@@ -153,6 +153,12 @@ pub struct Dock {
     line: MemoryRenderBuffer,
     /// What each icon's size is heading for.
     targets: Vec<f64>,
+    /// How much the icons are magnified: 0 with the pointer away, 100 over
+    /// the dock. Only this eases; within it the sizes follow the pointer.
+    presence: Spring,
+    /// Where the magnification is centred (the last pointer x over the
+    /// dock, kept while it shrinks back).
+    focus: Option<f64>,
     /// 0: hidden below the edge, 100: shown.
     reveal: Spring,
     revealed_until: Option<Instant>,
@@ -187,6 +193,8 @@ impl Default for Dock {
             dot: empty_buffer(),
             line: empty_buffer(),
             targets: Vec::new(),
+            presence: Spring::new(0.0),
+            focus: None,
             reveal: Spring::new(100.0),
             revealed_until: None,
             fullscreen: false,
@@ -197,6 +205,20 @@ impl Default for Dock {
 
 /// Whether a desktop entry is the app `name` from `[shell] dock` or a
 /// window's app id: the same id, the id's last part, or the same name.
+/// How far to move the magnified layout so the spot at `focus` (in the
+/// layout at rest) stays under it: the same item, the same fraction across.
+fn anchor_shift(rest: &[(f64, f64)], magnified: &[(f64, f64)], focus: f64) -> f64 {
+    let index = rest
+        .iter()
+        .position(|(x, w)| focus < x + w)
+        .unwrap_or(rest.len().saturating_sub(1));
+    let (Some((rx, rw)), Some((mx, mw))) = (rest.get(index), magnified.get(index)) else {
+        return 0.0;
+    };
+    let fraction = ((focus - rx) / rw.max(1.0)).clamp(0.0, 1.0);
+    focus - (mx + fraction * mw)
+}
+
 fn matches(entry: &DesktopEntry, name: &str) -> bool {
     let name = name.trim().trim_end_matches(".desktop");
     let id = entry.app_id.trim_end_matches(".desktop");
@@ -440,9 +462,22 @@ impl Dock {
         (slots, left, shelf_w)
     }
 
+    /// The layout on screen. Magnified, it grows out from the pointer: the
+    /// spot under the pointer stays where it was at rest, so the icons do not
+    /// slide under it.
     fn layout(&self) -> (Vec<(f64, f64)>, f64, f64) {
         let scales: Vec<f64> = self.scales.iter().map(Spring::position).collect();
-        self.layout_with(&scales)
+        let (mut slots, mut left, width) = self.layout_with(&scales);
+        if let Some(focus) = self.focus {
+            let rest: Vec<f64> = vec![1.0; self.items.len()];
+            let (rest_slots, ..) = self.layout_with(&rest);
+            let shift = anchor_shift(&rest_slots, &slots, focus);
+            for slot in &mut slots {
+                slot.0 += shift;
+            }
+            left += shift;
+        }
+        (slots, left, width)
     }
 
     /// How far the dock has slid down out of view, in pixels.
@@ -570,23 +605,38 @@ impl Dock {
             // Let it fall back once the time is up.
             changed = true;
         }
-        // Each icon grows by how close the pointer is to its resting place.
+        // Each icon grows by how close the pointer is to its resting place,
+        // at once; only the magnification as a whole eases in and out.
         let rest: Vec<f64> = vec![1.0; self.items.len()];
         let (slots, left, width) = self.layout_with(&rest);
         let pointer = self
             .pointer
-            .filter(|point| self.magnify && self.reveal.position() > 50.0 && self.over(*point))
-            .filter(|point| point.x >= left && point.x < left + width);
+            .filter(|point| self.magnify && self.reveal.position() > 50.0 && self.over(*point));
+        if let Some(point) = pointer {
+            self.focus = Some(point.x.clamp(left, left + width - 1.0));
+        }
+        let presence = self.presence_target();
+        if !self.presence.is_settled(presence, &GROW) {
+            self.presence.step(presence, dt, &GROW);
+            if self.presence.is_settled(presence, &GROW) {
+                self.presence.set_position(presence);
+            }
+            changed = true;
+        }
+        let amount = (self.presence.position() / 100.0).max(0.0);
+        if amount <= 0.0 && pointer.is_none() {
+            self.focus = None;
+        }
         self.targets.resize(self.scales.len(), 1.0);
         for (index, scale) in self.scales.iter_mut().enumerate() {
-            let target = match pointer {
-                Some(point) if self.items[index].is_icon() => {
+            let target = match self.focus {
+                Some(focus) if self.items[index].is_icon() => {
                     let (x, w) = slots[index];
                     let center = x + (w - f64::from(GAP)) / 2.0;
-                    let distance = (point.x - center).abs() / (f64::from(self.size) * REACH);
+                    let distance = (focus - center).abs() / (f64::from(self.size) * REACH);
                     if distance < 1.0 {
                         let falloff = (distance * std::f64::consts::FRAC_PI_2).cos();
-                        1.0 + (MAGNIFY - 1.0) * falloff * falloff
+                        1.0 + (MAGNIFY - 1.0) * falloff * falloff * amount
                     } else {
                         1.0
                     }
@@ -594,11 +644,8 @@ impl Dock {
                 _ => 1.0,
             };
             self.targets[index] = target;
-            if !scale.is_settled(target, &GROW) {
-                scale.step(target, dt, &GROW);
-                if scale.is_settled(target, &GROW) {
-                    scale.set_position(target);
-                }
+            if (scale.position() - target).abs() > 1e-4 {
+                scale.set_position(target);
                 changed = true;
             }
         }
@@ -610,17 +657,25 @@ impl Dock {
         changed
     }
 
+    /// 100 with the pointer over the dock (and magnifying on), else 0.
+    fn presence_target(&self) -> f64 {
+        let over = self
+            .pointer
+            .is_some_and(|point| self.magnify && self.reveal.position() > 50.0 && self.over(point));
+        if over {
+            100.0
+        } else {
+            0.0
+        }
+    }
+
     /// Whether something moves (the loop then wakes every frame).
     pub fn moving(&self, now: Instant) -> bool {
         let reveal = self.shown_target(now);
         !self.reveal.is_settled(reveal, &SLIDE)
             || !self.hops.is_empty()
             || self.receiver.is_some()
-            || self
-                .scales
-                .iter()
-                .zip(&self.targets)
-                .any(|(scale, target)| !scale.is_settled(*target, &GROW))
+            || !self.presence.is_settled(self.presence_target(), &GROW)
     }
 
     /// When the hidden dock is due to leave.
@@ -758,12 +813,13 @@ impl Dock {
         if self.reveal.position() < 0.5 {
             return;
         }
+        // The ends are drawn again only once they have moved a frosted
+        // pixel: the blur hides less, and most frames of magnifying then
+        // cost no drawing.
         let (left, right, top) = self.ends();
-        let key = (
-            left.round() as i32,
-            right.round() as i32,
-            top.round() as i32,
-        );
+        let step = f64::from(FROST);
+        let snap = |value: f64| ((value / step).round() * step) as i32;
+        let key = (snap(left), snap(right), snap(top));
         if self.caps.as_ref().is_some_and(|(drawn, _)| *drawn == key) {
             return;
         }
@@ -889,18 +945,12 @@ impl Dock {
         let shadow = f64::from(SHADOW);
         let y = top - shadow;
         let stretch = (width - 2.0 * radius).max(1.0);
-        let caps = self.caps.as_ref().map(|(key, caps)| (*key, caps));
-        let (left_at, right_at, ends) = match caps {
-            Some((key, caps)) => (
-                Point::from((f64::from(key.0), f64::from(key.2))),
-                Point::from((f64::from(key.1), f64::from(key.2))),
-                [&caps[0], &caps[1]],
-            ),
-            None => (
-                Point::from((left - shadow, y)),
-                Point::from((left + radius + stretch, y)),
-                [&shelf[0], &shelf[2]],
-            ),
+        let caps = self.caps.as_ref().map(|(_, caps)| caps);
+        let left_at = Point::from((left - shadow, y));
+        let right_at = Point::from((left + radius + stretch, y));
+        let ends = match caps {
+            Some(caps) => [&caps[0], &caps[1]],
+            None => [&shelf[0], &shelf[2]],
         };
         push(
             &mut elements,
@@ -1100,6 +1150,28 @@ mod tests {
             dock.tick(now, 1.0 / 60.0);
         }
         assert!((dock.scales[0].position() - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_spot_under_the_pointer_stays_put_as_icons_grow() {
+        let mut dock = dock();
+        let now = Instant::now();
+        let (slots, _, _) = dock.layout();
+        let y = dock.shelf_top() + 20.0;
+        let x = slots[1].0 + 10.0;
+        dock.pointer_moved(Point::from((x, y)), now);
+        for _ in 0..120 {
+            dock.tick(now, 1.0 / 60.0);
+        }
+        let (grown, ..) = dock.layout();
+        let (left, width) = grown[1];
+        let fraction = (x - left) / width;
+        let rest_fraction = 10.0 / slots[1].1;
+        assert!(
+            (fraction - rest_fraction).abs() < 0.01,
+            "{fraction} vs {rest_fraction}"
+        );
+        assert!(dock.item_at(Point::from((x, y))) == Some(1));
     }
 
     #[test]
