@@ -347,6 +347,8 @@ enum KeyAction {
     /// A key for the glass shell's app grid.
     #[cfg(feature = "orb-shell")]
     Launchpad(glass::LaunchpadKey),
+    /// The wallpaper deck: move by this many cards (0: close it).
+    Picker(i32),
 }
 
 /// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
@@ -1553,6 +1555,32 @@ impl Veyron {
                 if data.lock.is_locked() {
                     return FilterResult::Forward;
                 }
+                // The open wallpaper deck takes the arrows (and h, l), Enter,
+                // space and Escape, as hyprquickpaper does.
+                if data.wallpaper.picker_open()
+                    && !modifiers.logo
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                {
+                    let step = match keysym.modified_sym().raw() {
+                        xkb::keysyms::KEY_Left
+                        | xkb::keysyms::KEY_Up
+                        | xkb::keysyms::KEY_h
+                        | xkb::keysyms::KEY_k => Some(-1),
+                        xkb::keysyms::KEY_Right
+                        | xkb::keysyms::KEY_Down
+                        | xkb::keysyms::KEY_l
+                        | xkb::keysyms::KEY_j => Some(1),
+                        xkb::keysyms::KEY_Escape
+                        | xkb::keysyms::KEY_Return
+                        | xkb::keysyms::KEY_KP_Enter
+                        | xkb::keysyms::KEY_space => Some(0),
+                        _ => None,
+                    };
+                    if let Some(step) = step {
+                        return FilterResult::Intercept(KeyAction::Picker(step));
+                    }
+                }
                 // The glass shell's app grid takes typing while it is open;
                 // chords with super, ctrl or alt still reach the bindings.
                 #[cfg(feature = "orb-shell")]
@@ -1655,6 +1683,16 @@ impl Veyron {
             Some(KeyAction::Launchpad(key)) => {
                 let output = self.glass.launchpad_key(key);
                 self.glass_output(output);
+                self.needs_redraw = true;
+            }
+            Some(KeyAction::Picker(0)) => {
+                self.picker_wanted = false;
+                self.needs_redraw = true;
+            }
+            Some(KeyAction::Picker(step)) => {
+                if let Some(path) = self.wallpaper.step(step) {
+                    self.save_wallpaper(&path);
+                }
                 self.needs_redraw = true;
             }
             None => {}

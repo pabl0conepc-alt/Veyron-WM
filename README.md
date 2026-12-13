@@ -705,13 +705,18 @@ The lite edition reads these keys and ignores them.
 ### Wallpaper
 
 Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the
-screen. While the menu is open, a picker sits at the bottom centre: a row of
-thumbnails that scrolls sideways with the wheel or by dragging. Click one and
+screen. The picker (the `wallpaper-picker` action) is a deck of tall,
+slanted cards across the screen, after
+[hyprquickpaper](https://github.com/iamsurjog/hyprquickpaper), over a
+darkened screen: at the bottom, or in the middle with the glass shell (its
+dock stays clear). It opens on the picture in use; the wheel or a drag
+scrolls it. Click a card, or walk the deck with the arrows (or `h`/`l`), and
 the new picture sweeps in as a wave from the top-right corner to the
-bottom-left one. The choice is written to `[wallpaper] image` in the config
-file, keeping everything else in it. The **+** tile at the end of the row opens a file
-chooser (`kdialog`, or `zenity`) and copies the pictures you pick into the
-first folder, so they join the row.
+bottom-left one; Enter, space or Escape put the deck away. The choice is
+written to `[wallpaper] image` in the config file, keeping everything else
+in it. The **+** card at the end opens a file chooser (`kdialog`, or
+`zenity`) and copies the pictures you pick into the first folder, so they
+join the deck.
 
 ```toml
 [wallpaper]

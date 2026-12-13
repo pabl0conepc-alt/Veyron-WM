@@ -1,6 +1,7 @@
-//! The wallpaper: a picture drawn behind the windows, a picker along the
-//! bottom of the screen, and a wave that sweeps the new picture in from the
-//! top-right corner to the bottom-left one.
+//! The wallpaper: a picture drawn behind the windows, a picker (a deck of
+//! tall, slanted cards across the screen, after hyprquickpaper), and a wave
+//! that sweeps the new picture in from the top-right corner to the
+//! bottom-left one.
 //!
 //! Pictures are decoded and scaled on worker threads, so a large PNG never
 //! stalls a frame. Picker thumbnails are cached under
@@ -21,7 +22,7 @@ use smithay::{
         renderer::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
+                solid::{SolidColorBuffer, SolidColorRenderElement},
                 Element, Id, Kind, RenderElement, UnderlyingStorage,
             },
             gles::{GlesError, GlesFrame, GlesRenderer},
@@ -35,22 +36,24 @@ use veyron_core::{motion::Spring, motion::SpringConfig, Palette, WallpaperConfig
 use super::{SceneElement, ZoomElement};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
-/// Thumbnail size in the picker.
-const THUMB: (i32, i32) = (176, 99);
-const THUMB_RADIUS: f32 = 10.0;
-const GAP: i32 = 10;
-const PAD: i32 = 12;
-const PANEL_RADIUS: f32 = 18.0;
-/// Space between the picker and the bottom of the screen.
+/// How many cards the deck shows across the screen.
+const ACROSS: i32 = 6;
+/// Each card leans: its top edge sits this part of its height to the right
+/// of its bottom edge.
+const SHEAR: f64 = 0.25;
+/// The deck's height, as a part of the screen's.
+const DECK_HEIGHT: f64 = 0.42;
+const GAP: i32 = 6;
+const PAD: i32 = 24;
+/// Space between the deck and the bottom of the screen (when it is not in
+/// the middle).
 const BOTTOM: i32 = 18;
-/// The picker never comes closer than this to the screen's sides.
-const SIDE: i32 = 40;
-/// How far the picker rises while it opens.
+/// How far the deck rises while it opens.
 const RISE: f64 = 36.0;
 /// A press that moved less than this is a click.
 const CLICK_SLOP: f64 = 6.0;
-/// Pixels scrolled per wheel notch.
-const NOTCH: f64 = (THUMB.0 + GAP) as f64;
+/// How dark the screen gets behind the open deck.
+const SCRIM: f32 = 0.35;
 
 /// The wave: duration, height of each strip, how far the top row leads the
 /// bottom one, and how much the front ripples (fractions of the width).
@@ -170,8 +173,14 @@ pub struct Wallpaper {
     panel_dirty: bool,
     ring: MemoryRenderBuffer,
     hover_ring: MemoryRenderBuffer,
-    /// The + button at the end of the row.
+    /// The + card at the end of the deck.
     add_tile: MemoryRenderBuffer,
+    /// The darkened screen behind the deck.
+    scrim: SolidColorBuffer,
+    /// A card whose picture is still loading (or could not be read).
+    blank: MemoryRenderBuffer,
+    /// The size the cards were made for: (width, height, slant).
+    made_for: (i32, i32, i32),
     /// The file chooser of the + button is open.
     adding: bool,
     /// Open in the middle of the screen (the glass shell keeps its dock
@@ -224,6 +233,9 @@ impl Default for Wallpaper {
             ring: empty_buffer(),
             hover_ring: empty_buffer(),
             add_tile: empty_buffer(),
+            scrim: SolidColorBuffer::new((1, 1), [0.0; 4]),
+            blank: empty_buffer(),
+            made_for: (0, 0, 0),
             adding: false,
             centered: false,
             last_tick: Instant::now(),
@@ -286,6 +298,13 @@ impl Wallpaper {
         }
         self.output = output;
         self.panel_dirty = true;
+        // The cards are cut for the screen: a new size needs new ones.
+        if self.made_for != self.card() {
+            self.scanned = false;
+            if self.open {
+                self.rescan();
+            }
+        }
         if let Some(path) = self.want.clone() {
             self.load(path);
         }
@@ -303,6 +322,43 @@ impl Wallpaper {
         if open && !self.scanned {
             self.rescan();
         }
+        // The deck opens on the picture in use, in the middle.
+        if open {
+            if let Some(index) = self.selected() {
+                self.scroll_target = self.centred_on(index);
+                self.scroll.set_position(self.scroll_target);
+            }
+        }
+    }
+
+    /// Whether the picker is open (it takes the arrows, Enter and Escape).
+    pub fn picker_open(&self) -> bool {
+        self.open
+    }
+
+    /// The picture in use, among the cards.
+    fn selected(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| Some(&entry.path) == self.want.as_ref())
+    }
+
+    /// The arrows: use the picture `delta` cards away at once (the deck
+    /// follows). Returns the picture to remember.
+    pub fn step(&mut self, delta: i32) -> Option<PathBuf> {
+        if !self.open || self.entries.is_empty() {
+            return None;
+        }
+        let last = self.entries.len() as i32 - 1;
+        let index = match self.selected() {
+            Some(index) => (index as i32 + delta).clamp(0, last),
+            None if delta < 0 => last,
+            None => 0,
+        } as usize;
+        let path = self.entries.get(index)?.path.clone();
+        self.scroll_target = self.centred_on(index);
+        self.select(path.clone());
+        Some(path)
     }
 
     /// A picture could not be loaded: the message, once.
@@ -362,12 +418,15 @@ impl Wallpaper {
         }
         let sender = self.sender.clone();
         let scan = self.scan;
+        let card = self.card();
+        self.made_for = card;
         self.loads += 1;
         let spawned = std::thread::Builder::new()
             .name("veyron-thumbs".into())
             .spawn(move || {
                 for (index, path) in paths.iter().enumerate() {
-                    let pixels = thumbnail(path);
+                    let pixels =
+                        thumbnail(path, (card.0, card.1)).map(|pixels| shear(&pixels, card.2));
                     if sender
                         .send(Loaded::Thumb {
                             scan,
@@ -449,9 +508,7 @@ impl Wallpaper {
                             .iter()
                             .position(|entry| copied.contains(&entry.path))
                         {
-                            let step = f64::from(THUMB.0 + GAP);
-                            self.scroll_target =
-                                (index as f64 * step).clamp(0.0, self.max_scroll());
+                            self.scroll_target = self.centred_on(index);
                         }
                     }
                 }
@@ -460,73 +517,89 @@ impl Wallpaper {
         changed
     }
 
-    /// The thumbnails and the + button after them.
-    fn content_width(&self) -> f64 {
-        let count = self.entries.len() as i32 + 1;
-        f64::from((count * (THUMB.0 + GAP) - GAP).max(0))
+    /// A card's width, height and slant (how far its top edge leans right).
+    fn card(&self) -> (i32, i32, i32) {
+        let (width, height) = self.output;
+        let h = ((f64::from(height) * DECK_HEIGHT).round() as i32).clamp(120, 520);
+        let w = ((width - 2 * PAD) / ACROSS - GAP).clamp(60, h);
+        let slant = (f64::from(h) * SHEAR).round() as i32;
+        (w, h, slant)
     }
 
-    /// The panel's width and its top-left corner when fully open.
-    fn panel_geometry(&self) -> (i32, Point<f64, Logical>) {
-        let (width, height) = self.output;
-        let content = self.content_width() as i32;
-        let wanted = if self.entries.is_empty() {
-            460
-        } else {
-            content + PAD * 2
-        };
-        let panel_width = wanted.min(width - SIDE * 2).max(THUMB.0 + PAD * 2);
-        let panel_height = THUMB.1 + PAD * 2;
-        let x = (width - panel_width) / 2;
-        let y = if self.centered {
-            (height - panel_height) / 2
-        } else {
-            height - BOTTOM - panel_height
-        };
-        (panel_width, Point::from((f64::from(x), f64::from(y))))
+    /// From one card to the next.
+    fn pitch(&self) -> f64 {
+        f64::from(self.card().0 + GAP)
+    }
+
+    /// The cards and the + card after them, slant included.
+    fn content_width(&self) -> f64 {
+        let (w, _, slant) = self.card();
+        let count = self.entries.len() as i32 + 1;
+        f64::from((count * (w + GAP) - GAP + slant).max(0))
     }
 
     fn max_scroll(&self) -> f64 {
-        let (panel_width, _) = self.panel_geometry();
-        (self.content_width() - f64::from(panel_width - PAD * 2)).max(0.0)
+        (self.content_width() - f64::from(self.output.0 - 2 * PAD)).max(0.0)
+    }
+
+    /// The scroll that puts card `index` in the middle of the screen.
+    fn centred_on(&self, index: usize) -> f64 {
+        let (w, _, slant) = self.card();
+        let middle = index as f64 * self.pitch() + f64::from(w + slant) / 2.0;
+        (middle - f64::from(self.output.0 - 2 * PAD) / 2.0).clamp(0.0, self.max_scroll())
     }
 
     fn progress(&self) -> f64 {
         (self.rise.position() / 100.0).clamp(0.0, 1.0)
     }
 
-    /// The panel's top-left corner now (it rises while opening).
-    fn panel_origin(&self) -> Point<f64, Logical> {
-        let (_, origin) = self.panel_geometry();
-        Point::from((origin.x, origin.y + RISE * (1.0 - self.progress())))
+    /// Where the first card's box starts: centred when the deck fits, else
+    /// scrolled.
+    fn deck_left(&self) -> f64 {
+        let content = self.content_width();
+        let room = f64::from(self.output.0 - 2 * PAD);
+        if content <= room {
+            (f64::from(self.output.0) - content) / 2.0
+        } else {
+            f64::from(PAD) - self.scroll.position()
+        }
+    }
+
+    /// The deck's top edge when fully open.
+    fn deck_top(&self) -> f64 {
+        let (_, h, _) = self.card();
+        let height = self.output.1;
+        f64::from(if self.centered {
+            (height - h) / 2
+        } else {
+            height - BOTTOM - h
+        })
     }
 
     fn on_panel(&self, point: Point<f64, Logical>) -> bool {
         if !self.open || self.progress() < 0.9 {
             return false;
         }
-        let (width, origin) = self.panel_geometry();
-        let height = f64::from(THUMB.1 + PAD * 2);
-        point.x >= origin.x
-            && point.y >= origin.y
-            && point.x < origin.x + f64::from(width)
-            && point.y < origin.y + height
+        let (_, h, _) = self.card();
+        let top = self.deck_top();
+        point.y >= top && point.y < top + f64::from(h)
     }
 
+    /// The card under `point`: a picture, or (one past the last) the +.
     fn thumb_at(&self, point: Point<f64, Logical>) -> Option<usize> {
         if !self.on_panel(point) {
             return None;
         }
-        let (_, origin) = self.panel_geometry();
-        let x = point.x - origin.x - f64::from(PAD) + self.scroll.position();
-        let y = point.y - origin.y - f64::from(PAD);
-        if x < 0.0 || y < 0.0 || y >= f64::from(THUMB.1) {
+        let (w, h, slant) = self.card();
+        let y = point.y - self.deck_top();
+        // The card's left edge at this height.
+        let lean = f64::from(slant) * (1.0 - y / f64::from(h));
+        let x = point.x - self.deck_left() - lean;
+        if x < 0.0 {
             return None;
         }
-        let step = f64::from(THUMB.0 + GAP);
-        let index = (x / step).floor() as usize;
-        // One past the last picture is the + button.
-        (x - index as f64 * step < f64::from(THUMB.0) && index <= self.entries.len())
+        let index = (x / self.pitch()).floor() as usize;
+        (x - index as f64 * self.pitch() < f64::from(w) && index <= self.entries.len())
             .then_some(index)
     }
 
@@ -612,7 +685,7 @@ impl Wallpaper {
             return false;
         }
         let delta = if notches != 0.0 {
-            notches * NOTCH
+            notches * self.pitch()
         } else {
             pixels
         };
@@ -671,48 +744,58 @@ impl Wallpaper {
     }
 
     /// The picker, front to back, for the top of the frame.
-    pub fn picker_elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
+    pub fn picker_elements(&mut self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
         let progress = self.progress();
         if progress <= 0.01 {
             return Vec::new();
         }
         let alpha = progress as f32;
-        let origin = self.panel_origin();
-        let mut elements = Vec::new();
-        let left = origin.x + f64::from(PAD);
-        let right = origin.x + f64::from(self.panel_size.0 - PAD);
-        let top = origin.y + f64::from(PAD);
-        let selected = self
-            .entries
-            .iter()
-            .position(|entry| Some(&entry.path) == self.want.as_ref());
-        // The + button after the last picture.
+        let (w, h, slant) = self.card();
+        let size = (w + slant, h);
+        let top = self.deck_top() + RISE * (1.0 - progress);
+        let left = self.deck_left();
+        let (right_edge, mut elements) = (f64::from(self.output.0), Vec::new());
+        let selected = self.selected();
+        let x_of = |index: usize| left + index as f64 * f64::from(w + GAP);
+        // The + card, and the words beside it while there are no pictures.
         {
             let index = self.entries.len();
-            let x = left + index as f64 * f64::from(THUMB.0 + GAP) - self.scroll.position();
+            let at = Point::from((x_of(index), top));
             if self.hovered == Some(index) {
-                let at = Point::from((x - 3.0, top - 3.0));
-                let size = (THUMB.0 + 6, THUMB.1 + 6);
+                if let Some(element) =
+                    clipped(renderer, &self.hover_ring, size, at, 0.0, right_edge, alpha)
+                {
+                    elements.push(element);
+                }
+            }
+            if let Some(element) =
+                clipped(renderer, &self.add_tile, size, at, 0.0, right_edge, alpha)
+            {
+                elements.push(element);
+            }
+            if self.entries.is_empty() {
+                let at = Point::from((
+                    x_of(index) + f64::from(w + slant + 16),
+                    top + f64::from(h - self.panel_size.1) / 2.0,
+                ));
                 if let Some(element) = clipped(
                     renderer,
-                    &self.hover_ring,
-                    size,
+                    &self.panel,
+                    self.panel_size,
                     at,
-                    left - 3.0,
-                    right + 3.0,
+                    0.0,
+                    right_edge,
                     alpha,
                 ) {
                     elements.push(element);
                 }
             }
-            let at = Point::from((x, top));
-            if let Some(element) = clipped(renderer, &self.add_tile, THUMB, at, left, right, alpha)
-            {
-                elements.push(element);
-            }
         }
         for (index, entry) in self.entries.iter().enumerate() {
-            let x = left + index as f64 * f64::from(THUMB.0 + GAP) - self.scroll.position();
+            let at = Point::from((x_of(index), top));
+            if at.x > right_edge || at.x + f64::from(size.0) < 0.0 {
+                continue;
+            }
             let ring = if selected == Some(index) {
                 Some(&self.ring)
             } else if self.hovered == Some(index) {
@@ -721,32 +804,34 @@ impl Wallpaper {
                 None
             };
             if let Some(ring) = ring {
-                let at = Point::from((x - 3.0, top - 3.0));
-                let size = (THUMB.0 + 6, THUMB.1 + 6);
-                if let Some(element) =
-                    clipped(renderer, ring, size, at, left - 3.0, right + 3.0, alpha)
-                {
+                if let Some(element) = clipped(renderer, ring, size, at, 0.0, right_edge, alpha) {
                     elements.push(element);
                 }
             }
-            if let Some(thumb) = &entry.thumb {
-                let at = Point::from((x, top));
-                if let Some(element) = clipped(renderer, thumb, THUMB, at, left, right, alpha) {
-                    elements.push(element);
-                }
+            // The other cards dim a little, so the chosen one stands out.
+            let dim = if selected.is_none() || selected == Some(index) {
+                1.0
+            } else {
+                0.82
+            };
+            let thumb = entry.thumb.as_ref().unwrap_or(&self.blank);
+            if let Some(element) = clipped(renderer, thumb, size, at, 0.0, right_edge, alpha * dim)
+            {
+                elements.push(element);
             }
         }
-        if let Ok(panel) = MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            origin.to_physical(1.0),
-            &self.panel,
-            Some(alpha),
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            elements.push(ZoomElement::from(SceneElement::from(panel)));
-        }
+        // The screen darkens behind the deck.
+        self.scrim
+            .update(self.output, [0.0, 0.0, 0.0, SCRIM * alpha]);
+        elements.push(ZoomElement::from(SceneElement::from(
+            SolidColorRenderElement::from_buffer(
+                &self.scrim,
+                Point::<i32, Physical>::from((0, 0)),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ),
+        )));
         elements
     }
 
@@ -834,29 +919,12 @@ impl Wallpaper {
 
     fn redraw_panel(&mut self) {
         self.panel_dirty = false;
-        let (panel_width, _) = self.panel_geometry();
-        let size = (panel_width, THUMB.1 + PAD * 2);
-        self.panel_size = size;
         let colors = self.colors;
-        let mut canvas = Canvas::new(size.0, size.1);
-        let (w, h) = (size.0 as f32, size.1 as f32);
-        for y in 0..size.1 {
-            for x in 0..size.0 {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let outer =
-                    (0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, PANEL_RADIUS)).clamp(0.0, 1.0);
-                if outer <= 0.0 {
-                    continue;
-                }
-                let inner = (0.5
-                    - rounded_rect(px, py, 1.0, 1.0, w - 1.0, h - 1.0, PANEL_RADIUS - 1.0))
-                .clamp(0.0, 1.0);
-                canvas.blend(x, y, colors.border, outer - inner);
-                canvas.blend(x, y, colors.background, inner);
-            }
-        }
+        let (w, h, slant) = self.card();
+        // Beside the + card while there are no pictures.
+        self.panel_size = (1, 1);
+        self.panel = empty_buffer();
         if self.entries.is_empty() {
-            // Beside the + button.
             if let Some(font) = font() {
                 let face = &font.faces[0];
                 let pt = crate::notify::portuguese();
@@ -865,38 +933,54 @@ impl Wallpaper {
                 } else {
                     "Add pictures with +"
                 };
-                let left = PAD + THUMB.0 + GAP + 6;
-                let text = ellipsize(face, text, size.0 - left - PAD);
-                let baseline = (size.1 + face.ascent) / 2 - 2;
-                canvas.text(face, &text, left, baseline, colors.muted, font.coverage);
+                let text = ellipsize(face, text, 360);
+                let size = (face.measure(&text) + 24, face.line_height + 16);
+                let mut canvas = Canvas::new(size.0, size.1);
+                let (cw, ch) = (size.0 as f32, size.1 as f32);
+                let mut back = colors.background;
+                back[3] = 0.9;
+                for y in 0..size.1 {
+                    for x in 0..size.0 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let inside = (0.5 - rounded_rect(px, py, 0.0, 0.0, cw, ch, ch / 2.0))
+                            .clamp(0.0, 1.0);
+                        canvas.blend(x, y, back, inside);
+                    }
+                }
+                let baseline = (size.1 - face.line_height) / 2 + face.ascent;
+                canvas.text(face, &text, 12, baseline, colors.text, font.coverage);
+                self.panel_size = size;
+                self.panel = buffer_from(&canvas);
             }
         }
-        self.add_tile = buffer_from(&add_tile(&colors));
-        self.panel = buffer_from(&canvas);
-        self.ring = ring(colors.accent, 2.5);
+        self.add_tile = shear(&canvas_pixels(&add_tile(&colors, (w, h), true)), slant).buffer();
+        self.blank = shear(&canvas_pixels(&add_tile(&colors, (w, h), false)), slant).buffer();
+        self.ring = ring(colors.accent, (w, h, slant), 4.0);
         let mut hover = colors.text;
-        hover[3] = 0.5;
-        self.hover_ring = ring(hover, 1.5);
+        hover[3] = 0.6;
+        self.hover_ring = ring(hover, (w, h, slant), 2.0);
     }
 }
 
-/// The + button: a thumbnail-sized tile with a plus in the middle.
-fn add_tile(colors: &Colors) -> Canvas {
-    let mut canvas = Canvas::new(THUMB.0, THUMB.1);
-    let (w, h) = (THUMB.0 as f32, THUMB.1 as f32);
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let (arm, thick) = (15.0, 3.2);
-    // A faint tile of the text colour, so it reads in light and dark themes.
-    let mut tile_color = colors.text;
-    tile_color[3] = 0.08;
-    for y in 0..THUMB.1 {
-        for x in 0..THUMB.0 {
+/// The + card: a card-sized tile with a plus in the middle (or, without
+/// it, the card of a picture still loading).
+fn add_tile(colors: &Colors, (width, height): (i32, i32), plus_sign: bool) -> Canvas {
+    let mut canvas = Canvas::new(width, height);
+    let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
+    let (arm, thick) = (18.0, 3.6);
+    // A dark tile with a faint edge, so it reads over any wallpaper.
+    let mut tile_color = colors.background;
+    tile_color[3] = 0.82;
+    let mut edge = colors.text;
+    edge[3] = 0.25;
+    for y in 0..height {
+        for x in 0..width {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let tile = (0.5 - rounded_rect(px, py, 0.0, 0.0, w, h, THUMB_RADIUS)).clamp(0.0, 1.0);
-            if tile <= 0.0 {
-                continue;
+            canvas.blend(x, y, tile_color, 1.0);
+            let border = x < 2 || y < 2 || x >= width - 2 || y >= height - 2;
+            if border {
+                canvas.blend(x, y, edge, 1.0);
             }
-            canvas.blend(x, y, tile_color, tile);
             let across = 0.5
                 - rounded_rect(
                     px,
@@ -905,7 +989,7 @@ fn add_tile(colors: &Colors) -> Canvas {
                     cy - thick / 2.0,
                     cx + arm,
                     cy + thick / 2.0,
-                    1.6,
+                    1.8,
                 );
             let down = 0.5
                 - rounded_rect(
@@ -915,15 +999,58 @@ fn add_tile(colors: &Colors) -> Canvas {
                     cy - arm,
                     cx + thick / 2.0,
                     cy + arm,
-                    1.6,
+                    1.8,
                 );
             let plus = across.max(down).clamp(0.0, 1.0);
-            if plus > 0.0 {
-                canvas.blend(x, y, colors.text, plus * tile);
+            if plus_sign && plus > 0.0 {
+                canvas.blend(x, y, colors.text, plus);
             }
         }
     }
     canvas
+}
+
+/// A canvas's pixels as a picture (both B G R A, premultiplied).
+fn canvas_pixels(canvas: &Canvas) -> Pixels {
+    Pixels {
+        width: canvas.width,
+        height: canvas.height,
+        data: canvas.pixels.clone(),
+    }
+}
+
+/// Lean a picture: each row moves right by `slant` × its height above the
+/// bottom, so the rectangle becomes a parallelogram `slant` wider. Rows are
+/// resampled, so the slanted edges stay smooth.
+fn shear(source: &Pixels, slant: i32) -> Pixels {
+    let (w, h) = (source.width, source.height.max(1));
+    let width = w + slant.max(0);
+    let mut data = vec![0u8; (width * h * 4) as usize];
+    let pixel = |x: i64, y: i32| -> [f32; 4] {
+        if x < 0 || x >= i64::from(w) {
+            return [0.0; 4];
+        }
+        let index = ((i64::from(y) * i64::from(w) + x) * 4) as usize;
+        std::array::from_fn(|c| f32::from(source.data[index + c]))
+    };
+    for y in 0..h {
+        let lean = f64::from(slant) * (1.0 - (f64::from(y) + 0.5) / f64::from(h));
+        for x in 0..width {
+            let at = f64::from(x) - lean;
+            let left = at.floor();
+            let t = (at - left) as f32;
+            let (a, b) = (pixel(left as i64, y), pixel(left as i64 + 1, y));
+            let index = ((y * width + x) * 4) as usize;
+            for c in 0..4 {
+                data[index + c] = (a[c] * (1.0 - t) + b[c] * t).round() as u8;
+            }
+        }
+    }
+    Pixels {
+        width,
+        height: h,
+        data,
+    }
 }
 
 /// Ask for pictures with the first file chooser installed. An empty list
@@ -1098,31 +1225,20 @@ fn buffer_from(canvas: &Canvas) -> MemoryRenderBuffer {
     )
 }
 
-/// A rounded outline around a thumbnail.
-fn ring(color: [f32; 4], stroke: f32) -> MemoryRenderBuffer {
-    let (w, h) = (THUMB.0 + 6, THUMB.1 + 6);
+/// The outline drawn over a chosen (or hovered) card, slanted like it.
+fn ring(color: [f32; 4], (w, h, slant): (i32, i32, i32), stroke: f32) -> MemoryRenderBuffer {
     let mut canvas = Canvas::new(w, h);
-    let radius = THUMB_RADIUS + 3.0;
     for y in 0..h {
         for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let outer =
-                (0.5 - rounded_rect(px, py, 0.0, 0.0, w as f32, h as f32, radius)).clamp(0.0, 1.0);
-            let inner = (0.5
-                - rounded_rect(
-                    px,
-                    py,
-                    stroke,
-                    stroke,
-                    w as f32 - stroke,
-                    h as f32 - stroke,
-                    radius - stroke,
-                ))
-            .clamp(0.0, 1.0);
-            canvas.blend(x, y, color, outer - inner);
+            let edge = px.min(py).min(w as f32 - px).min(h as f32 - py);
+            let amount = (stroke + 0.5 - edge).clamp(0.0, 1.0);
+            if amount > 0.0 {
+                canvas.blend(x, y, color, amount);
+            }
         }
     }
-    buffer_from(&canvas)
+    shear(&canvas_pixels(&canvas), slant).buffer()
 }
 
 /// One row of the wave: a slice of the new picture. Each row needs its own
@@ -1191,10 +1307,8 @@ impl RenderElement<GlesRenderer> for Strip {
 #[derive(Debug, Clone, Copy)]
 struct Colors {
     background: [f32; 4],
-    border: [f32; 4],
     accent: [f32; 4],
     text: [f32; 4],
-    muted: [f32; 4],
 }
 
 impl Colors {
@@ -1206,10 +1320,8 @@ impl Colors {
         let text = role("on_surface", [0.9, 0.88, 0.91, 1.0]);
         Self {
             background,
-            border: role("outline_variant", [0.3, 0.3, 0.33, 1.0]),
             accent: role("primary", [0.81, 0.74, 1.0, 1.0]),
             text,
-            muted: role("on_surface_variant", text),
         }
     }
 }
@@ -1301,16 +1413,16 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// A thumbnail with rounded corners: from the cache, or decoded and cached.
-fn thumbnail(path: &Path) -> Option<Pixels> {
+fn thumbnail(path: &Path, size: (i32, i32)) -> Option<Pixels> {
     use std::hash::{Hash, Hasher};
     let meta = std::fs::metadata(path).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);
     meta.len().hash(&mut hasher);
     meta.modified().ok().hash(&mut hasher);
-    THUMB.hash(&mut hasher);
+    size.hash(&mut hasher);
     let cached = cache_dir().map(|dir| dir.join(format!("{:016x}.bgra", hasher.finish())));
-    let expected = (THUMB.0 * THUMB.1 * 4) as usize;
+    let expected = (size.0 * size.1 * 4) as usize;
     let data = match cached
         .as_ref()
         .and_then(|file| std::fs::read(file).ok())
@@ -1318,7 +1430,7 @@ fn thumbnail(path: &Path) -> Option<Pixels> {
     {
         Some(data) => data,
         None => {
-            let pixels = decode_cover(path, THUMB).ok()?;
+            let pixels = decode_cover(path, size).ok()?;
             if let Some(file) = &cached {
                 if let Some(dir) = file.parent() {
                     let _ = std::fs::create_dir_all(dir);
@@ -1328,31 +1440,11 @@ fn thumbnail(path: &Path) -> Option<Pixels> {
             pixels.data
         }
     };
-    let mut pixels = Pixels {
-        width: THUMB.0,
-        height: THUMB.1,
+    Some(Pixels {
+        width: size.0,
+        height: size.1,
         data,
-    };
-    round_corners(&mut pixels, THUMB_RADIUS);
-    Some(pixels)
-}
-
-fn round_corners(pixels: &mut Pixels, radius: f32) {
-    let (w, h) = (pixels.width as f32, pixels.height as f32);
-    for y in 0..pixels.height {
-        for x in 0..pixels.width {
-            let coverage = (0.5
-                - rounded_rect(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, w, h, radius))
-            .clamp(0.0, 1.0);
-            if coverage >= 1.0 {
-                continue;
-            }
-            let index = ((y * pixels.width + x) * 4) as usize;
-            for channel in &mut pixels.data[index..index + 4] {
-                *channel = (f32::from(*channel) * coverage).round() as u8;
-            }
-        }
-    }
+    })
 }
 
 /// A small, heavily blurred copy of the wallpaper: what the glass shell's
@@ -1566,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plus_button_sits_after_the_last_picture() {
+    fn the_plus_card_sits_after_the_last_picture_and_cards_lean() {
         let mut wallpaper = Wallpaper::default();
         wallpaper.set_output(1366, 768);
         wallpaper.entries = (0..3)
@@ -1577,17 +1669,69 @@ mod tests {
             .collect();
         wallpaper.open = true;
         wallpaper.rise.set_position(100.0);
-        let (_, origin) = wallpaper.panel_geometry();
-        let step = f64::from(THUMB.0 + GAP);
-        let y = origin.y + f64::from(PAD + THUMB.1 / 2);
-        let x = |slot: f64| origin.x + f64::from(PAD) + slot * step + 20.0;
-        assert_eq!(wallpaper.thumb_at((x(2.0), y).into()), Some(2));
+        let (w, h, slant) = wallpaper.card();
+        assert!(h > w, "tall cards");
+        let pitch = wallpaper.pitch();
+        let left = wallpaper.deck_left();
+        let top = wallpaper.deck_top();
+        // Near the bottom the card starts at its box; near the top, `slant`
+        // further right.
+        let bottom = top + f64::from(h) - 1.0;
+        let high = top + 1.0;
+        let x = |slot: f64| left + slot * pitch + 10.0;
+        assert_eq!(wallpaper.thumb_at((x(2.0), bottom).into()), Some(2));
         assert_eq!(
-            wallpaper.thumb_at((x(3.0), y).into()),
-            Some(3),
-            "the + button"
+            wallpaper.thumb_at((x(2.0), high).into()),
+            Some(1),
+            "leans right"
         );
-        assert_eq!(wallpaper.content_width(), 4.0 * step - f64::from(GAP));
+        assert_eq!(
+            wallpaper.thumb_at((x(3.0), bottom).into()),
+            Some(3),
+            "the + card"
+        );
+        assert_eq!(
+            wallpaper.content_width(),
+            4.0 * pitch - f64::from(GAP) + f64::from(slant)
+        );
+    }
+
+    #[test]
+    fn the_arrows_walk_the_deck_and_use_each_picture() {
+        let mut wallpaper = Wallpaper::default();
+        wallpaper.set_output(1366, 768);
+        wallpaper.entries = (0..3)
+            .map(|i| Entry {
+                path: PathBuf::from(format!("/w/{i}.png")),
+                thumb: None,
+            })
+            .collect();
+        wallpaper.open = true;
+        wallpaper.want = Some(PathBuf::from("/w/1.png"));
+        assert_eq!(wallpaper.step(1), Some(PathBuf::from("/w/2.png")));
+        assert_eq!(
+            wallpaper.step(1),
+            Some(PathBuf::from("/w/2.png")),
+            "stops at the end"
+        );
+        assert_eq!(wallpaper.step(-2), Some(PathBuf::from("/w/0.png")));
+    }
+
+    #[test]
+    fn a_slanted_card_is_wider_by_its_slant_and_clear_in_the_corners() {
+        let source = Pixels {
+            width: 10,
+            height: 8,
+            data: vec![255; 10 * 8 * 4],
+        };
+        let leaned = shear(&source, 4);
+        assert_eq!((leaned.width, leaned.height), (14, 8));
+        // Top left is empty, bottom right is empty, the middle is full.
+        assert_eq!(leaned.data[3], 0);
+        let last = ((8 * 14) - 1) * 4;
+        assert_eq!(leaned.data[last + 3], 0);
+        let middle = ((4 * 14) + 7) * 4;
+        assert_eq!(leaned.data[middle + 3], 255);
     }
 
     #[test]
