@@ -920,7 +920,7 @@ impl Start {
         // The footer: a band with the user and the power button.
         let footer = at(Rect::new(0.0, h - FOOTER_H, w, FOOTER_H));
         let band = Rect::new(footer.x, footer.y, footer.w, footer.h);
-        fill_bottom(&mut canvas, band, radius::LARGE, with_alpha(ink.text, 0.04));
+        kit::fill_bottom(&mut canvas, band, radius::LARGE, with_alpha(ink.text, 0.04));
         fill_rounded(
             &mut canvas,
             Rect::new(footer.x, footer.y, footer.w, 1.0),
@@ -1107,32 +1107,6 @@ impl Start {
     pub fn canvas_origin(&self) -> (f32, f32) {
         let rect = self.rect();
         (rect.x - MARGIN, rect.y - MARGIN)
-    }
-}
-
-/// Fill `rect` with the bottom corners rounded (the footer of a panel).
-fn fill_bottom(canvas: &mut Canvas, rect: Rect, corner: f32, color: [f32; 4]) {
-    // A rounded rectangle taller than the band, cut at the band's top.
-    let tall = Rect::new(rect.x, rect.y - corner * 2.0, rect.w, rect.h + corner * 2.0);
-    let (x0, y0) = (rect.x.floor() as i32, rect.y.floor() as i32);
-    let (x1, y1) = (rect.right().ceil() as i32, rect.bottom().ceil() as i32);
-    for y in y0.max(0)..y1.min(canvas.height) {
-        for x in x0.max(0)..x1.min(canvas.width) {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = crate::ui::rounded_rect(
-                px,
-                py,
-                tall.x,
-                tall.y,
-                tall.right(),
-                tall.bottom(),
-                corner,
-            );
-            let coverage = (0.5 - d).clamp(0.0, 1.0);
-            if coverage > 0.0 {
-                canvas.blend(x, y, color, coverage);
-            }
-        }
     }
 }
 

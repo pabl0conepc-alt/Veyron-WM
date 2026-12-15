@@ -650,7 +650,14 @@ fn speaker(canvas: &mut Canvas, cx: f32, cy: f32, color: [f32; 4]) {
 }
 
 /// A small battery lying on its side, filled to its charge.
-fn battery(canvas: &mut Canvas, x: f32, cy: f32, percent: u8, charging: bool, ink: &Ink) {
+pub(super) fn battery(
+    canvas: &mut Canvas,
+    x: f32,
+    cy: f32,
+    percent: u8,
+    charging: bool,
+    ink: &Ink,
+) {
     let body = Rect::new(x, cy - 5.5, 22.0, 11.0);
     kit::stroke_rounded(canvas, body, 3.0, 1.2, with_alpha(ink.text, 0.8));
     fill_rounded(

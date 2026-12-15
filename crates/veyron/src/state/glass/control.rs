@@ -5,6 +5,10 @@
 //! a row of Veyron's own buttons (the next layout, the wallpaper, lock, the
 //! settings).
 //!
+//! In the Fluent shell the same panel opens over the taskbar's tray with
+//! its own look: a grid of buttons, the sliders and a footer with the
+//! battery, the lock and the settings.
+//!
 //! Reading and changing the system runs on one worker thread: requests
 //! that pile up while one runs become one (a slider dragged fast sends only
 //! its last value), and the panel only shows answers.
@@ -20,7 +24,9 @@ use veyron_core::AudioBackend;
 use super::super::menu::Colors;
 use super::super::orb::feeds::{Control as MediaControl, Feeds};
 use super::super::orb::{fill_in, Cached};
-use super::{glass_panel_over, Through, SHADOW};
+use super::{glass_panel_over, paint_through, Through, SHADOW};
+use crate::ui::kit::{self, fill_rounded, Interaction, Rect};
+use crate::ui::tokens::{mix, radius, with_alpha, Elevation, Ink};
 use crate::ui::{ellipsize, font, rounded_rect, Canvas};
 
 /// The panel's inner width, its padding and the space between tiles.
@@ -32,6 +38,20 @@ const SLIDER_H: i32 = 66;
 const MEDIA_H: i32 = 66;
 const BUTTON_H: i32 = 74;
 const RADIUS: f32 = 16.0;
+
+/// Fluent's panel: its width, the room for its shadow, padding, gaps,
+/// a grid button and its name under it, a slider row and the footer.
+pub const FLUENT_WIDTH: i32 = 360;
+pub const FLUENT_MARGIN: i32 = 28;
+const F_PAD: i32 = 20;
+const F_GAP: i32 = 12;
+const F_TILE: i32 = 48;
+const F_LABEL: i32 = 28;
+const F_SLIDER: i32 = 40;
+const F_FOOTER: i32 = 56;
+const F_ICON_BUTTON: i32 = 36;
+/// Room at each end of a Fluent slider: the icon and the number.
+const F_SLIDER_END: i32 = 44;
 
 /// What the system says.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -120,6 +140,10 @@ pub struct ControlCentre {
     background: Option<Cached>,
     /// The layout the background was drawn for.
     drawn_for: Vec<(Target, (i32, i32, i32, i32))>,
+    /// Fluent's look and layout.
+    pub fluent: bool,
+    /// The battery's charge and whether it charges, for Fluent's footer.
+    pub battery: Option<(u8, bool)>,
 }
 
 impl Default for ControlCentre {
@@ -139,6 +163,8 @@ impl Default for ControlCentre {
             hover: None,
             background: None,
             drawn_for: Vec::new(),
+            fluent: false,
+            battery: None,
         }
     }
 }
@@ -390,6 +416,9 @@ impl ControlCentre {
     /// Every part of the panel and its box, relative to the panel's inner
     /// top-left corner.
     fn layout(&self) -> Vec<(Target, (i32, i32, i32, i32))> {
+        if self.fluent {
+            return self.fluent_layout();
+        }
         let column = (WIDTH - 2 * PAD - GAP) / 2;
         let mut parts = Vec::new();
         let mut y = PAD;
@@ -432,8 +461,71 @@ impl ControlCentre {
         parts
     }
 
+    /// Fluent: the toggles and the layout and wallpaper buttons in a grid
+    /// of three, the sliders, the music, and the footer's buttons.
+    fn fluent_layout(&self) -> Vec<(Target, (i32, i32, i32, i32))> {
+        let full = FLUENT_WIDTH - 2 * F_PAD;
+        let column = (full - 2 * F_GAP) / 3;
+        let pitch = F_TILE + F_LABEL + 6;
+        let mut grid: Vec<Target> = self.toggles().into_iter().map(Target::Tile).collect();
+        grid.push(Target::Button(Button::Layout));
+        grid.push(Target::Button(Button::Wallpaper));
+        let mut parts = Vec::new();
+        for (index, target) in grid.iter().enumerate() {
+            let x = F_PAD + (index as i32 % 3) * (column + F_GAP);
+            let y = F_PAD + (index as i32 / 3) * pitch;
+            parts.push((*target, (x, y, column, F_TILE + F_LABEL)));
+        }
+        let rows = grid.len().div_ceil(3) as i32;
+        let mut y = F_PAD + rows * pitch - 6 + 10;
+        if self.status.brightness.is_some() {
+            parts.push((Target::Brightness, (F_PAD, y, full, F_SLIDER)));
+            y += F_SLIDER + 4;
+        }
+        parts.push((Target::Volume, (F_PAD, y, full, F_SLIDER)));
+        y += F_SLIDER + F_GAP;
+        if self.feeds.media.is_some() {
+            for (slot, control) in [
+                MediaControl::Previous,
+                MediaControl::PlayPause,
+                MediaControl::Next,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = F_PAD + full - 8 - 3 * 40 + slot as i32 * 40;
+                parts.push((Target::Media(control), (x, y + (MEDIA_H - 36) / 2, 36, 36)));
+            }
+            y += MEDIA_H + F_GAP;
+        }
+        // The footer, under a line: its buttons at the right end.
+        let footer = y + 4;
+        for (slot, button) in [Button::Settings, Button::Lock].into_iter().enumerate() {
+            let x = FLUENT_WIDTH - F_PAD + 6 - (slot as i32 + 1) * (F_ICON_BUTTON + 6);
+            let y = footer + (F_FOOTER - F_ICON_BUTTON) / 2;
+            parts.push((Target::Button(button), (x, y, F_ICON_BUTTON, F_ICON_BUTTON)));
+        }
+        parts
+    }
+
+    /// Where Fluent's footer starts.
+    fn fluent_footer(&self) -> i32 {
+        let (_, h) = self.size();
+        h - F_FOOTER
+    }
+
     /// The panel's inner size.
     pub fn size(&self) -> (i32, i32) {
+        if self.fluent {
+            let bottom = self
+                .layout()
+                .iter()
+                .filter(|(target, _)| matches!(target, Target::Button(Button::Lock)))
+                .map(|(_, (_, y, _, h))| y + h)
+                .max()
+                .unwrap_or(0);
+            return (FLUENT_WIDTH, bottom + (F_FOOTER - F_ICON_BUTTON) / 2);
+        }
         let bottom = self
             .layout()
             .iter()
@@ -444,10 +536,15 @@ impl ControlCentre {
     }
 
     fn media_box(&self) -> Option<(i32, i32, i32, i32)> {
-        let full = WIDTH - 2 * PAD;
+        let (pad, width) = if self.fluent {
+            (F_PAD, FLUENT_WIDTH)
+        } else {
+            (PAD, WIDTH)
+        };
+        let full = width - 2 * pad;
         self.layout().iter().find_map(|(target, (_, y, _, _))| {
             matches!(target, Target::Media(MediaControl::Previous)).then_some((
-                PAD,
+                pad,
                 *y - (MEDIA_H - 36) / 2,
                 full,
                 MEDIA_H,
@@ -463,14 +560,24 @@ impl ControlCentre {
             .find(|(_, (bx, by, bw, bh))| x >= *bx && x < bx + bw && y >= *by && y < by + bh)
             .map(|(target, (bx, by, _, bh))| match target {
                 // The speaker at the left end of the sound slider mutes.
-                Target::Volume if x < bx + 40 && y > by + bh / 2 - 6 => Target::Mute,
+                Target::Volume if self.fluent && x < bx + F_SLIDER_END - 6 => Target::Mute,
+                Target::Volume if !self.fluent && x < bx + 40 && y > by + bh / 2 - 6 => {
+                    Target::Mute
+                }
                 other => other,
             })
     }
 
     fn slider_value(&self, target: Target, x: f64) -> Option<f64> {
         let (_, (bx, _, bw, _)) = *self.layout().iter().find(|(part, _)| *part == target)?;
-        let (from, to) = (f64::from(bx + 40), f64::from(bx + bw - 16));
+        let (from, to) = if self.fluent {
+            (
+                f64::from(bx + F_SLIDER_END),
+                f64::from(bx + bw - F_SLIDER_END),
+            )
+        } else {
+            (f64::from(bx + 40), f64::from(bx + bw - 16))
+        };
         Some(((x - from) / (to - from)).clamp(0.0, 1.0))
     }
 
@@ -717,7 +824,7 @@ impl ControlCentre {
                         |px, py| 0.5 - ((px - cx).hypot(py - cy) - 16.0),
                     );
                     let ink = if on { colors.on_accent } else { colors.text };
-                    toggle_icon(&mut canvas, *toggle, cx, cy, ink, colors);
+                    toggle_icon(&mut canvas, *toggle, cx, cy, ink);
                     let text_x = x + 10 + 32 + 10;
                     let room = bw - (text_x - x) - 8;
                     let name = ellipsize(label, &name, room);
@@ -846,7 +953,7 @@ impl ControlCentre {
                         hover(&mut canvas, (x, y, *bw, *bh), colors);
                     }
                     let (cx, cy) = ((x + bw / 2) as f32, (y + 26) as f32);
-                    button_icon(&mut canvas, *button, cx, cy, colors.text, colors);
+                    button_icon(&mut canvas, *button, cx, cy, colors.text);
                     let name = match button {
                         Button::Layout => "Layout",
                         Button::Wallpaper => {
@@ -905,6 +1012,257 @@ impl ControlCentre {
     }
 }
 
+impl ControlCentre {
+    fn state(&self, target: Target) -> Interaction {
+        Interaction {
+            hover: self.hover == Some(target),
+            pressed: self.held == Some(target) && self.hover == Some(target),
+            disabled: false,
+            focused: false,
+        }
+    }
+
+    /// Fluent's panel, with `FLUENT_MARGIN` around it for the shadow.
+    pub fn draw_fluent(&self, ink: &Ink, through: Option<Through>) -> Canvas {
+        let (w, h) = self.size();
+        let m = FLUENT_MARGIN as f32;
+        let mut canvas = Canvas::new(w + 2 * FLUENT_MARGIN, h + 2 * FLUENT_MARGIN);
+        let panel = Rect::new(m, m, w as f32, h as f32);
+        kit::shadow(&mut canvas, panel, radius::LARGE, Elevation::Overlay, ink);
+        let tint = if let Some(through) = through {
+            let shape = |px: f32, py: f32| {
+                0.5 - rounded_rect(
+                    px,
+                    py,
+                    panel.x,
+                    panel.y,
+                    panel.right(),
+                    panel.bottom(),
+                    radius::LARGE,
+                )
+            };
+            paint_through(
+                &mut canvas,
+                (panel.x, panel.y, panel.right(), panel.bottom()),
+                through,
+                shape,
+            );
+            with_alpha(ink.surface, 0.86)
+        } else {
+            with_alpha(ink.surface, 0.97)
+        };
+        fill_rounded(&mut canvas, panel, radius::LARGE, tint);
+        let footer = m + self.fluent_footer() as f32;
+        let band = Rect::new(panel.x, footer, panel.w, panel.bottom() - footer);
+        kit::fill_bottom(&mut canvas, band, radius::LARGE, with_alpha(ink.text, 0.04));
+        fill_rounded(
+            &mut canvas,
+            Rect::new(panel.x, footer, panel.w, 1.0),
+            0.0,
+            with_alpha(ink.outline, 0.6),
+        );
+        kit::stroke_rounded(
+            &mut canvas,
+            panel,
+            radius::LARGE,
+            1.0,
+            with_alpha(ink.outline, 0.8),
+        );
+        let Some(font) = font() else {
+            return canvas;
+        };
+        let body = &font.faces[0];
+        let label = font.label();
+        let pt = super::pt();
+        let at = |(x, y, w, h): (i32, i32, i32, i32)| {
+            Rect::new(m + x as f32, m + y as f32, w as f32, h as f32)
+        };
+        let words =
+            |pt_text: &'static str, en_text: &'static str| if pt { pt_text } else { en_text };
+        for (target, part) in self.layout() {
+            let rect = at(part);
+            let state = self.state(target);
+            match target {
+                Target::Tile(_) | Target::Button(Button::Layout | Button::Wallpaper) => {
+                    let on = match target {
+                        Target::Tile(Toggle::Wifi) => self.status.wifi == Some(true),
+                        Target::Tile(Toggle::Bluetooth) => self.status.bluetooth == Some(true),
+                        Target::Tile(Toggle::Quiet) => self.quiet,
+                        Target::Tile(Toggle::Dark) => self.dark,
+                        _ => false,
+                    };
+                    let button = Rect::new(rect.x, rect.y, rect.w, F_TILE as f32);
+                    let mut fill = if on {
+                        ink.accent
+                    } else {
+                        with_alpha(ink.text, 0.07)
+                    };
+                    if state.pressed {
+                        fill = mix(fill, ink.surface, 0.18);
+                    } else if state.hover {
+                        fill = if on {
+                            mix(fill, ink.on_accent, 0.12)
+                        } else {
+                            with_alpha(ink.text, 0.12)
+                        };
+                    }
+                    fill_rounded(&mut canvas, button, radius::SMALL, fill);
+                    if !on {
+                        kit::stroke_rounded(
+                            &mut canvas,
+                            button,
+                            radius::SMALL,
+                            1.0,
+                            with_alpha(ink.outline, 0.7),
+                        );
+                    }
+                    let (cx, cy) = button.center();
+                    let glyph = if on { ink.on_accent } else { ink.text };
+                    let name = match target {
+                        Target::Tile(toggle) => {
+                            toggle_icon(&mut canvas, toggle, cx, cy, glyph);
+                            match toggle {
+                                Toggle::Wifi => match (&self.status.network, self.status.wifi) {
+                                    (Some(network), Some(true)) => network.as_str(),
+                                    _ => "Wi-Fi",
+                                },
+                                Toggle::Bluetooth => "Bluetooth",
+                                Toggle::Quiet => words("Não perturbe", "Do not disturb"),
+                                Toggle::Dark => words("Modo escuro", "Dark mode"),
+                            }
+                        }
+                        Target::Button(button) => {
+                            button_icon(&mut canvas, button, cx, cy, glyph);
+                            if button == Button::Layout {
+                                "Layout"
+                            } else {
+                                words("Fundo", "Wallpaper")
+                            }
+                        }
+                        _ => "",
+                    };
+                    let name = ellipsize(body, name, rect.w as i32 + 4);
+                    let under = Rect::new(
+                        rect.x - 2.0,
+                        rect.y + F_TILE as f32,
+                        rect.w + 4.0,
+                        F_LABEL as f32,
+                    );
+                    kit::text_centered(&mut canvas, font, body, &name, under, ink.text);
+                }
+                Target::Brightness | Target::Volume => {
+                    let value = if target == Target::Brightness {
+                        self.status.brightness.unwrap_or(0.0)
+                    } else {
+                        self.status.volume.map_or(0.0, |(level, muted)| {
+                            if muted {
+                                0.0
+                            } else {
+                                f64::from(level) / 100.0
+                            }
+                        })
+                    };
+                    let value = match self.dragging {
+                        Some((dragged, value)) if dragged == target => value,
+                        _ => value,
+                    };
+                    let (_, cy) = rect.center();
+                    let icon_x = rect.x + 16.0;
+                    if target == Target::Brightness {
+                        sun(&mut canvas, icon_x, cy, ink.text);
+                    } else {
+                        if self.hover == Some(Target::Mute) {
+                            canvas.disc(icon_x, cy, 16.0, with_alpha(ink.text, 0.09));
+                        }
+                        let muted = self.status.volume.is_some_and(|(_, muted)| muted);
+                        speaker(&mut canvas, icon_x, cy, muted, ink.text);
+                    }
+                    let track = Rect::new(
+                        rect.x + F_SLIDER_END as f32,
+                        rect.y,
+                        rect.w - 2.0 * F_SLIDER_END as f32,
+                        rect.h,
+                    );
+                    let dragging = self.dragging.is_some_and(|(dragged, _)| dragged == target);
+                    let slide = Interaction {
+                        pressed: dragging,
+                        ..state
+                    };
+                    kit::slider(&mut canvas, track, value.min(1.0) as f32, slide, ink);
+                    let number = format!("{}", (value * 100.0).round() as i64);
+                    let room = Rect::new(rect.right() - 36.0, rect.y, 36.0, rect.h);
+                    kit::text_centered(&mut canvas, font, label, &number, room, ink.text);
+                }
+                Target::Media(control) => {
+                    let playing = self.feeds.media.as_ref().is_some_and(|media| media.playing);
+                    let (cx, cy) = rect.center();
+                    if state.hover {
+                        canvas.disc(cx, cy, 18.0, with_alpha(ink.text, 0.09));
+                    }
+                    super::super::orb::media_glyph(&mut canvas, control, playing, cx, cy, ink.text);
+                }
+                Target::Button(button) => {
+                    let fill = if state.pressed {
+                        with_alpha(ink.text, 0.06)
+                    } else if state.hover {
+                        with_alpha(ink.text, 0.10)
+                    } else {
+                        [0.0; 4]
+                    };
+                    fill_rounded(&mut canvas, rect, radius::SMALL, fill);
+                    let (cx, cy) = rect.center();
+                    button_icon(&mut canvas, button, cx, cy, ink.text);
+                }
+                Target::Mute => {}
+            }
+        }
+        // The music playing: a card with its words left of the buttons.
+        if let (Some(media), Some(part)) = (&self.feeds.media, self.media_box()) {
+            let card = at(part);
+            fill_rounded(
+                &mut canvas,
+                card,
+                radius::MEDIUM,
+                with_alpha(ink.text, 0.05),
+            );
+            let room = card.w as i32 - 3 * 40 - 32;
+            let title = ellipsize(label, &media.title, room);
+            let x = (card.x + 14.0) as i32;
+            let (_, cy) = card.center();
+            canvas.text(label, &title, x, cy as i32 - 4, ink.text, font.coverage);
+            let artist = ellipsize(body, &media.artist, room);
+            canvas.text(
+                body,
+                &artist,
+                x,
+                cy as i32 + body.ascent,
+                ink.muted,
+                font.coverage,
+            );
+        }
+        // The footer: the battery at the left.
+        if let Some((percent, charging)) = self.battery {
+            let row = Rect::new(panel.x + F_PAD as f32, footer, 200.0, F_FOOTER as f32);
+            let (_, cy) = row.center();
+            super::taskbar::battery(&mut canvas, row.x, cy, percent, charging, ink);
+            let text = if charging {
+                format!("{percent}% · {}", words("carregando", "charging"))
+            } else {
+                format!("{percent}%")
+            };
+            canvas.text(
+                body,
+                &text,
+                (row.x + 32.0) as i32,
+                kit::baseline_in(body, row),
+                ink.text,
+                font.coverage,
+            );
+        }
+        canvas
+    }
+}
+
 fn faint(colors: &Colors, alpha: f32) -> [f32; 4] {
     let mut color = colors.text;
     color[3] = alpha;
@@ -929,14 +1287,7 @@ fn ring(px: f32, py: f32, cx: f32, cy: f32, r: f32, width: f32) -> f32 {
     ((px - cx).hypot(py - cy) - r).abs() - width / 2.0
 }
 
-fn toggle_icon(
-    canvas: &mut Canvas,
-    toggle: Toggle,
-    cx: f32,
-    cy: f32,
-    ink: [f32; 4],
-    colors: &Colors,
-) {
+fn toggle_icon(canvas: &mut Canvas, toggle: Toggle, cx: f32, cy: f32, ink: [f32; 4]) {
     let near = (cx - 12.0, cy - 12.0, cx + 12.0, cy + 12.0);
     match toggle {
         Toggle::Wifi => fill_in(canvas, near, ink, |px, py| {
@@ -979,7 +1330,6 @@ fn toggle_icon(
                 let inside = 7.0 - (px - cx).hypot(py - cy);
                 0.5 - (-inside).max(cx - px)
             });
-            let _ = colors;
         }
     }
 }
@@ -1050,16 +1400,8 @@ fn speaker(canvas: &mut Canvas, cx: f32, cy: f32, muted: bool, ink: [f32; 4]) {
     );
 }
 
-fn button_icon(
-    canvas: &mut Canvas,
-    button: Button,
-    cx: f32,
-    cy: f32,
-    ink: [f32; 4],
-    colors: &Colors,
-) {
+fn button_icon(canvas: &mut Canvas, button: Button, cx: f32, cy: f32, ink: [f32; 4]) {
     let near = (cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0);
-    let _ = colors;
     match button {
         Button::Layout => fill_in(canvas, near, ink, |px, py| {
             // Three tiles: one tall on the left, two on the right.
@@ -1168,6 +1510,79 @@ mod tests {
 }
 
 #[cfg(test)]
+mod fluent_tests {
+    use super::*;
+
+    fn centre() -> ControlCentre {
+        ControlCentre {
+            status: Status {
+                wifi: Some(true),
+                bluetooth: Some(false),
+                brightness: Some(0.5),
+                volume: Some((20, false)),
+                ..Status::default()
+            },
+            fluent: true,
+            ..ControlCentre::default()
+        }
+    }
+
+    fn part(centre: &ControlCentre, wanted: Target) -> (i32, i32, i32, i32) {
+        centre
+            .layout()
+            .into_iter()
+            .find(|(target, _)| *target == wanted)
+            .map(|(_, part)| part)
+            .expect("part")
+    }
+
+    #[test]
+    fn the_grid_has_three_columns_with_layout_and_wallpaper() {
+        let centre = centre();
+        let wifi = part(&centre, Target::Tile(Toggle::Wifi));
+        let quiet = part(&centre, Target::Tile(Toggle::Quiet));
+        let dark = part(&centre, Target::Tile(Toggle::Dark));
+        let wallpaper = part(&centre, Target::Button(Button::Wallpaper));
+        assert_eq!(wifi.1, quiet.1, "first row");
+        assert!(quiet.0 > wifi.0);
+        assert_eq!(dark.0, wifi.0, "fourth starts the second row");
+        assert_eq!(dark.1, wallpaper.1);
+        let (w, h) = centre.size();
+        assert_eq!(w, FLUENT_WIDTH);
+        let lock = part(&centre, Target::Button(Button::Lock));
+        assert!(lock.1 + lock.3 < h && lock.0 + lock.2 <= w);
+    }
+
+    #[test]
+    fn the_speaker_mutes_and_the_track_sets_the_level() {
+        let mut centre = centre();
+        let (x, y, w, h) = part(&centre, Target::Volume);
+        let cy = f64::from(y + h / 2);
+        assert_eq!(
+            centre.target_at((f64::from(x + 16), cy)),
+            Some(Target::Mute)
+        );
+        let end = f64::from(x + w - F_SLIDER_END);
+        assert!(centre.press((f64::from(x + F_SLIDER_END + 10), cy)));
+        centre.pointer_moved((end, cy));
+        centre.release((end, cy));
+        assert_eq!(centre.status.volume, Some((100, false)));
+    }
+
+    #[test]
+    fn grid_buttons_still_go_out() {
+        let mut centre = centre();
+        let (x, y, w, h) = part(&centre, Target::Button(Button::Layout));
+        let point = (f64::from(x + w / 2), f64::from(y + h / 2));
+        centre.press(point);
+        assert_eq!(
+            centre.release(point),
+            Some(ControlOutput::Button(Button::Layout))
+        );
+    }
+}
+
+#[cfg(test)]
 mod preview {
     use super::*;
     use crate::state::orb::feeds::Media;
@@ -1235,6 +1650,92 @@ mod preview {
             .collect();
         image::save_buffer(
             std::path::PathBuf::from(dir).join("glass-control.png"),
+            &rgba,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("save");
+    }
+
+    /// Writes Fluent's panel, dark and light, to
+    /// `$VEYRON_PREVIEW/fluent-control.png`.
+    #[test]
+    #[ignore = "writes a picture; run with VEYRON_PREVIEW=<dir>"]
+    fn fluent() {
+        let Some(dir) = std::env::var_os("VEYRON_PREVIEW") else {
+            return;
+        };
+        let mut centre = ControlCentre {
+            status: Status {
+                wifi: Some(true),
+                network: Some("Casa".into()),
+                bluetooth: Some(false),
+                brightness: Some(0.7),
+                volume: Some((45, false)),
+            },
+            quiet: true,
+            fluent: true,
+            battery: Some((76, true)),
+            ..ControlCentre::default()
+        };
+        centre.feeds.media = Some(Media {
+            player: "org.mpris.MediaPlayer2.preview".into(),
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            playing: true,
+        });
+        centre.hover = Some(Target::Tile(Toggle::Bluetooth));
+        let mut panels = Vec::new();
+        for mode in [veyron_core::ThemeMode::Dark, veyron_core::ThemeMode::Light] {
+            let theme = veyron_core::ThemeConfig {
+                seed: "#0067c0".into(),
+                mode,
+                ..veyron_core::ThemeConfig::default()
+            };
+            let ink = Ink::from_palette(Some(&theme.palette()));
+            centre.dark = mode == veyron_core::ThemeMode::Dark;
+            panels.push(centre.draw_fluent(&ink, None));
+        }
+        let (pw, ph) = (panels[0].width, panels[0].height);
+        let (w, h) = (2 * pw + 60, ph + 40);
+        let mut scene = Canvas::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let (t, s) = (x as f32 / w as f32, y as f32 / h as f32);
+                scene.blend(
+                    x,
+                    y,
+                    [0.10 + 0.35 * t, 0.25 + 0.25 * s, 0.55 - 0.15 * t, 1.0],
+                    1.0,
+                );
+            }
+        }
+        for (index, panel) in panels.iter().enumerate() {
+            let x0 = 20 + index as i32 * (pw + 20);
+            for y in 0..panel.height {
+                for x in 0..panel.width {
+                    let i = ((y * panel.width + x) * 4) as usize;
+                    let alpha = f32::from(panel.pixels[i + 3]) / 255.0;
+                    if alpha > 0.0 {
+                        let color = [
+                            f32::from(panel.pixels[i + 2]) / 255.0 / alpha,
+                            f32::from(panel.pixels[i + 1]) / 255.0 / alpha,
+                            f32::from(panel.pixels[i]) / 255.0 / alpha,
+                            1.0,
+                        ];
+                        scene.blend(x0 + x, 20 + y, color, alpha);
+                    }
+                }
+            }
+        }
+        let rgba: Vec<u8> = scene
+            .pixels
+            .chunks(4)
+            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
+            .collect();
+        image::save_buffer(
+            std::path::PathBuf::from(dir).join("fluent-control.png"),
             &rgba,
             w as u32,
             h as u32,

@@ -349,6 +349,8 @@ impl Glass {
         if *config != self.config || bindings != self.bindings || profiles != self.profiles {
             self.dock.configure(config);
             self.taskbar.set_align(config.taskbar_align);
+            self.control.fluent = config.style == ShellStyle::Fluent;
+            self.control_dirty = true;
             self.start.set_align(config.taskbar_align);
             if config.style != ShellStyle::Fluent {
                 self.start.set_open(false);
@@ -688,11 +690,20 @@ impl Glass {
         if self.control_dirty && (self.control.open || self.control_fade.position() > 0.5) {
             self.control_dirty = false;
             let (x, y, ..) = self.control_rect();
+            let margin = if self.fluent() {
+                control::FLUENT_MARGIN
+            } else {
+                SHADOW
+            } as f32;
             let through = self.backdrop.as_ref().map(|backdrop| Through {
                 backdrop,
-                origin: (x as f32 - SHADOW as f32, y as f32 - SHADOW as f32),
+                origin: (x as f32 - margin, y as f32 - margin),
             });
-            let canvas = self.control.draw(&self.colors(), through);
+            let canvas = if self.fluent() {
+                self.control.draw_fluent(&self.ink(), through)
+            } else {
+                self.control.draw(&self.colors(), through)
+            };
             upload(&mut self.control_buffer, &mut self.control_drawn, &canvas);
             changed = true;
         }
@@ -1243,6 +1254,10 @@ impl Glass {
             .collect();
         self.taskbar.set_apps(apps, self.info.app.clone());
         self.taskbar.set_clock(self.clock.clone(), self.battery);
+        if self.control.battery != self.battery {
+            self.control.battery = self.battery;
+            self.control_dirty = true;
+        }
         self.taskbar.set_hidden(self.info.fullscreen);
         let open = if self.start.open {
             Some(taskbar::Spot::Start)
@@ -1357,7 +1372,10 @@ impl Glass {
                 &mut elements,
                 renderer,
                 &self.control_buffer,
-                Point::from((x - f64::from(SHADOW), y - f64::from(SHADOW) + lift)),
+                Point::from((
+                    x - f64::from(control::FLUENT_MARGIN),
+                    y - f64::from(control::FLUENT_MARGIN) + lift,
+                )),
                 shown as f32,
                 Point::from((x + w, y + h)),
                 (1.0, 1.0),
