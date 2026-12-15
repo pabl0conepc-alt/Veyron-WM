@@ -1053,6 +1053,9 @@ impl Veyron {
     /// Redraw if anything changed and push frame callbacks. Called once per
     /// event-loop iteration.
     pub fn tick(&mut self) -> Result<(), Box<dyn Error>> {
+        // Every spring of the shells honours the preference, including one
+        // switched by a profile.
+        veyron_core::motion::set_reduced_motion(self.wm.config().motion.reduce_motion);
         let now = Instant::now();
         let dt = now.duration_since(self.last_animation_frame).as_secs_f64();
         self.last_animation_frame = now;
