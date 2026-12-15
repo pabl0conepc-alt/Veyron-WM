@@ -470,6 +470,14 @@ pub fn report_startup_config_error(error: String) {
     let _ = STARTUP_CONFIG_ERROR.set(error);
 }
 
+static STARTUP_CONFIG_WARNINGS: std::sync::OnceLock<Vec<veyron_core::ConfigWarning>> =
+    std::sync::OnceLock::new();
+
+/// Parts of the configuration left out at startup, shown once the desktop is up.
+pub fn report_startup_config_warnings(warnings: Vec<veyron_core::ConfigWarning>) {
+    let _ = STARTUP_CONFIG_WARNINGS.set(warnings);
+}
+
 pub struct Veyron {
     start: Instant,
     config_path: PathBuf,
@@ -987,6 +995,10 @@ impl Veyron {
         state.refresh_theme();
         if let Some(error) = STARTUP_CONFIG_ERROR.get() {
             state.notify_always(Message::ConfigError.text(), Some(error));
+        }
+        if let Some(warnings) = STARTUP_CONFIG_WARNINGS.get() {
+            let body = crate::notify::config_warnings_body(warnings);
+            state.notify_always(Message::ConfigPartial.text(), Some(&body));
         }
 
         // A standalone session is the user's desktop: D-Bus activated
@@ -3323,9 +3335,12 @@ impl Veyron {
     }
 
     fn reload_config(&mut self) {
-        match Config::load_or_default(&self.config_path) {
-            Ok(config) => {
+        match Config::load_or_default_tolerant(&self.config_path) {
+            Ok((config, warnings)) => {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
+                for warning in &warnings {
+                    tracing::warn!(%warning, "configuration part skipped");
+                }
                 let input = config.input.clone();
                 let menu_config = config.menu.clone();
                 let wallpaper_config = config.wallpaper.clone();
@@ -3335,7 +3350,12 @@ impl Veyron {
                 self.wallpaper.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
-                if !std::mem::take(&mut self.own_write) {
+                let own_write = std::mem::take(&mut self.own_write);
+                if !warnings.is_empty() {
+                    // Said even with notifications off: an edit did not fully apply.
+                    let body = crate::notify::config_warnings_body(&warnings);
+                    self.notify_always(Message::ConfigPartial.text(), Some(&body));
+                } else if !own_write {
                     self.notify(Message::ConfigReloaded.text(), None);
                 }
             }

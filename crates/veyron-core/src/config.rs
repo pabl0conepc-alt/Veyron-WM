@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     path::PathBuf,
 };
 
@@ -943,6 +944,88 @@ impl Config {
         }
     }
 
+    /// Parse TOML text, keeping every part that is valid.
+    ///
+    /// A key or table that fails validation is left out, so its default
+    /// applies, and is named in the returned warnings; its neighbours stay.
+    /// Only a syntax error fails the whole text.
+    pub fn from_toml_str_tolerant(text: &str) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let table: toml::Table = toml::from_str(text)?;
+        if table.contains_key("include") || table.contains_key("include_optional") {
+            return Err(ConfigError::Invalid(
+                "`include` works only in a configuration file, where paths have a base directory"
+                    .to_string(),
+            ));
+        }
+        Ok(Config::from_table_tolerant(table))
+    }
+
+    /// [`Config::load`] that keeps every valid part of the files, as
+    /// [`Config::from_toml_str_tolerant`] does. Unreadable files, syntax
+    /// errors and broken includes still fail.
+    pub fn load_tolerant(
+        path: &std::path::Path,
+    ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let mut sources = Vec::new();
+        let table = load_table(path, &mut Vec::new(), &mut sources)?;
+        let (mut config, warnings) = Config::from_table_tolerant(table);
+        config.sources = sources;
+        Ok((config, warnings))
+    }
+
+    /// [`Config::load_tolerant`], with the defaults when the file is absent.
+    pub fn load_or_default_tolerant(
+        path: &std::path::Path,
+    ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        match Config::load_tolerant(path) {
+            Ok(loaded) => Ok(loaded),
+            Err(ConfigError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok((Config::default(), Vec::new()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn from_table_tolerant(table: toml::Table) -> (Config, Vec<ConfigWarning>) {
+        if let Ok(config) = build_from_table(&table) {
+            return (config, Vec::new());
+        }
+        // Sections that others refer to come first: `default_profile` needs
+        // `profiles`. Unknown sections come last and are reported.
+        let mut keys: Vec<String> = TOLERANT_ORDER
+            .iter()
+            .filter(|key| table.contains_key(**key))
+            .map(|key| key.to_string())
+            .collect();
+        let mut rest: Vec<String> = table
+            .keys()
+            .filter(|key| !TOLERANT_ORDER.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        rest.sort();
+        keys.extend(rest);
+
+        let mut table = table;
+        let mut accepted = toml::Table::new();
+        let mut warnings = Vec::new();
+        for key in keys {
+            let value = table.remove(&key).expect("key listed from the table");
+            keep_valid(&mut accepted, &mut vec![key], value, &mut warnings);
+        }
+        let config = build_from_table(&accepted).unwrap_or_else(|error| {
+            // Every part was checked on its own; this only guards against a
+            // rule spanning parts that no single part breaks.
+            warnings.push(ConfigWarning {
+                key: String::new(),
+                message: short_message(&error),
+            });
+            Config::default()
+        });
+        (config, warnings)
+    }
+
     /// `$XDG_CONFIG_HOME/veyron/veyron.toml`, or the home-directory equivalent.
     pub fn default_path() -> PathBuf {
         if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -1044,6 +1127,176 @@ struct RawConfig {
     /// Files merged under this one; resolved by [`Config::load`].
     include: Option<Vec<String>>,
     include_optional: Option<Vec<String>>,
+}
+
+/// A part of the configuration that was left out because it is invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// Where it is: `shell.dock_size`, `bindings.super+x`, `rules[2]`.
+    /// Empty when no single part could be blamed.
+    pub key: String,
+    /// Why it was left out.
+    pub message: String,
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.key.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.key, self.message)
+        }
+    }
+}
+
+/// The order [`Config::from_toml_str_tolerant`] accepts sections in.
+const TOLERANT_ORDER: &[&str] = &[
+    "layout",
+    "appearance",
+    "theme",
+    "motion",
+    "behavior",
+    "input",
+    "menu",
+    "wallpaper",
+    "osd",
+    "shell",
+    "rules",
+    "bindings",
+    "startup",
+    "profiles",
+    "default_profile",
+    "workspaces",
+    "hot_corners",
+];
+
+/// An error as one line, without the "invalid configuration" prefix and
+/// the TOML library's trailing "in `key`" (the warning names the key).
+fn short_message(error: &ConfigError) -> String {
+    let text = error.to_string();
+    let text = text
+        .strip_prefix("invalid configuration: ")
+        .unwrap_or(&text);
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn build_from_table(table: &toml::Table) -> Result<Config, ConfigError> {
+    let raw: RawConfig = toml::Value::Table(table.clone()).try_into()?;
+    Config::from_raw(raw)
+}
+
+/// The value at `path` (a chain of table keys) inside `root`.
+fn value_at<'a>(root: &'a mut toml::Table, path: &[String]) -> Option<&'a mut toml::Value> {
+    let (first, rest) = path.split_first()?;
+    let mut value = root.get_mut(first)?;
+    for key in rest {
+        value = value.as_table_mut()?.get_mut(key)?;
+    }
+    Some(value)
+}
+
+/// Set `value` at `path`, creating no tables: the parent must exist.
+fn set_at(root: &mut toml::Table, path: &[String], value: toml::Value) {
+    let (last, parent) = path.split_last().expect("a path names a key");
+    let table = if parent.is_empty() {
+        root
+    } else {
+        match value_at(root, parent).and_then(toml::Value::as_table_mut) {
+            Some(table) => table,
+            None => return,
+        }
+    };
+    table.insert(last.clone(), value);
+}
+
+fn remove_at(root: &mut toml::Table, path: &[String]) {
+    let (last, parent) = path.split_last().expect("a path names a key");
+    if parent.is_empty() {
+        root.remove(last);
+    } else if let Some(table) = value_at(root, parent).and_then(toml::Value::as_table_mut) {
+        table.remove(last);
+    }
+}
+
+/// Would the configuration build with `value` at `path`?
+fn builds_with(
+    root: &toml::Table,
+    path: &[String],
+    value: &toml::Value,
+) -> Result<(), ConfigError> {
+    let mut candidate = root.clone();
+    set_at(&mut candidate, path, value.clone());
+    build_from_table(&candidate).map(|_| ())
+}
+
+/// Put as much of `value` at `path` in `root` as keeps the configuration
+/// valid. A table that fails is tried key by key, an array item by item;
+/// whatever still fails is left out and named in `warnings`.
+fn keep_valid(
+    root: &mut toml::Table,
+    path: &mut Vec<String>,
+    value: toml::Value,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let error = match builds_with(root, path, &value) {
+        Ok(()) => {
+            set_at(root, path, value);
+            return;
+        }
+        Err(error) => error,
+    };
+    let name = path.join(".");
+    match value {
+        toml::Value::Table(table) if !table.is_empty() => {
+            let empty = toml::Value::Table(toml::Table::new());
+            if builds_with(root, path, &empty).is_err() {
+                warnings.push(ConfigWarning {
+                    key: name,
+                    message: short_message(&error),
+                });
+                return;
+            }
+            set_at(root, path, empty);
+            for (key, inner) in table {
+                path.push(key);
+                keep_valid(root, path, inner, warnings);
+                path.pop();
+            }
+        }
+        toml::Value::Array(items) if !items.is_empty() => {
+            let mut kept = Vec::new();
+            for (index, item) in items.into_iter().enumerate() {
+                let mut candidate = kept.clone();
+                candidate.push(item);
+                let candidate = toml::Value::Array(candidate);
+                match builds_with(root, path, &candidate) {
+                    Ok(()) => {
+                        let toml::Value::Array(items) = candidate else {
+                            unreachable!()
+                        };
+                        kept = items;
+                    }
+                    Err(error) => warnings.push(ConfigWarning {
+                        key: format!("{name}[{index}]"),
+                        message: short_message(&error),
+                    }),
+                }
+            }
+            if kept.is_empty() {
+                remove_at(root, path);
+            } else {
+                set_at(root, path, toml::Value::Array(kept));
+            }
+        }
+        _ => warnings.push(ConfigWarning {
+            key: name,
+            message: short_message(&error),
+        }),
+    }
 }
 
 /// How deep `include` may nest before it is treated as a mistake.
@@ -1806,5 +2059,99 @@ mod tests {
     #[test]
     fn includes_need_a_file_to_be_relative_to() {
         assert!(Config::from_toml_str("include = [\"keys.toml\"]\n").is_err());
+    }
+
+    #[test]
+    fn tolerant_valid_file_has_no_warnings() {
+        let (config, warnings) =
+            Config::from_toml_str_tolerant("[shell]\nstyle = \"glass\"\n").expect("parses");
+        assert!(warnings.is_empty());
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+    }
+
+    #[test]
+    fn tolerant_bad_binding_drops_only_that_binding() {
+        let text =
+            "[bindings]\n\"super+return\" = \"terminal\"\n\"super+x\" = \"no-such-action\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "bindings.super+x");
+        assert_eq!(config.bindings.len(), 1);
+        assert_eq!(config.bindings[0].key, "return");
+    }
+
+    #[test]
+    fn tolerant_bad_nested_key_keeps_its_neighbours() {
+        let text = "[menu]\nfloat = false\n[menu.orb]\nstyle = \"aqua\"\nradius = 20.0\n[shell]\nstyle = \"glass\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "menu.orb.style");
+        assert!(!config.menu.float);
+        assert_eq!(config.menu.orb.radius, 20.0);
+        assert_eq!(config.menu.orb.style, SphereStyle::default());
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+    }
+
+    #[test]
+    fn tolerant_unknown_section_and_key_are_reported() {
+        let text = "[nonsense]\na = 1\n[shell]\nbogus = 1\ndock_size = 64\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        let keys: Vec<_> = warnings
+            .iter()
+            .map(|warning| warning.key.as_str())
+            .collect();
+        assert!(keys.contains(&"nonsense"), "{keys:?}");
+        assert!(keys.contains(&"shell.bogus"), "{keys:?}");
+        assert_eq!(config.shell.dock_size, 64);
+    }
+
+    #[test]
+    fn tolerant_out_of_range_value_falls_back_for_that_key() {
+        let text = "[shell]\ndock_size = 500\nmagnify = false\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "shell.dock_size");
+        assert_eq!(config.shell.dock_size, ShellConfig::default().dock_size);
+        assert!(!config.shell.magnify);
+    }
+
+    #[test]
+    fn tolerant_bad_array_entry_drops_only_that_entry() {
+        let text =
+            "[[menu.widgets]]\nname = \"a\"\ncommand = \"date\"\n[[menu.widgets]]\nname = \"b\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "menu.widgets[1]");
+        assert_eq!(config.menu.widgets.len(), 1);
+    }
+
+    #[test]
+    fn tolerant_default_profile_sees_profiles() {
+        let text = "default_profile = \"calm\"\n[[profiles]]\nname = \"calm\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.default_profile.as_deref(), Some("calm"));
+    }
+
+    #[test]
+    fn tolerant_syntax_error_is_still_an_error() {
+        assert!(Config::from_toml_str_tolerant("[shell\n").is_err());
+    }
+
+    #[test]
+    fn tolerant_load_reads_includes_and_skips_bad_keys() {
+        let dir = std::env::temp_dir().join(format!("veyron-tolerant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("veyron.toml");
+        std::fs::write(&path, "[osd]\nstep = 99\nmax = 120\n").expect("write");
+        let (config, warnings) = Config::load_or_default_tolerant(&path).expect("loads");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "osd.step");
+        assert_eq!(config.osd.max, 120);
+        assert_eq!(config.sources, vec![path.clone()]);
+        let (_, none) =
+            Config::load_or_default_tolerant(&dir.join("absent.toml")).expect("default");
+        assert!(none.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

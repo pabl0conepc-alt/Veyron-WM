@@ -246,8 +246,16 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // A broken file must not leave the user without a desktop: start with
     // the defaults and say what is wrong in a notification.
-    let config = match Config::load_or_default(&args.config) {
-        Ok(config) => config,
+    let config = match Config::load_or_default_tolerant(&args.config) {
+        Ok((config, warnings)) => {
+            for warning in &warnings {
+                tracing::warn!(%warning, path = %args.config.display(), "configuration part skipped");
+            }
+            if !warnings.is_empty() {
+                state::report_startup_config_warnings(warnings);
+            }
+            config
+        }
         Err(error) => {
             tracing::error!(%error, path = %args.config.display(), "invalid configuration, using the defaults");
             state::report_startup_config_error(error.to_string());
@@ -686,7 +694,18 @@ fn check_config(path: &std::path::Path) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let config = Config::load(path)?;
+    let (config, warnings) = Config::load_tolerant(path)?;
+    if !warnings.is_empty() {
+        // List every problem at once, not just the first one.
+        for warning in &warnings {
+            eprintln!("{}: {warning}", path.display());
+        }
+        return Err(format!(
+            "{} part(s) of the configuration are invalid and would be skipped",
+            warnings.len()
+        )
+        .into());
+    }
     let design = &config.theme.design;
     println!(
         "{}: ok — {} bindings, {} rules, {} profiles, {} workspaces, theme {} ({}, {} design)",
