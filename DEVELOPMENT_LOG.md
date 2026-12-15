@@ -1,5 +1,26 @@
 # Development log
 
+## 2026-12-15 — The Larry sidebar is drawn by Veyron
+
+- The Larry antivirus sidebar (`larry-barra`, a GTK4 layer-shell window) kept
+  freezing in the real session and could not be closed without `pkill`. It is
+  now part of the compositor (`crates/veyron/src/state/larry/`, feature
+  `larry`, on by default): nothing to kill, nothing to restart.
+- It talks to `larry agente` over `$XDG_RUNTIME_DIR/larry.sock` (or
+  `LARRY_SOCKET`) on a background thread, one JSON object per line, and
+  reconnects every 3 s. A dead or restarting agent shows "Agente parado";
+  it never blocks a frame.
+- A handle on the right edge shows the day's level and pulses on a new risk.
+  Resting the pointer on it for 0.5 s or clicking it opens the normal view;
+  "Abrir painel" opens the panel with Processos, Chat and Config. Opened by a
+  click or by `larry toggle|open|chat|close` it stays until a click outside,
+  Esc or ✕, and that closing click does not reach the window below.
+- It hides behind the lock screen and under fullscreen windows. Typing goes
+  to its fields only while it holds the keyboard; ctrl+v reads the clipboard
+  off the event loop (64 KiB, 1 s at most).
+- `veyronctl state` reports it (`larry`), and `debug-key` (with
+  `VEYRON_DEBUG_INPUT`) drives it in the headless tests.
+
 ## 2026-12-15 — Hiding a layer-shell window no longer disconnects the client
 
 - Smithay 0.7.0 resets a layer surface's cached state (size 0, no anchors)
