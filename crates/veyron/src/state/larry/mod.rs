@@ -5,6 +5,8 @@
 // Partes ainda sem uso enquanto a barra é montada (sai na Task 7 do plano).
 #![allow(dead_code)]
 
+mod dados;
+
 use std::time::Instant;
 
 use smithay::backend::renderer::gles::GlesRenderer;
