@@ -185,6 +185,27 @@ pub(crate) fn fill_bottom(canvas: &mut Canvas, rect: Rect, corner: f32, color: [
     }
 }
 
+/// A small chevron centred on (`cx`, `cy`), pointing right or left.
+pub(crate) fn chevron(canvas: &mut Canvas, cx: f32, cy: f32, right: bool, color: [f32; 4]) {
+    let dir = if right { 1.0 } else { -1.0 };
+    let (tip_x, back_x) = (cx + 2.5 * dir, cx - 2.5 * dir);
+    for y in cy as i32 - 7..=cy as i32 + 7 {
+        for x in cx as i32 - 6..=cx as i32 + 6 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let segment = |ax: f32, ay: f32, bx: f32, by: f32| {
+                let (dx, dy) = (bx - ax, by - ay);
+                let t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (px - ax - t * dx).hypot(py - ay - t * dy)
+            };
+            let d = segment(back_x, cy - 5.0, tip_x, cy).min(segment(tip_x, cy, back_x, cy + 5.0));
+            let coverage = (0.5 + 0.7 - d).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                canvas.blend(x, y, color, coverage);
+            }
+        }
+    }
+}
+
 /// A card or panel: shadow, fill and a hairline outline.
 pub(crate) fn surface(
     canvas: &mut Canvas,
@@ -481,9 +502,9 @@ pub(crate) fn badge(canvas: &mut Canvas, font: &Font, cx: f32, cy: f32, count: u
     }
     let text = badge_text(count);
     let face = font.label();
-    let width = (face.measure(&text) as f32 + 8.0).max(16.0);
-    let rect = Rect::new(cx - width / 2.0, cy - 8.0, width, 16.0);
-    fill_rounded(canvas, rect, 8.0, ink.accent);
+    let width = (face.measure(&text) as f32 + 10.0).max(20.0);
+    let rect = Rect::new(cx - width / 2.0, cy - 10.0, width, 20.0);
+    fill_rounded(canvas, rect, 10.0, ink.accent);
     text_centered(canvas, font, face, &text, rect, ink.on_accent);
 }
 

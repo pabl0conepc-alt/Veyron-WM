@@ -28,9 +28,11 @@ use veyron_core::{
     Action, LayoutKind, Palette, ShellConfig, ShellStyle,
 };
 
+mod centre;
 mod control;
 mod dock;
 mod launchpad;
+mod layouts;
 mod start;
 pub mod taskbar;
 mod tile;
@@ -219,6 +221,10 @@ pub struct Glass {
     /// are not shown then; the dock still knows the apps and icons).
     taskbar: taskbar::Taskbar,
     start: start::Start,
+    /// Fluent: the notifications and the calendar, from the clock.
+    centre: centre::Centre,
+    /// The snap layouts (super+z).
+    layouts: layouts::Layouts,
 }
 
 impl Default for Glass {
@@ -266,6 +272,8 @@ impl Default for Glass {
             backdrop_generation: 0,
             taskbar: taskbar::Taskbar::default(),
             start: start::Start::default(),
+            centre: centre::Centre::default(),
+            layouts: layouts::Layouts::default(),
         }
     }
 }
@@ -354,6 +362,7 @@ impl Glass {
             self.start.set_align(config.taskbar_align);
             if config.style != ShellStyle::Fluent {
                 self.start.set_open(false);
+                self.centre.set_open(false);
             }
             self.config = config.clone();
             self.bindings = bindings;
@@ -389,6 +398,8 @@ impl Glass {
         self.dock.reload_icons();
         self.taskbar.restyle();
         self.start.restyle();
+        self.centre.restyle();
+        self.layouts.restyle();
         self.launchpad.restyle(self.colors());
         self.launchpad_apps = usize::MAX;
     }
@@ -406,6 +417,8 @@ impl Glass {
         self.control.forget();
         self.taskbar.restyle();
         self.start.restyle();
+        self.centre.restyle();
+        self.layouts.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -417,6 +430,8 @@ impl Glass {
         self.launchpad.restyle(self.colors());
         self.taskbar.restyle();
         self.start.restyle();
+        self.centre.restyle();
+        self.layouts.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -430,6 +445,7 @@ impl Glass {
             self.launchpad.set_output(output.0, output.1);
             self.taskbar.set_output(output.0, output.1);
             self.start.set_output(output.0, output.1);
+            self.centre.set_output(output.0, output.1);
             self.bar_dirty = true;
         }
     }
@@ -710,6 +726,14 @@ impl Glass {
         if self.fluent() && self.tick_fluent(dt) {
             changed = true;
         }
+        self.layouts
+            .set_output(self.output.0, self.output.1, self.reserve().0);
+        changed |= self.layouts.tick(dt);
+        let layouts_through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: self.layouts.canvas_origin(),
+        });
+        changed |= self.layouts.prepare(&self.ink(), layouts_through);
         self.dock.prepare();
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE) {
@@ -746,7 +770,11 @@ impl Glass {
             || (self.control_dirty && self.control.open)
             || self.dock.moving(now)
             || self.launchpad.moving()
-            || (self.fluent() && (self.start.moving() || self.taskbar.next_wake().is_some()))
+            || self.layouts.moving()
+            || (self.fluent()
+                && (self.start.moving()
+                    || self.centre.moving()
+                    || self.taskbar.next_wake().is_some()))
         {
             return Some(FRAME);
         }
@@ -898,6 +926,7 @@ impl Glass {
             let open = !self.start.open;
             self.close();
             self.set_control(false, Instant::now());
+            self.centre.set_open(false);
             self.start.set_open(open);
             return;
         }
@@ -977,8 +1006,14 @@ impl Glass {
 
     /// Escape: close the open menu. Returns whether one was open.
     pub fn escape(&mut self) -> bool {
-        let open = self.open.is_some() || self.control.open || self.start.open;
+        let open = self.open.is_some()
+            || self.control.open
+            || self.start.open
+            || self.centre.open
+            || self.layouts.open;
+        self.layouts.set_open(false);
         self.start.set_open(false);
+        self.centre.set_open(false);
         self.close();
         self.set_control(false, Instant::now());
         open
@@ -989,9 +1024,13 @@ impl Glass {
         if !self.enabled() {
             return false;
         }
+        if self.layouts.open {
+            return self.layouts.pointer_moved(point);
+        }
         if self.fluent() {
             let mut changed = self.taskbar.pointer_moved(point);
             changed |= self.start.pointer_moved(point);
+            changed |= self.centre.pointer_moved(point);
             if self.control.open {
                 let inner = self.control_point(point);
                 if self.control.pointer_moved(inner) {
@@ -1043,6 +1082,11 @@ impl Glass {
             return false;
         }
         let now = Instant::now();
+        if self.layouts.open {
+            // A press outside closes them and goes no further.
+            self.layouts.press(point);
+            return true;
+        }
         if self.fluent() {
             return self.press_fluent(point, secondary, now);
         }
@@ -1134,12 +1178,24 @@ impl Glass {
             || self.launchpad.holding()
             || self.taskbar.holding()
             || self.start.holding()
+            || self.centre.holding()
+            || self.layouts.holding()
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if self.layouts.holding() {
+            return self
+                .layouts
+                .release(point)
+                .map(|zone| GlassOutput::Action(Action::Snap { zone }));
+        }
         if self.start.holding() {
             return self.start.release(point, now).map(start_output);
+        }
+        if self.centre.holding() {
+            self.centre.release(point);
+            return None;
         }
         if self.taskbar.holding() {
             return match self.taskbar.release(point)? {
@@ -1147,11 +1203,20 @@ impl Glass {
                     self.toggle_launchpad();
                     None
                 }
-                taskbar::TaskbarOutput::Tray | taskbar::TaskbarOutput::Clock => {
+                taskbar::TaskbarOutput::Tray => {
                     let open = !self.control.open;
                     self.close();
                     self.start.set_open(false);
+                    self.centre.set_open(false);
                     self.set_control(open, now);
+                    None
+                }
+                taskbar::TaskbarOutput::Clock => {
+                    let open = !self.centre.open;
+                    self.close();
+                    self.start.set_open(false);
+                    self.set_control(false, now);
+                    self.centre.set_open(open);
                     None
                 }
                 taskbar::TaskbarOutput::Launch(entry) => {
@@ -1243,6 +1308,25 @@ impl Glass {
         }
     }
 
+    /// The `snap-layouts` action: open or close the grids of zones.
+    pub fn toggle_snap_layouts(&mut self) {
+        let open = !self.layouts.open;
+        self.close();
+        self.start.set_open(false);
+        self.centre.set_open(false);
+        self.set_control(false, Instant::now());
+        self.layouts.set_open(open);
+    }
+
+    /// One of Veyron's messages, for the notification centre (kept even
+    /// while do not disturb holds it off the screen).
+    pub fn note(&mut self, title: &str, body: Option<&str>) {
+        if self.fluent() {
+            let time = self.clock.0.clone();
+            self.centre.push(title, body, &time);
+        }
+    }
+
     /// Fluent: feed the taskbar and the start menu, move and draw them.
     fn tick_fluent(&mut self, dt: f64) -> bool {
         let mut changed = false;
@@ -1263,13 +1347,17 @@ impl Glass {
             Some(taskbar::Spot::Start)
         } else if self.control.open {
             Some(taskbar::Spot::Tray)
+        } else if self.centre.open {
+            Some(taskbar::Spot::Clock)
         } else {
             None
         };
         self.taskbar.set_open(open);
+        self.taskbar.set_unread(self.centre.unread);
         self.start.set_apps(&self.dock.apps, pinned);
         changed |= self.taskbar.tick(dt);
         changed |= self.start.tick(dt);
+        changed |= self.centre.tick(dt);
         let (colors, ink) = (self.colors(), self.ink());
         let height = self.output.1;
         let taskbar_through = self.backdrop.as_ref().map(|backdrop| Through {
@@ -1286,6 +1374,11 @@ impl Glass {
         changed |= self
             .start
             .prepare(&self.dock.icons, &colors, &ink, start_through);
+        let centre_through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: self.centre.canvas_origin(),
+        });
+        changed |= self.centre.prepare(&ink, centre_through);
         changed
     }
 
@@ -1322,6 +1415,17 @@ impl Glass {
                 }
             }
         }
+        if self.centre.open {
+            if self.centre.press(point) {
+                return true;
+            }
+            if self.taskbar.spot_at(point) != Some(taskbar::Spot::Clock) {
+                self.centre.set_open(false);
+                if !self.taskbar.covers(point) {
+                    return true;
+                }
+            }
+        }
         if self.control.open {
             let (x, y, w, h) = self.control_rect();
             if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
@@ -1330,10 +1434,7 @@ impl Glass {
                 }
                 return true;
             }
-            let on_tray = matches!(
-                self.taskbar.spot_at(point),
-                Some(taskbar::Spot::Tray | taskbar::Spot::Clock)
-            );
+            let on_tray = matches!(self.taskbar.spot_at(point), Some(taskbar::Spot::Tray));
             if !on_tray {
                 self.set_control(false, now);
                 if !self.taskbar.covers(point) {
@@ -1363,6 +1464,7 @@ impl Glass {
             );
         }
         elements.extend(self.start.elements(renderer));
+        elements.extend(self.centre.elements(renderer));
         let shown = (self.control_fade.position() / 100.0).clamp(0.0, 1.0);
         if shown > 0.01 {
             let (x, y, w, h) = self.control_rect();
@@ -1657,8 +1759,11 @@ impl Glass {
         if !self.enabled() {
             return elements;
         }
+        // The snap layouts lie over everything.
+        elements.extend(self.layouts.elements(renderer));
         if self.fluent() {
-            return self.fluent_elements(renderer);
+            elements.extend(self.fluent_elements(renderer));
+            return elements;
         }
         // The app grid covers everything else.
         elements.extend(self.launchpad.elements(renderer));

@@ -698,6 +698,7 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+alt+shift+up", "move-floating up 32"),
     ("super+alt+shift+down", "move-floating down 32"),
     ("super+tab", "focus previous"),
+    ("super+z", "snap-layouts"),
     ("super+shift+g", "group"),
     ("super+shift+n", "group next"),
     ("super+shift+p", "pip"),

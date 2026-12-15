@@ -224,6 +224,8 @@ pub struct Effects {
     pub spawn_terminal: bool,
     /// Open the app launcher, or close it when it is open.
     pub toggle_launcher: bool,
+    /// Open or close the snap layouts.
+    pub snap_layouts: bool,
     /// Open, close or switch the Larry sidebar.
     pub larry: Option<crate::action::LarryOp>,
     /// Open or fold Veyron's menu.
@@ -1335,6 +1337,7 @@ impl Wm {
             Action::Volume { op } => effects.volume = Some(op),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
+            Action::SnapLayouts => effects.snap_layouts = true,
             Action::Larry { op } => effects.larry = Some(op),
             Action::ToggleMenu => effects.toggle_menu = true,
             Action::EditMenu => effects.edit_menu = true,

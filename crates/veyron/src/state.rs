@@ -2832,6 +2832,8 @@ impl Veyron {
     fn notify(&mut self, title: &str, body: Option<&str>) {
         #[cfg(feature = "orb-shell")]
         if self.quiet {
+            // Held off the screen, still listed in Fluent's centre.
+            self.glass.note(title, body);
             return;
         }
         if self.wm.config().behavior.notifications {
@@ -3066,6 +3068,8 @@ impl Veyron {
     }
 
     fn notify_always(&mut self, title: &str, body: Option<&str>) {
+        #[cfg(feature = "orb-shell")]
+        self.glass.note(title, body);
         if self.backend.is_headless() {
             tracing::info!(title, body, "notification");
             return;
@@ -3154,6 +3158,15 @@ impl Veyron {
         }
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+        if effects.snap_layouts {
+            #[cfg(feature = "orb-shell")]
+            if self.glass.enabled() {
+                self.glass.toggle_snap_layouts();
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("snap layouts belong to the glass shells");
         }
         if let Some(path) = effects.wallpaper.clone() {
             let path = veyron_core::WallpaperConfig {

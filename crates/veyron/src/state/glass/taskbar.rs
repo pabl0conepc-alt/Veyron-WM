@@ -91,6 +91,8 @@ pub struct Taskbar {
     pills: HashMap<String, Spring>,
     clock: (String, String),
     battery: Option<(u8, bool)>,
+    /// Notifications not seen yet: a count beside the clock.
+    unread: u32,
     hover: Option<Spot>,
     held: Option<Spot>,
     /// Which flyout is open, so its button stays lit.
@@ -112,6 +114,7 @@ impl Default for Taskbar {
             pills: HashMap::new(),
             clock: (String::new(), String::new()),
             battery: None,
+            unread: 0,
             hover: None,
             held: None,
             open: None,
@@ -160,6 +163,13 @@ impl Taskbar {
         if clock != self.clock || battery != self.battery {
             self.clock = clock;
             self.battery = battery;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_unread(&mut self, unread: u32) {
+        if unread != self.unread {
+            self.unread = unread;
             self.dirty = true;
         }
     }
@@ -458,6 +468,10 @@ impl Taskbar {
                         ink.muted,
                         font.coverage,
                     );
+                    if self.unread > 0 {
+                        let left = right - tw.max(dw);
+                        kit::badge(&mut canvas, font, left - 14.0, cy, self.unread, ink);
+                    }
                 }
             }
         }
