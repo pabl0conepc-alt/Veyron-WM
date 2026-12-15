@@ -708,8 +708,18 @@ impl Glass {
         Some(Duration::from_secs(60).saturating_sub(into_minute) + Duration::from_millis(50))
     }
 
+    /// The top bar shows unless a fullscreen window covers the screen.
+    fn bar_shown(&self) -> bool {
+        !self.info.fullscreen
+    }
+
+    /// The point falls on the visible top bar.
+    fn on_bar(&self, point: Point<f64, Logical>) -> bool {
+        self.bar_shown() && point.y >= 0.0 && point.y < f64::from(BAR)
+    }
+
     fn title_at(&self, point: Point<f64, Logical>) -> Option<Title> {
-        if point.y < 0.0 || point.y >= f64::from(BAR) {
+        if !self.on_bar(point) {
             return None;
         }
         self.titles
@@ -955,8 +965,7 @@ impl Glass {
         if self.launchpad.press(point) {
             return true;
         }
-        let on_button = point.y >= 0.0
-            && point.y < f64::from(BAR)
+        let on_button = self.on_bar(point)
             && point.x >= f64::from(self.control_button.0)
             && point.x < f64::from(self.control_button.1);
         if on_button {
@@ -986,7 +995,7 @@ impl Glass {
             self.held = None;
             return true;
         }
-        if point.y >= 0.0 && point.y < f64::from(BAR) {
+        if self.on_bar(point) {
             self.close();
             return true;
         }
@@ -1401,15 +1410,17 @@ impl Glass {
                 (1.0, 1.0),
             );
         }
-        push(
-            &mut elements,
-            renderer,
-            &self.bar,
-            Point::from((0.0, 0.0)),
-            1.0,
-            Point::from((0.0, 0.0)),
-            (1.0, 1.0),
-        );
+        if self.bar_shown() {
+            push(
+                &mut elements,
+                renderer,
+                &self.bar,
+                Point::from((0.0, 0.0)),
+                1.0,
+                Point::from((0.0, 0.0)),
+                (1.0, 1.0),
+            );
+        }
         elements.extend(self.dock.elements(renderer, now));
         elements
     }
@@ -1693,6 +1704,35 @@ mod tests {
             },
         );
         glass
+    }
+
+    #[test]
+    fn fullscreen_hides_the_top_bar() {
+        let mut glass = glass();
+        let (_, x0, x1) = glass.titles[3];
+        let title = Point::from((f64::from(x0 + x1) / 2.0, 10.0));
+        let button = Point::from((
+            f64::from(glass.control_button.0 + glass.control_button.1) / 2.0,
+            10.0,
+        ));
+        glass.tick(
+            Instant::now(),
+            Info {
+                fullscreen: true,
+                ..glass.info.clone()
+            },
+        );
+        // The window under it gets the clicks: nothing of the bar is there.
+        assert!(
+            !glass.press(title, false),
+            "a title under a fullscreen window"
+        );
+        assert!(!glass.press(button, false), "the control button too");
+        assert!(
+            !glass.press(Point::from((2.0, 5.0)), false),
+            "the bare strip"
+        );
+        assert!(glass.open.is_none() && !glass.control.open);
     }
 
     #[test]
