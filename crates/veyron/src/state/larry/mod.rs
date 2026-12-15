@@ -922,6 +922,10 @@ impl Larry {
 
     /// A largura da alça e o pulso do alerta; redesenha quando mudam.
     fn tick_alca(&mut self, now: Instant) -> bool {
+        // Escondida, a alça não aparece: nada a mexer nem a redesenhar.
+        if self.escondida {
+            return false;
+        }
         let alvo = if self.sobre_alca {
             ALCA_PERTO
         } else if self.alerta.is_some() && !self.aberta() {
@@ -998,12 +1002,13 @@ impl Larry {
         };
         if self.ultimo_tick.is_some()
             || (self.sujo && self.visivel())
-            || (self.alca_larg.position() - alca_alvo).abs() > 0.05
-            || self.alca_larg.velocity().abs() > 0.01
+            || (!self.escondida
+                && ((self.alca_larg.position() - alca_alvo).abs() > 0.05
+                    || self.alca_larg.velocity().abs() > 0.01))
         {
             return Some(QUADRO);
         }
-        if self.alerta.is_some() && !self.aberta() {
+        if self.alerta.is_some() && !self.aberta() && !self.escondida {
             return Some(PULSO);
         }
         let falta = |desde: Instant, espera: Duration| {
@@ -1503,5 +1508,23 @@ mod tests {
         l.esconder(true, t);
         assert_eq!(l.modo(), Modo::Fechada);
         assert!(!l.quer_teclado());
+    }
+
+    #[test]
+    fn escondida_nao_acorda_para_pulsar() {
+        let (mut l, _) = barra();
+        let t = Instant::now();
+        l.alerta = Some(t);
+        l.esconder(true, t);
+        for i in 1..=40 {
+            l.tick(ms(t, i * 16));
+        }
+        let depois = ms(t, 700);
+        assert!(!l.tick(depois), "nada a redesenhar escondida");
+        assert_eq!(
+            l.next_wake(depois),
+            None,
+            "não acorda para pulsar escondida"
+        );
     }
 }

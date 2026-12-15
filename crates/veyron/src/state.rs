@@ -133,8 +133,6 @@ macro_rules! shell_elements {
                 .into_iter()
                 .map(|osd| ZoomElement::from(SceneElement::from(osd)))
                 .collect();
-            #[cfg(feature = "larry")]
-            elements.extend($state.larry.elements(renderer, $now));
             elements.extend($state.glass.elements(renderer, $now));
             elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
@@ -3993,6 +3991,9 @@ impl Veyron {
                                 .into_iter()
                                 .map(|card| ZoomElement::from(SceneElement::from(card))),
                         );
+                        // The Larry sidebar: under the notifications, over the windows.
+                        #[cfg(feature = "larry")]
+                        elements.extend(self.larry.elements(renderer, now));
                         elements.extend(scene_elements(
                             renderer,
                             &self.space,
@@ -4030,6 +4031,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    elements.extend(self.larry.elements(renderer, now));
                     elements.extend(scene_elements(
                         renderer,
                         &self.space,
@@ -4081,6 +4085,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    elements.extend(self.larry.elements(drm.renderer(), now));
                     elements.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
@@ -4132,6 +4139,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    capture.extend(self.larry.elements(drm.renderer(), now));
                     capture.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
