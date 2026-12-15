@@ -10,6 +10,7 @@ mod campo;
 mod dados;
 mod desenho;
 mod layout;
+mod pet;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
