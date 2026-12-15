@@ -1708,6 +1708,57 @@ fn a_panel_exclusive_zone_keeps_tiled_windows_clear_of_it() {
 }
 
 #[test]
+fn hiding_a_layer_window_keeps_the_client_connected() {
+    let mut harness = Harness::start("layer-hide", 1280, 800);
+    let mut client = Client::connect(&harness.wayland_socket);
+    // A panel pinned to the right edge, like a sidebar.
+    let spec = LayerSpec {
+        layer: zwlr_layer_shell_v1::Layer::Overlay,
+        anchor: zwlr_layer_surface_v1::Anchor::Right,
+        size: (300, 400),
+        exclusive_zone: 0,
+        keyboard: zwlr_layer_surface_v1::KeyboardInteractivity::None,
+        namespace: "sidebar",
+    };
+    let panel = client.create_layer(spec);
+
+    // GTK hides a layer-shell window this way: it destroys the role object,
+    // then unmaps the surface with a null buffer, keeping the wl_surface for
+    // the next show. That last commit used to run the layer surface's size
+    // check against the role state already reset by the destruction ("width
+    // 0 requested without setting left and right anchors"), and the client
+    // was disconnected.
+    panel.layer_surface.destroy();
+    panel.surface.attach(None, 0, 0);
+    panel.surface.commit();
+    client.roundtrip();
+
+    // Shown again on the same wl_surface, as GTK does.
+    client.state.layer_configure = None;
+    let again = client.layer_shell.get_layer_surface(
+        &panel.surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "sidebar".to_string(),
+        &client.qh,
+        (),
+    );
+    again.set_anchor(zwlr_layer_surface_v1::Anchor::Right);
+    again.set_size(300, 400);
+    panel.surface.commit();
+    client.wait_for("the reopened layer surface's configure", |state| {
+        state.layer_configure.is_some()
+    });
+    assert_eq!(client.state.layer_configure, Some((300, 400)));
+    let buffer = client.shm_buffer(300, 400);
+    panel.surface.attach(Some(&buffer.buffer), 0, 0);
+    panel.surface.damage(0, 0, 300, 400);
+    panel.surface.commit();
+    client.roundtrip();
+    harness.shutdown();
+}
+
+#[test]
 fn an_exclusive_keyboard_layer_holds_the_keyboard_until_it_closes() {
     let harness = Harness::start("layer-keyboard", 1280, 800);
     let mut client = Client::connect(&harness.wayland_socket);

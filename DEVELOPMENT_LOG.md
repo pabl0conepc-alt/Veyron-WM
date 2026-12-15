@@ -1,5 +1,22 @@
 # Development log
 
+## 2026-12-15 — Hiding a layer-shell window no longer disconnects the client
+
+- Smithay 0.7.0 resets a layer surface's cached state (size 0, no anchors)
+  when its `zwlr_layer_surface_v1` is destroyed, but keeps the pre-commit hook
+  on the `wl_surface`. GTK hides a layer-shell window by destroying the role
+  object and committing a null buffer on the same surface, so the hook posted
+  "width 0 requested without setting left and right anchors" and Veyron
+  disconnected the client (seen with the Larry sidebar, `larry-barra`).
+- Backported upstream Smithay `ed563d9367` (skip the layer and session-lock
+  pre-commit hooks once the role object is dead) onto a copy of 0.7.0 in
+  `vendor/smithay`, used through `[patch.crates-io]`. 0.7.0 is the latest
+  release and upstream master has an incompatible API. Notes and removal
+  condition in `vendor/smithay/VEYRON.md`.
+- New headless test `hiding_a_layer_window_keeps_the_client_connected`: hides
+  and re-shows a layer surface the GTK way. It failed with a broken pipe before
+  the backport and passes after it.
+
 ## 2026-11-21 — Smart workspace and the canvas gesture
 
 - `veyron_core::smart::Affinities` learns `app id -> output/workspace` from the
