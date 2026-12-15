@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 mod agente;
+mod campo;
 mod dados;
 
 use std::time::Instant;
