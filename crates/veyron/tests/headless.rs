@@ -2288,3 +2288,23 @@ fn the_fluent_taskbar_keeps_tiled_windows_clear_of_the_bottom() {
         state.windows[0].rect
     );
 }
+
+/// Desktop widgets sit under the windows: they reserve nothing and leave
+/// the windows where they would be without them.
+#[test]
+fn desktop_widgets_leave_the_windows_alone() {
+    let harness = Harness::start_with_config(
+        "desktop-widgets",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n\n\
+         [[desktop.widgets]]\nkind = \"clock\"\n\n\
+         [[desktop.widgets]]\nkind = \"system\"\nx = -40\ny = -40\nstyle = \"solid\"\n\n\
+         [[desktop.widgets]]\nkind = \"note\"\ntext = \"oi\"\nstyle = \"none\"\n",
+    );
+    let mut client = Client::connect(&harness.wayland_socket);
+    let _toplevel = client.create_toplevel("tiled");
+    let state = harness.wait_for_state("the window to map", |state| !state.windows.is_empty());
+    assert_eq!(state.windows[0].rect[1], 12);
+    assert_eq!(state.windows[0].rect[3], 800 - 24);
+}

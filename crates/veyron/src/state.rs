@@ -161,6 +161,8 @@ macro_rules! shell_elements {
 
 #[cfg(feature = "ipc")]
 mod control;
+#[cfg(feature = "orb-shell")]
+mod desktop;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
 #[cfg(feature = "orb-shell")]
@@ -636,6 +638,12 @@ pub struct Veyron {
     /// The full edition's other shell: menu bar, dock (`[shell] style`).
     #[cfg(feature = "orb-shell")]
     glass: glass::Glass,
+    /// The desktop widgets, between the wallpaper and the windows.
+    #[cfg(feature = "orb-shell")]
+    desktop: desktop::Desktop,
+    /// The button that pressed a desktop widget, until it comes up.
+    #[cfg(feature = "orb-shell")]
+    desktop_button: Option<u32>,
     /// Do not disturb (the glass shell's control centre): notifications
     /// are not shown.
     #[cfg(feature = "orb-shell")]
@@ -977,6 +985,10 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             glass: glass::Glass::default(),
             #[cfg(feature = "orb-shell")]
+            desktop: desktop::Desktop::default(),
+            #[cfg(feature = "orb-shell")]
+            desktop_button: None,
+            #[cfg(feature = "orb-shell")]
             quiet: false,
             launcher: None,
             notifications: Notifications::default(),
@@ -1039,6 +1051,8 @@ impl Veyron {
         state.larry.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.glass.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.desktop.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
@@ -1049,6 +1063,8 @@ impl Veyron {
         // its first mode, so no later mode change would give it one.
         #[cfg(feature = "orb-shell")]
         state.glass.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.desktop.set_output(size.w, size.h);
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
         let wallpaper = state.wm.config().wallpaper.clone();
@@ -1173,6 +1189,17 @@ impl Veyron {
                 }
             }
         }
+        // The desktop widgets: read what is due and draw what changed.
+        #[cfg(feature = "orb-shell")]
+        {
+            self.desktop.set_hidden(self.lock.is_locked());
+            let (generation, backdrop) = self.wallpaper.backdrop();
+            self.desktop.set_backdrop(generation, backdrop);
+            let read = self.desktop.tick(now);
+            if self.desktop.prepare() || read {
+                self.needs_redraw = true;
+            }
+        }
         // The Larry sidebar hides behind the lock screen and under a
         // fullscreen window.
         #[cfg(feature = "larry")]
@@ -1293,6 +1320,11 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.glass.next_wake(Instant::now())) {
             (Some(wait), Some(glass)) => Some(wait.min(glass)),
             (wait, glass) => wait.or(glass),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.desktop.next_wake(Instant::now())) {
+            (Some(wait), Some(desktop)) => Some(wait.min(desktop)),
+            (wait, desktop) => wait.or(desktop),
         };
         let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
@@ -1963,6 +1995,10 @@ impl Veyron {
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
+        if self.desktop.holding() && self.desktop.pointer_moved(location) {
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked() && self.glass.pointer_moved(location, self.last_motion) {
             self.needs_redraw = true;
         }
@@ -2218,6 +2254,33 @@ impl Veyron {
                 self.titlebar_press(id, x, y, w, button);
                 return;
             }
+        }
+        // A desktop widget under the pointer, where no window covers it:
+        // it is dragged around, or its buttons pressed.
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Released && self.desktop_button == Some(button) {
+            self.desktop_button = None;
+            if let Some(desktop::DesktopOutput::Moved { index, x, y }) =
+                self.desktop.release(self.pointer_location)
+            {
+                self.save_widget_place(index, x, y);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Pressed
+            && button == BTN_LEFT
+            && self.grab.is_none()
+            && self.space.element_under(self.canvas_pointer()).is_none()
+            && self
+                .layer_surface_under(self.pointer_location, self.layers_above_windows())
+                .is_none()
+            && self.desktop.press(self.pointer_location)
+        {
+            self.desktop_button = Some(button);
+            self.needs_redraw = true;
+            return;
         }
         // Dragging the empty background with the left button moves the
         // camera (driftwm's canvas pan); wallpapers do not count as content.
@@ -2956,6 +3019,7 @@ impl Veyron {
             self.glass.set_system(osd.backend, osd.max, dark);
             let was = self.glass.reserve();
             self.glass.configure(&shell, bindings, profiles);
+            self.desktop.configure(&settings.desktop.widgets);
             if self.glass.reserve() != was {
                 self.arrange_layers();
             }
@@ -3053,6 +3117,39 @@ impl Veyron {
             Ok(()) => self.own_write = true,
             Err(error) => {
                 tracing::warn!(%error, path = %self.config_path.display(), "dock not saved");
+            }
+        }
+    }
+
+    /// Write where a desktop widget was dragged to into the configuration
+    /// (`[[desktop.widgets]]`, the `index`th entry of this file).
+    #[cfg(feature = "orb-shell")]
+    fn save_widget_place(&mut self, index: usize, x: i32, y: i32) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "widget place not saved: the config does not parse");
+                return;
+            }
+        };
+        let Some(widget) = doc
+            .get_mut("desktop")
+            .and_then(|desktop| desktop.get_mut("widgets"))
+            .and_then(|widgets| widgets.as_array_of_tables_mut())
+            .and_then(|widgets| widgets.get_mut(index))
+        else {
+            // The widget comes from an included file: it stays where it was
+            // dropped until the session ends.
+            tracing::warn!(index, "widget place not saved: not in the main config");
+            return;
+        };
+        widget["x"] = toml_edit::value(i64::from(x));
+        widget["y"] = toml_edit::value(i64::from(y));
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "widget place not saved");
             }
         }
     }
@@ -3391,6 +3488,8 @@ impl Veyron {
         self.larry.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.glass.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.desktop.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
@@ -3519,6 +3618,8 @@ impl Veyron {
         self.larry.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.glass.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.desktop.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -4143,6 +4244,8 @@ impl Veyron {
                             &mut self.chrome,
                             style,
                         ));
+                        #[cfg(feature = "orb-shell")]
+                        elements.extend(self.desktop.elements(renderer));
                         elements.extend(self.wallpaper.background_elements(renderer, now));
                         elements
                     };
@@ -4183,6 +4286,8 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    elements.extend(self.desktop.elements(renderer));
                     elements.extend(self.wallpaper.background_elements(renderer, now));
                     screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
@@ -4237,6 +4342,8 @@ impl Veyron {
                         &mut self.chrome,
                         style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    elements.extend(self.desktop.elements(drm.renderer()));
                     elements.extend(self.wallpaper.background_elements(drm.renderer(), now));
                 }
                 // A failed frame (for example while the session is being
@@ -4291,6 +4398,8 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    capture.extend(self.desktop.elements(drm.renderer()));
                     capture.extend(self.wallpaper.background_elements(drm.renderer(), now));
                     screencopy::fulfil(drm.renderer(), output_size, &capture, background, captures);
                 }

@@ -28,7 +28,7 @@ use veyron_core::{
     Action, LayoutKind, Palette, ShellConfig, ShellStyle,
 };
 
-mod centre;
+pub(in crate::state) mod centre;
 mod control;
 mod dock;
 mod launchpad;
@@ -1956,13 +1956,13 @@ pub(super) fn push_crop(
 /// What shows through the glass: the frosted wallpaper, and where the
 /// canvas's top-left corner is on screen.
 #[derive(Clone, Copy)]
-pub(super) struct Through<'a> {
+pub(in crate::state) struct Through<'a> {
     pub backdrop: &'a Backdrop,
     pub origin: (f32, f32),
 }
 
 /// Paint the frosted wallpaper where `coverage(px, py)` says.
-pub(super) fn paint_through(
+pub(in crate::state) fn paint_through(
     canvas: &mut Canvas,
     (left, top, right, bottom): (f32, f32, f32, f32),
     through: Through,

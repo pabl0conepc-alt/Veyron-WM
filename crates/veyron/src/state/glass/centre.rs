@@ -152,11 +152,11 @@ const DAYS_EN: [&str; 7] = [
     "Sunday",
 ];
 /// The calendar's columns, Sunday first.
-const HEADS_PT: [&str; 7] = ["D", "S", "T", "Q", "Q", "S", "S"];
-const HEADS_EN: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+pub(in crate::state) const HEADS_PT: [&str; 7] = ["D", "S", "T", "Q", "Q", "S", "S"];
+pub(in crate::state) const HEADS_EN: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 /// "segunda-feira, 15 de dezembro" / "Monday, December 15".
-fn long_date(month: &Month, pt: bool) -> String {
+pub(in crate::state) fn long_date(month: &Month, pt: bool) -> String {
     let day = weekday(month.year, month.month, month.today) as usize;
     let index = (month.month as usize).saturating_sub(1).min(11);
     if pt {
@@ -167,7 +167,7 @@ fn long_date(month: &Month, pt: bool) -> String {
 }
 
 /// "dezembro de 2026" / "December 2026".
-fn month_title(month: &Month, pt: bool) -> String {
+pub(in crate::state) fn month_title(month: &Month, pt: bool) -> String {
     let index = (month.month as usize).saturating_sub(1).min(11);
     if pt {
         format!("{} de {}", MONTHS_PT[index], month.year)
@@ -188,7 +188,7 @@ fn step(month: &Month, by: i32, this: Option<&Month>) -> Month {
 
 /// The 42 days a month's grid shows, Sunday first: each day's number and
 /// whether it belongs to the month.
-fn grid(month: &Month) -> Vec<(u32, bool)> {
+pub(in crate::state) fn grid(month: &Month) -> Vec<(u32, bool)> {
     let lead = (month.first_weekday + 1) % 7;
     let before = step(month, -1, None).days;
     let mut days = Vec::with_capacity(42);

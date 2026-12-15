@@ -239,6 +239,17 @@ impl Face {
     }
 }
 
+/// The desktop widgets' atlas: face 0 the big clock digits (64 px, only
+/// digits and `: . / - – % °`), face 1 the values (30 px).
+#[cfg(feature = "orb-shell")]
+const WIDGET_FONT: &[u8] = include_bytes!("../../assets/widget-font.bin");
+
+#[cfg(feature = "orb-shell")]
+pub(crate) fn big_font() -> Option<&'static Font> {
+    static PARSED: OnceLock<Option<Font>> = OnceLock::new();
+    PARSED.get_or_init(|| parse_font(WIDGET_FONT)).as_ref()
+}
+
 pub(crate) fn font() -> Option<&'static Font> {
     static PARSED: OnceLock<Option<Font>> = OnceLock::new();
     PARSED.get_or_init(|| parse_font(FONT)).as_ref()

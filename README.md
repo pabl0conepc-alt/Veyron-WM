@@ -703,6 +703,41 @@ titlebars = true       # close, minimize and maximize over each window
 A launcher of your own (`[behavior] launcher`) still wins over the app grid.
 The lite edition reads these keys and ignores them.
 
+### Desktop widgets
+
+Cards on the desktop, between the wallpaper and the windows, in any shell
+(full edition). Each `[[desktop.widgets]]` entry is one card:
+
+```toml
+[[desktop.widgets]]
+kind = "clock"         # clock, analog-clock, calendar, system, battery,
+x = 48                 # weather, media, note or command
+y = 64                 # negative x/y count from the right/bottom edge
+
+[[desktop.widgets]]
+kind = "system"        # processor and memory with two minutes of history
+x = -40
+y = -40
+style = "solid"        # glass (frosted wallpaper, the default), solid or none
+
+[[desktop.widgets]]
+kind = "note"
+text = "Ligar pro João\nComprar pão"
+
+[[desktop.widgets]]
+kind = "command"
+text = "uptime"        # its first 8 lines of output
+every = 60             # seconds between runs
+```
+
+Drag a card with the left button wherever no window covers it; where you
+let go is written back to its `x` and `y`, keeping a card counted from the
+right or bottom counted from there. The music card's buttons work, and the
+weather comes from wttr.in. A card is drawn again only when what it shows
+changes (the clock once a minute, the system every two seconds). The
+settings app lists them on its **Desktop widgets** page (`veyron-settings
+--page desktop`).
+
 ### Wallpaper
 
 Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the

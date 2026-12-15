@@ -610,6 +610,124 @@ impl ShellConfig {
     }
 }
 
+/// `[desktop]`: widgets on the desktop, between the wallpaper and the
+/// windows (full edition).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopConfig {
+    /// `[[desktop.widgets]]`, drawn in this order (later ones on top).
+    pub widgets: Vec<DesktopWidget>,
+}
+
+/// What a desktop widget shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WidgetKind {
+    /// The time in big digits and the date.
+    #[default]
+    Clock,
+    /// A clock face with hands.
+    AnalogClock,
+    /// This month, today marked.
+    Calendar,
+    /// Processor and memory, with their recent history.
+    System,
+    /// The battery's charge.
+    Battery,
+    /// The weather where you are (wttr.in).
+    Weather,
+    /// The music playing (MPRIS), with its buttons.
+    Media,
+    /// A sticky note with `text`.
+    Note,
+    /// The output of the command in `text`, run every `every` seconds.
+    Command,
+}
+
+impl WidgetKind {
+    pub const ALL: [WidgetKind; 9] = [
+        WidgetKind::Clock,
+        WidgetKind::AnalogClock,
+        WidgetKind::Calendar,
+        WidgetKind::System,
+        WidgetKind::Battery,
+        WidgetKind::Weather,
+        WidgetKind::Media,
+        WidgetKind::Note,
+        WidgetKind::Command,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WidgetKind::Clock => "clock",
+            WidgetKind::AnalogClock => "analog-clock",
+            WidgetKind::Calendar => "calendar",
+            WidgetKind::System => "system",
+            WidgetKind::Battery => "battery",
+            WidgetKind::Weather => "weather",
+            WidgetKind::Media => "media",
+            WidgetKind::Note => "note",
+            WidgetKind::Command => "command",
+        }
+    }
+}
+
+/// How a desktop widget's card looks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WidgetStyle {
+    /// Frosted glass over the wallpaper.
+    #[default]
+    Glass,
+    /// An opaque card in the theme's colours.
+    Solid,
+    /// No card: the content alone, with a soft shadow under the text.
+    None,
+}
+
+/// One `[[desktop.widgets]]` entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopWidget {
+    pub kind: WidgetKind,
+    /// The card's left edge from the screen's left (negative: its right
+    /// edge from the screen's right).
+    pub x: i32,
+    /// Its top from the screen's top (negative: its bottom from the bottom).
+    pub y: i32,
+    pub style: WidgetStyle,
+    /// A note's words, or the command a command widget runs.
+    pub text: String,
+    /// How often a command widget runs its command, in seconds.
+    pub every: u32,
+}
+
+impl Default for DesktopWidget {
+    fn default() -> Self {
+        Self {
+            kind: WidgetKind::Clock,
+            x: 48,
+            y: 64,
+            style: WidgetStyle::Glass,
+            text: String::new(),
+            every: 60,
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (index, widget) in self.widgets.iter().enumerate() {
+            if widget.every == 0 {
+                return Err(format!(
+                    "desktop.widgets[{index}].every is at least 1 second"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `~/` is the home directory.
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
@@ -637,6 +755,7 @@ pub struct Config {
     pub osd: OsdConfig,
     /// The desktop shell of the full edition.
     pub shell: ShellConfig,
+    pub desktop: DesktopConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -776,6 +895,7 @@ impl Default for Config {
             wallpaper: WallpaperConfig::default(),
             osd: OsdConfig::default(),
             shell: ShellConfig::default(),
+            desktop: DesktopConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -907,6 +1027,8 @@ impl Config {
         osd.validate().map_err(ConfigError::Invalid)?;
         let shell = raw.shell.unwrap_or_default();
         shell.validate().map_err(ConfigError::Invalid)?;
+        let desktop = raw.desktop.unwrap_or_default();
+        desktop.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -919,6 +1041,7 @@ impl Config {
             wallpaper: raw.wallpaper.unwrap_or_default(),
             osd,
             shell,
+            desktop,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -1076,6 +1199,7 @@ impl Config {
             wallpaper: &'a WallpaperConfig,
             osd: &'a OsdConfig,
             shell: &'a ShellConfig,
+            desktop: &'a DesktopConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -1095,6 +1219,7 @@ impl Config {
             wallpaper: &self.wallpaper,
             osd: &self.osd,
             shell: &self.shell,
+            desktop: &self.desktop,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -1134,6 +1259,7 @@ struct RawConfig {
     wallpaper: Option<WallpaperConfig>,
     osd: Option<OsdConfig>,
     shell: Option<ShellConfig>,
+    desktop: Option<DesktopConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -1178,6 +1304,7 @@ const TOLERANT_ORDER: &[&str] = &[
     "wallpaper",
     "osd",
     "shell",
+    "desktop",
     "rules",
     "bindings",
     "startup",
@@ -2175,5 +2302,30 @@ mod tests {
             Config::load_or_default_tolerant(&dir.join("absent.toml")).expect("default");
         assert!(none.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn desktop_widgets_parse_with_defaults_and_negative_corners() {
+        let config = Config::from_toml_str(
+            "[[desktop.widgets]]\nkind = \"analog-clock\"\nx = -40\ny = -80\n\n\
+             [[desktop.widgets]]\nkind = \"note\"\ntext = \"comprar pão\"\nstyle = \"solid\"\n",
+        )
+        .expect("parses");
+        let widgets = &config.desktop.widgets;
+        assert_eq!(widgets.len(), 2);
+        assert_eq!(widgets[0].kind, WidgetKind::AnalogClock);
+        assert_eq!((widgets[0].x, widgets[0].y), (-40, -80));
+        assert_eq!(widgets[0].style, WidgetStyle::Glass);
+        assert_eq!(widgets[1].text, "comprar pão");
+        assert_eq!(widgets[1].every, 60);
+        assert!(
+            Config::from_toml_str("[[desktop.widgets]]\nkind = \"command\"\nevery = 0\n").is_err()
+        );
+        let (config, warnings) = Config::from_toml_str_tolerant(
+            "[[desktop.widgets]]\nkind = \"clock\"\n\n[[desktop.widgets]]\nkind = \"nope\"\n",
+        )
+        .expect("parses");
+        assert_eq!(config.desktop.widgets.len(), 1);
+        assert_eq!(warnings.len(), 1);
     }
 }

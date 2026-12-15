@@ -17,6 +17,15 @@ use std::{env, fs};
 /// regular, 1 medium, 2 semibold.
 const FACES: [(usize, f32); 4] = [(0, 14.0), (1, 14.0), (2, 22.0), (2, 14.0)];
 
+/// `--big`: the desktop widgets' atlas (`widget-font.bin`). Face 0 the big
+/// clock (light digits at 64 px, only what a time and a date need), face 1
+/// the values (medium, 30 px, every character).
+const BIG_FACES: [(usize, f32, bool); 2] = [(0, 64.0, true), (1, 30.0, false)];
+
+fn clock_characters() -> Vec<char> {
+    "0123456789:./-– %°".chars().collect()
+}
+
 fn characters() -> Vec<char> {
     let mut chars: Vec<char> = (0x20u32..=0x7e).chain(0xa0..=0xff).filter_map(char::from_u32).collect();
     chars.extend(['\u{2013}', '\u{2014}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2026}', '\u{2192}', '\u{00b7}']);
@@ -26,22 +35,30 @@ fn characters() -> Vec<char> {
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
+    let big = args.iter().any(|arg| arg == "--big");
+    args.retain(|arg| arg != "--big");
     let [_, regular, medium, semibold, out] = args.as_slice() else {
-        eprintln!("usage: veyron-fontgen <regular.ttf> <medium.ttf> <semibold.ttf> <out.bin>");
+        eprintln!("usage: veyron-fontgen [--big] <regular.ttf> <medium.ttf> <semibold.ttf> <out.bin>");
         std::process::exit(2);
+    };
+    let faces: Vec<(usize, f32, bool)> = if big {
+        BIG_FACES.to_vec()
+    } else {
+        FACES.iter().map(|(font, size)| (*font, *size, false)).collect()
     };
     let fonts = [regular, medium, semibold].map(|path| {
         let data = fs::read(path).expect("read font");
         fontdue::Font::from_bytes(data, fontdue::FontSettings::default()).expect("parse font")
     });
     let mut header = b"VFN1".to_vec();
-    header.push(FACES.len() as u8);
+    header.push(faces.len() as u8);
     let mut coverage = Vec::new();
-    for (font_index, size) in FACES {
+    for (font_index, size, clock) in faces {
         let font = &fonts[font_index];
         let lines = font.horizontal_line_metrics(size).expect("line metrics");
-        let chars: Vec<char> = characters().into_iter().filter(|c| font.has_glyph(*c)).collect();
+        let wanted = if clock { clock_characters() } else { characters() };
+        let chars: Vec<char> = wanted.into_iter().filter(|c| font.has_glyph(*c)).collect();
         header.push(size as u8);
         header.push(lines.ascent.ceil() as u8);
         header.push(lines.new_line_size.ceil() as u8);

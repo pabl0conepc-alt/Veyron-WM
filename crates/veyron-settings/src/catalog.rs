@@ -363,6 +363,53 @@ const WIDGET_FIELDS: &[Field] = &[
     field(&["every"], FieldKind::Int, ("Every (s)", "A cada (s)")),
 ];
 
+const DESKTOP_KINDS: &[(&str, &str, &str)] = &[
+    ("clock", "Clock", "Relógio"),
+    ("analog-clock", "Clock face", "Relógio de ponteiros"),
+    ("calendar", "Calendar", "Calendário"),
+    ("system", "System", "Sistema"),
+    ("battery", "Battery", "Bateria"),
+    ("weather", "Weather", "Clima"),
+    ("media", "Music", "Música"),
+    ("note", "Note", "Nota"),
+    ("command", "Command", "Comando"),
+];
+
+const DESKTOP_STYLES: &[(&str, &str, &str)] = &[
+    ("glass", "Glass", "Vidro"),
+    ("solid", "Solid", "Sólido"),
+    ("none", "No card", "Sem fundo"),
+];
+
+const DESKTOP_WIDGET_FIELDS: &[Field] = &[
+    field(
+        &["kind"],
+        FieldKind::Choice(DESKTOP_KINDS),
+        ("Widget", "Widget"),
+    ),
+    field(
+        &["x"],
+        FieldKind::Int,
+        ("X (negative: from the right)", "X (negativo: da direita)"),
+    ),
+    field(
+        &["y"],
+        FieldKind::Int,
+        ("Y (negative: from the bottom)", "Y (negativo: de baixo)"),
+    ),
+    field(
+        &["style"],
+        FieldKind::Choice(DESKTOP_STYLES),
+        ("Look", "Visual"),
+    ),
+    field(
+        &["text"],
+        FieldKind::Text,
+        ("Note or command", "Nota ou comando"),
+    ),
+    field(&["every"], FieldKind::Int, ("Every (s)", "A cada (s)")),
+];
+
 /// Settings every preset writes, so applying one replaces the last fully.
 macro_rules! look {
     ($seed:expr, $variant:expr, $mode:expr, $design:expr, $radius:expr, $border:expr,
@@ -1164,6 +1211,19 @@ pub const PAGES: &[Page] = &[
         )],
     },
     Page {
+        id: "desktop",
+        icon: "▦",
+        title: ("Desktop widgets", "Widgets da área de trabalho"),
+        list: List::Tables {
+            key: &["desktop", "widgets"],
+            fields: DESKTOP_WIDGET_FIELDS,
+            template: r#"{ kind = "clock", x = 48, y = 64 }"#,
+            title: &["kind"],
+            add: ("Add a widget", "Adicionar widget"),
+        },
+        entries: &[],
+    },
+    Page {
         id: "shortcuts",
         icon: "⌘",
         title: ("Shortcuts", "Atalhos"),
@@ -1353,6 +1413,7 @@ mod tests {
         for list in [
             "menu.orb.items",
             "menu.widgets",
+            "desktop.widgets",
             "wallpaper.folders",
             "rules",
             "profiles",

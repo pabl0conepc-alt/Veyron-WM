@@ -51,9 +51,10 @@ pub use action::{
 };
 pub use camera::Camera;
 pub use config::{
-    AudioBackend, Behavior, Binding, Config, ConfigError, ConfigWarning, CustomWidget, MenuConfig,
-    MenuMode, Modifiers, OrbConfig, OrbItem, OsdConfig, OsdStyle, ShellConfig, ShellStyle,
-    SphereStyle, TaskbarAlign, WallpaperConfig, WorkspacePreset,
+    AudioBackend, Behavior, Binding, Config, ConfigError, ConfigWarning, CustomWidget,
+    DesktopConfig, DesktopWidget, MenuConfig, MenuMode, Modifiers, OrbConfig, OrbItem, OsdConfig,
+    OsdStyle, ShellConfig, ShellStyle, SphereStyle, TaskbarAlign, WallpaperConfig, WidgetKind,
+    WidgetStyle, WorkspacePreset,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;
