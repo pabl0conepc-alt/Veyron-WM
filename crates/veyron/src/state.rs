@@ -814,6 +814,8 @@ impl Veyron {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        #[cfg(feature = "larry")]
+        let larry = larry::Larry::ligar(&loop_handle);
         let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle);
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
@@ -951,7 +953,7 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             orb: orb::Orb::default(),
             #[cfg(feature = "larry")]
-            larry: larry::Larry::default(),
+            larry,
             #[cfg(feature = "orb-shell")]
             glass: glass::Glass::default(),
             #[cfg(feature = "orb-shell")]

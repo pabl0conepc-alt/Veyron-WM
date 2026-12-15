@@ -5,14 +5,16 @@
 // Partes ainda sem uso enquanto a barra é montada (sai na Task 7 do plano).
 #![allow(dead_code)]
 
+mod agente;
 mod dados;
 
 use std::time::Instant;
 
+use calloop::LoopHandle;
 use smithay::backend::renderer::gles::GlesRenderer;
 use veyron_core::LarryOp;
 
-use super::ZoomElement;
+use super::{Veyron, ZoomElement};
 
 /// O que a barra mostra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,9 +42,47 @@ pub enum Aba {
 pub struct Larry {
     modo: Modo,
     aba: Aba,
+    dados: dados::Dados,
+    /// A conversa com o agente (sem ela nos testes de lógica).
+    agente: Option<agente::Agente>,
 }
 
 impl Larry {
+    /// Liga a barra ao loop: o que vem do agente chega por um canal.
+    pub fn ligar(handle: &LoopHandle<'static, Veyron>) -> Larry {
+        let (tx, rx) = calloop::channel::channel::<agente::DoAgente>();
+        let ligado = handle.insert_source(rx, |evento, _, state: &mut Veyron| {
+            if let calloop::channel::Event::Msg(m) = evento {
+                state.larry.do_agente(m, Instant::now());
+                state.needs_redraw = true;
+            }
+        });
+        if let Err(e) = ligado {
+            tracing::warn!(error = %e, "the Larry sidebar could not listen to the agent");
+            return Larry::default();
+        }
+        Larry {
+            agente: agente::Agente::iniciar(tx),
+            ..Larry::default()
+        }
+    }
+
+    /// Algo chegou do agente.
+    pub fn do_agente(&mut self, m: agente::DoAgente, _now: Instant) {
+        match m {
+            agente::DoAgente::Foto(v) => self.dados = dados::Dados::de_foto(&v),
+            agente::DoAgente::Evento(v) => {
+                self.dados.evento(&v);
+            }
+            agente::DoAgente::Caiu => self.dados.conectado = false,
+            agente::DoAgente::Resposta { .. } => {}
+        }
+    }
+
+    pub fn dados(&self) -> &dados::Dados {
+        &self.dados
+    }
+
     pub fn modo(&self) -> Modo {
         self.modo
     }
@@ -79,6 +119,28 @@ impl Larry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foto_e_queda_do_agente() {
+        let mut l = Larry::default();
+        let t = Instant::now();
+        assert!(!l.dados().conectado);
+        l.do_agente(
+            agente::DoAgente::Foto(serde_json::json!({"tipo": "estado"})),
+            t,
+        );
+        assert!(l.dados().conectado);
+        let chat = serde_json::json!({"tipo": "chat", "quem": "larry", "texto": "oi"});
+        l.do_agente(agente::DoAgente::Evento(chat), t);
+        assert_eq!(l.dados().chat.len(), 1);
+        l.do_agente(agente::DoAgente::Caiu, t);
+        assert!(!l.dados().conectado);
+        assert_eq!(
+            l.dados().chat.len(),
+            1,
+            "a conversa fica até a próxima foto"
+        );
+    }
 
     #[test]
     fn acoes_abrem_e_fecham() {
