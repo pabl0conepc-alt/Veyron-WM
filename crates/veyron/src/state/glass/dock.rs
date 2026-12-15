@@ -1136,6 +1136,33 @@ impl Dock {
         elements
     }
 
+    /// The apps as the Fluent taskbar shows them: pinned, then running,
+    /// without the apps tile.
+    pub fn task_apps(&self) -> Vec<super::taskbar::TaskApp> {
+        self.items
+            .iter()
+            .filter_map(|item| {
+                let Kind::App(entry) = &item.kind else {
+                    return None;
+                };
+                let window_app = self
+                    .running
+                    .iter()
+                    .find(|app| match entry {
+                        Some(entry) => matches(entry, app),
+                        None => app.eq_ignore_ascii_case(&item.key),
+                    })
+                    .cloned();
+                Some(super::taskbar::TaskApp {
+                    key: item.key.clone(),
+                    name: item.name.clone(),
+                    entry: entry.clone(),
+                    window_app,
+                })
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     fn keys(&self) -> Vec<String> {
         self.items.iter().map(|item| item.key.clone()).collect()

@@ -662,9 +662,10 @@ pub struct Veyron {
     /// sidebar's too.
     #[cfg(feature = "larry")]
     larry_button: Option<u32>,
-    /// The window whose title bar buttons are under the pointer.
+    /// The window whose title bar buttons are under the pointer, and which
+    /// button.
     #[cfg(feature = "orb-shell")]
-    title_hover: Option<WindowId>,
+    title_hover: Option<(WindowId, glass::titlebar::Button)>,
     /// The last click on a title bar, for a double click.
     #[cfg(feature = "orb-shell")]
     title_click: Option<(WindowId, Instant)>,
@@ -1952,10 +1953,12 @@ impl Veyron {
         }
         #[cfg(feature = "orb-shell")]
         {
+            let fluent = self.glass.fluent();
             let hover = self
                 .titlebar_at(self.to_canvas(location))
-                .filter(|(_, x, y)| glass::titlebar::over_buttons(*x, *y))
-                .map(|(id, ..)| id);
+                .and_then(|(id, x, y, w)| {
+                    glass::titlebar::hovered(x, y, w, fluent).map(|button| (id, button))
+                });
             if hover != self.title_hover {
                 self.title_hover = hover;
                 self.needs_redraw = true;
@@ -2196,8 +2199,8 @@ impl Veyron {
             && self.grab.is_none()
             && self.layer_under(self.pointer_location).is_none()
         {
-            if let Some((id, x, y)) = self.titlebar_at(self.canvas_pointer()) {
-                self.titlebar_press(id, x, y, button);
+            if let Some((id, x, y, w)) = self.titlebar_at(self.canvas_pointer()) {
+                self.titlebar_press(id, x, y, w, button);
                 return;
             }
         }
@@ -2683,7 +2686,7 @@ impl Veyron {
     /// the point measured from the bar's top-left corner. A window in front
     /// covers the bars behind it.
     #[cfg(feature = "orb-shell")]
-    fn titlebar_at(&self, point: Point<f64, Logical>) -> Option<(WindowId, f64, f64)> {
+    fn titlebar_at(&self, point: Point<f64, Logical>) -> Option<(WindowId, f64, f64, f64)> {
         let bar = self.titlebar_height();
         if bar == 0 {
             return None;
@@ -2713,7 +2716,7 @@ impl Veyron {
                 return None;
             }
             // The window itself covers the bars behind it.
-            return on_bar.then_some((id, x, y));
+            return on_bar.then_some((id, x, y, f64::from(size.w)));
         }
         None
     }
@@ -2721,11 +2724,11 @@ impl Veyron {
     /// A click on a window's title bar: its buttons, a double click to
     /// maximize, or a drag to move a floating window.
     #[cfg(feature = "orb-shell")]
-    fn titlebar_press(&mut self, id: WindowId, x: f64, y: f64, button: u32) {
+    fn titlebar_press(&mut self, id: WindowId, x: f64, y: f64, width: f64, button: u32) {
         use glass::titlebar::Button;
         let now = Instant::now();
         self.needs_redraw = true;
-        match glass::titlebar::button_at(x, y) {
+        match glass::titlebar::button_at(x, y, width, self.glass.fluent()) {
             Some(Button::Close) => {
                 if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
                     toplevel.send_close();
@@ -3084,7 +3087,8 @@ impl Veyron {
         // The menu's dot sits in the top-left corner; the stack starts below.
         #[cfg(feature = "orb-shell")]
         let space = if self.glass.enabled() {
-            glass::BAR + 8
+            // The glass menu bar, or nothing over the top in Fluent.
+            self.glass.reserve().0 + 8
         } else {
             self.orb.space()
         };
@@ -3951,9 +3955,11 @@ impl Veyron {
                     colors: self.glass.title_colors(),
                     titles: HashMap::new(),
                     hover: None,
+                    fluent: false,
                 });
                 frame.colors = self.glass.title_colors();
                 frame.hover = self.title_hover;
+                frame.fluent = self.glass.fluent();
                 frame
                     .titles
                     .retain(|id, _| snapshot.placement_of(*id).is_some());
@@ -4333,8 +4339,10 @@ struct Chrome {
 struct TitleFrame {
     colors: menu::Colors,
     titles: HashMap<WindowId, String>,
-    /// The window whose buttons are under the pointer.
-    hover: Option<WindowId>,
+    /// The window whose buttons are under the pointer, and which button.
+    hover: Option<(WindowId, glass::titlebar::Button)>,
+    /// Fluent's buttons at the right end instead of round ones at the left.
+    fluent: bool,
 }
 
 impl Chrome {
@@ -4573,13 +4581,17 @@ fn scene_elements(
             };
             if let Some(frame) = &chrome.titles {
                 let title = frame.titles.get(&id).map_or("", String::as_str);
-                let hover = frame.hover == Some(id);
+                let hover = frame
+                    .hover
+                    .filter(|(window, _)| *window == id)
+                    .map(|(_, button)| button);
                 let buffer = chrome.bars.entry(id).or_default().buffer(
                     geometry.size.w,
                     radius,
                     title,
                     focused,
                     hover,
+                    frame.fluent,
                     &frame.colors,
                 );
                 let at = Point::<i32, Logical>::from((location.x, location.y - bar));

@@ -546,6 +546,18 @@ pub enum ShellStyle {
     /// A menu bar along the top, a dock along the bottom, a control centre
     /// and an app grid, all in translucent glass.
     Glass,
+    /// A taskbar along the bottom with a start menu, quick settings and the
+    /// clock, over a tint of the wallpaper.
+    Fluent,
+}
+
+/// Where the Fluent taskbar puts the start button and the apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarAlign {
+    #[default]
+    Center,
+    Left,
 }
 
 /// `[shell]`: the full edition's desktop shell.
@@ -562,9 +574,12 @@ pub struct ShellConfig {
     pub magnify: bool,
     /// Glass: the dock slides away and comes back at the bottom edge.
     pub dock_autohide: bool,
-    /// Glass: a title bar over each window, with close, minimize and
-    /// maximize buttons on its left.
+    /// Glass and Fluent: a title bar over each window, with close, minimize
+    /// and maximize buttons (on the left in Glass, on the right in Fluent).
     pub titlebars: bool,
+    /// Fluent: the start button and the apps in the middle of the taskbar
+    /// or at its left end.
+    pub taskbar_align: TaskbarAlign,
 }
 
 impl Default for ShellConfig {
@@ -578,6 +593,7 @@ impl Default for ShellConfig {
             magnify: true,
             dock_autohide: false,
             titlebars: true,
+            taskbar_align: TaskbarAlign::Center,
         }
     }
 }
@@ -1497,6 +1513,11 @@ mod tests {
         assert_eq!(reparsed.shell, config.shell);
         assert!(Config::from_toml_str("[shell]\ndock_size = 10\n").is_err());
         assert!(Config::from_toml_str("[shell]\nstyle = \"aqua\"\n").is_err());
+        let fluent =
+            Config::from_toml_str("[shell]\nstyle = \"fluent\"\ntaskbar_align = \"left\"\n")
+                .expect("fluent parses");
+        assert_eq!(fluent.shell.style, ShellStyle::Fluent);
+        assert_eq!(fluent.shell.taskbar_align, TaskbarAlign::Left);
     }
 
     #[test]

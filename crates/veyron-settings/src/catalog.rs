@@ -261,7 +261,15 @@ const SHELL_STYLES: &[(&str, &str, &str)] = &[
         "Glass: menu bar and dock",
         "Vidro: barra de menu e dock",
     ),
+    (
+        "fluent",
+        "Fluent: taskbar and start menu",
+        "Fluent: barra de tarefas e menu Iniciar",
+    ),
 ];
+
+const TASKBAR_ALIGNS: &[(&str, &str, &str)] =
+    &[("center", "Centre", "Centro"), ("left", "Left", "Esquerda")];
 
 const OSD_STYLES: &[(&str, &str, &str)] = &[
     (
@@ -379,6 +387,14 @@ macro_rules! look {
 }
 
 pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Fluent",
+        about: (
+            "A centred taskbar, a start menu and quick settings over a tinted wallpaper, with square-ish corners.",
+            "Barra de tarefas centralizada, menu Iniciar e configurações rápidas sobre o papel de parede tingido, cantos discretos.",
+        ),
+        values: look!("#0067c0", "tonal-spot", "dark", "flat", 8, 1, 24, 0.3, 1.0, "flat", "compact", 8, "fluent"),
+    },
     Preset {
         name: "Liquid Glass",
         about: (
@@ -1035,8 +1051,17 @@ pub const PAGES: &[Page] = &[
                 SHELL_STYLES,
                 ("Shell", "Shell"),
                 (
-                    "Glass swaps the sphere for a menu bar and a dock.",
-                    "Vidro troca a esfera por barra de menu e dock.",
+                    "Glass swaps the sphere for a menu bar and a dock; Fluent for a taskbar and a start menu.",
+                    "Vidro troca a esfera por barra de menu e dock; Fluent por barra de tarefas e menu Iniciar.",
+                ),
+            ),
+            choice(
+                &["shell", "taskbar_align"],
+                TASKBAR_ALIGNS,
+                ("Taskbar icons", "Ícones da barra"),
+                (
+                    "Fluent: where the start button and the apps sit.",
+                    "Fluent: onde ficam o botão Iniciar e os apps.",
                 ),
             ),
             int(

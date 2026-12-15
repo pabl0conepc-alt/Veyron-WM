@@ -31,6 +31,8 @@ use veyron_core::{
 mod control;
 mod dock;
 mod launchpad;
+mod start;
+pub mod taskbar;
 mod tile;
 pub mod titlebar;
 
@@ -40,6 +42,7 @@ use super::menu::{empty_buffer, local_time, Colors, MenuAction};
 use super::orb::{fill_in, push, upload};
 use super::wallpaper::Backdrop;
 use super::{SceneElement, ZoomElement};
+use crate::ui::tokens::Ink;
 use crate::ui::{ellipsize, font, rounded_rect, Canvas, Face};
 
 /// The menu bar's height.
@@ -212,6 +215,10 @@ pub struct Glass {
     /// The frosted wallpaper behind the glass, and its number.
     backdrop: Option<Backdrop>,
     backdrop_generation: u64,
+    /// Fluent: the taskbar and the start menu (the dock and the menu bar
+    /// are not shown then; the dock still knows the apps and icons).
+    taskbar: taskbar::Taskbar,
+    start: start::Start,
 }
 
 impl Default for Glass {
@@ -257,12 +264,21 @@ impl Default for Glass {
             launchpad_apps: 0,
             backdrop: None,
             backdrop_generation: 0,
+            taskbar: taskbar::Taskbar::default(),
+            start: start::Start::default(),
         }
     }
 }
 
 fn pt() -> bool {
     crate::notify::portuguese()
+}
+
+fn start_output(output: start::StartOutput) -> GlassOutput {
+    match output {
+        start::StartOutput::Launch(entry) => GlassOutput::Launch(entry),
+        start::StartOutput::Power(action) => GlassOutput::Power(action),
+    }
 }
 
 /// `kitty` → `Kitty`, `org.kde.dolphin` → `Dolphin`.
@@ -310,7 +326,16 @@ fn chord_label(face: &Face, chord: &str) -> String {
 
 impl Glass {
     pub fn enabled(&self) -> bool {
-        self.config.style == ShellStyle::Glass
+        matches!(self.config.style, ShellStyle::Glass | ShellStyle::Fluent)
+    }
+
+    /// The Fluent layout: taskbar and start menu instead of menu bar and dock.
+    pub fn fluent(&self) -> bool {
+        self.config.style == ShellStyle::Fluent
+    }
+
+    fn ink(&self) -> Ink {
+        Ink::from_palette(self.palette.as_ref())
     }
 
     /// Apply `[shell]`, the key bindings (for the shortcuts in the menus)
@@ -323,6 +348,11 @@ impl Glass {
     ) {
         if *config != self.config || bindings != self.bindings || profiles != self.profiles {
             self.dock.configure(config);
+            self.taskbar.set_align(config.taskbar_align);
+            self.start.set_align(config.taskbar_align);
+            if config.style != ShellStyle::Fluent {
+                self.start.set_open(false);
+            }
             self.config = config.clone();
             self.bindings = bindings;
             self.profiles = profiles;
@@ -355,6 +385,8 @@ impl Glass {
     /// again.
     pub fn reload_icons(&mut self) {
         self.dock.reload_icons();
+        self.taskbar.restyle();
+        self.start.restyle();
         self.launchpad.restyle(self.colors());
         self.launchpad_apps = usize::MAX;
     }
@@ -370,6 +402,8 @@ impl Glass {
         self.launchpad
             .set_backdrop(self.backdrop.as_ref().map(Backdrop::buffer));
         self.control.forget();
+        self.taskbar.restyle();
+        self.start.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -379,6 +413,8 @@ impl Glass {
         self.palette = Some(palette.clone());
         self.dock.restyle(self.colors());
         self.launchpad.restyle(self.colors());
+        self.taskbar.restyle();
+        self.start.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -390,13 +426,17 @@ impl Glass {
             self.output = output;
             self.dock.set_output(output.0, output.1);
             self.launchpad.set_output(output.0, output.1);
+            self.taskbar.set_output(output.0, output.1);
+            self.start.set_output(output.0, output.1);
             self.bar_dirty = true;
         }
     }
 
     /// The space the shell keeps along the top and bottom edges.
     pub fn reserve(&self) -> (i32, i32) {
-        if self.enabled() {
+        if self.fluent() {
+            (0, taskbar::HEIGHT)
+        } else if self.enabled() {
             (BAR, self.dock.reserve())
         } else {
             (0, 0)
@@ -656,6 +696,9 @@ impl Glass {
             upload(&mut self.control_buffer, &mut self.control_drawn, &canvas);
             changed = true;
         }
+        if self.fluent() && self.tick_fluent(dt) {
+            changed = true;
+        }
         self.dock.prepare();
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE) {
@@ -665,10 +708,11 @@ impl Glass {
             }
             changed = true;
         }
-        if self.bar_dirty {
+        if self.bar_dirty && !self.fluent() {
             self.redraw_bar();
             changed = true;
         }
+        self.bar_dirty &= !self.fluent();
         if self.menu_dirty && (self.open.is_some() || self.fade.position() > 0.5) {
             self.redraw_menu();
             changed = true;
@@ -691,6 +735,7 @@ impl Glass {
             || (self.control_dirty && self.control.open)
             || self.dock.moving(now)
             || self.launchpad.moving()
+            || (self.fluent() && (self.start.moving() || self.taskbar.next_wake().is_some()))
         {
             return Some(FRAME);
         }
@@ -710,7 +755,7 @@ impl Glass {
 
     /// The top bar shows unless a fullscreen window covers the screen.
     fn bar_shown(&self) -> bool {
-        !self.info.fullscreen
+        !self.info.fullscreen && !self.fluent()
     }
 
     /// The point falls on the visible top bar.
@@ -812,16 +857,21 @@ impl Glass {
             };
             items.push(item(label, Run::Launch(entry.clone())));
         }
-        if self.dock.is_pinned(key) {
-            items.push(item(
-                word("Remover do dock", "Remove from dock"),
-                Run::Dock(self.dock.with_pin(key, false)),
-            ));
+        let (unpin, pin) = if self.fluent() {
+            (
+                word("Desafixar da barra de tarefas", "Unpin from taskbar"),
+                word("Fixar na barra de tarefas", "Pin to taskbar"),
+            )
         } else {
-            items.push(item(
+            (
+                word("Remover do dock", "Remove from dock"),
                 word("Manter no dock", "Keep in dock"),
-                Run::Dock(self.dock.with_pin(key, true)),
-            ));
+            )
+        };
+        if self.dock.is_pinned(key) {
+            items.push(item(unpin, Run::Dock(self.dock.with_pin(key, false))));
+        } else {
+            items.push(item(pin, Run::Dock(self.dock.with_pin(key, true))));
         }
         if let Some(app) = window_app {
             items.push(Item::separator());
@@ -833,6 +883,13 @@ impl Glass {
     /// The `launcher` action (a super tap, the dock's apps tile): the app
     /// grid.
     pub fn toggle_launchpad(&mut self) {
+        if self.fluent() {
+            let open = !self.start.open;
+            self.close();
+            self.set_control(false, Instant::now());
+            self.start.set_open(open);
+            return;
+        }
         let open = !self.launchpad.open;
         self.close();
         self.set_control(false, Instant::now());
@@ -840,11 +897,17 @@ impl Glass {
     }
 
     pub fn launchpad_open(&self) -> bool {
+        if self.fluent() {
+            return self.start.open;
+        }
         self.enabled() && self.launchpad.open
     }
 
     /// A key while the app grid is open.
     pub fn launchpad_key(&mut self, key: LaunchpadKey) -> Option<GlassOutput> {
+        if self.fluent() {
+            return self.start.key(key).map(start_output);
+        }
         match self.launchpad.key(key, &self.dock.apps)? {
             launchpad::LaunchpadOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
         }
@@ -852,12 +915,24 @@ impl Glass {
 
     /// The wheel: the app grid's pages. Returns whether it took it.
     pub fn scroll(&mut self, notches: f64) -> bool {
+        if self.fluent() {
+            return self.start.scroll(notches);
+        }
         self.enabled() && self.launchpad.scroll(notches)
     }
 
     /// The control centre's box on screen (without its shadow).
     fn control_rect(&self) -> (f64, f64, f64, f64) {
         let (w, h) = self.control.size();
+        if self.fluent() {
+            // Quick settings: over the tray, at the right end.
+            return (
+                f64::from(self.output.0 - w - 12),
+                f64::from(self.output.1 - taskbar::HEIGHT - 12 - h),
+                f64::from(w),
+                f64::from(h),
+            );
+        }
         (
             f64::from(self.output.0 - w - 8),
             f64::from(BAR + 4),
@@ -891,7 +966,8 @@ impl Glass {
 
     /// Escape: close the open menu. Returns whether one was open.
     pub fn escape(&mut self) -> bool {
-        let open = self.open.is_some() || self.control.open;
+        let open = self.open.is_some() || self.control.open || self.start.open;
+        self.start.set_open(false);
         self.close();
         self.set_control(false, Instant::now());
         open
@@ -901,6 +977,26 @@ impl Glass {
     pub fn pointer_moved(&mut self, point: Point<f64, Logical>, now: Instant) -> bool {
         if !self.enabled() {
             return false;
+        }
+        if self.fluent() {
+            let mut changed = self.taskbar.pointer_moved(point);
+            changed |= self.start.pointer_moved(point);
+            if self.control.open {
+                let inner = self.control_point(point);
+                if self.control.pointer_moved(inner) {
+                    self.control_dirty = true;
+                    changed = true;
+                }
+            }
+            if self.open.is_some() {
+                let hover = self.row_at(point);
+                if hover != self.hover {
+                    self.hover = hover;
+                    self.menu_dirty = true;
+                    changed = true;
+                }
+            }
+            return changed;
         }
         let dock = self.dock.pointer_moved(point, now);
         if self.control.open {
@@ -936,6 +1032,9 @@ impl Glass {
             return false;
         }
         let now = Instant::now();
+        if self.fluent() {
+            return self.press_fluent(point, secondary, now);
+        }
         // A right click on an app: its menu.
         if secondary {
             if let Some((entry, center, top)) = self.launchpad.app_at(point) {
@@ -1018,11 +1117,39 @@ impl Glass {
 
     /// Whether the shell holds the button.
     pub fn holding(&self) -> bool {
-        self.held.is_some() || self.dock_held || self.control.holding() || self.launchpad.holding()
+        self.held.is_some()
+            || self.dock_held
+            || self.control.holding()
+            || self.launchpad.holding()
+            || self.taskbar.holding()
+            || self.start.holding()
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if self.start.holding() {
+            return self.start.release(point, now).map(start_output);
+        }
+        if self.taskbar.holding() {
+            return match self.taskbar.release(point)? {
+                taskbar::TaskbarOutput::Start => {
+                    self.toggle_launchpad();
+                    None
+                }
+                taskbar::TaskbarOutput::Tray | taskbar::TaskbarOutput::Clock => {
+                    let open = !self.control.open;
+                    self.close();
+                    self.start.set_open(false);
+                    self.set_control(open, now);
+                    None
+                }
+                taskbar::TaskbarOutput::Launch(entry) => {
+                    self.start.note_launch(&entry);
+                    Some(GlassOutput::Launch(entry))
+                }
+                taskbar::TaskbarOutput::Focus(app) => Some(GlassOutput::Focus(app)),
+            };
+        }
         if self.launchpad.holding() {
             return match self.launchpad.release(point, &self.dock.apps)? {
                 launchpad::LaunchpadOutput::Launch(entry) => Some(GlassOutput::Launch(entry)),
@@ -1103,6 +1230,141 @@ impl Glass {
                 Some(GlassOutput::Quit(app))
             }
         }
+    }
+
+    /// Fluent: feed the taskbar and the start menu, move and draw them.
+    fn tick_fluent(&mut self, dt: f64) -> bool {
+        let mut changed = false;
+        let apps = self.dock.task_apps();
+        let pinned: Vec<veyron_core::DesktopEntry> = apps
+            .iter()
+            .filter(|app| self.dock.is_pinned(&app.key))
+            .filter_map(|app| app.entry.clone())
+            .collect();
+        self.taskbar.set_apps(apps, self.info.app.clone());
+        self.taskbar.set_clock(self.clock.clone(), self.battery);
+        self.taskbar.set_hidden(self.info.fullscreen);
+        let open = if self.start.open {
+            Some(taskbar::Spot::Start)
+        } else if self.control.open {
+            Some(taskbar::Spot::Tray)
+        } else {
+            None
+        };
+        self.taskbar.set_open(open);
+        self.start.set_apps(&self.dock.apps, pinned);
+        changed |= self.taskbar.tick(dt);
+        changed |= self.start.tick(dt);
+        let (colors, ink) = (self.colors(), self.ink());
+        let height = self.output.1;
+        let taskbar_through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: (0.0, (height - taskbar::HEIGHT) as f32),
+        });
+        changed |= self
+            .taskbar
+            .prepare(&self.dock.icons, &colors, &ink, taskbar_through);
+        let start_through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: self.start.canvas_origin(),
+        });
+        changed |= self
+            .start
+            .prepare(&self.dock.icons, &colors, &ink, start_through);
+        changed
+    }
+
+    /// Fluent: a button went down.
+    fn press_fluent(&mut self, point: Point<f64, Logical>, secondary: bool, now: Instant) -> bool {
+        // A right click on a taskbar app: its menu above it.
+        if secondary {
+            if let Some((app, center, top)) = self.taskbar.app_at(point) {
+                let items = self.app_menu(&app.key, app.entry.as_ref(), app.window_app.as_deref());
+                self.start.set_open(false);
+                self.open_context(items, center, top);
+                return true;
+            }
+        }
+        if self.open == Some(Title::Context) {
+            let (x, y, w, h) = self.menu_rect();
+            if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
+                self.held = Some(self.row_at(point));
+                return true;
+            }
+            self.close();
+            return true;
+        }
+        if self.start.open {
+            if self.start.press(point) {
+                return true;
+            }
+            // The start button closes it through the taskbar; elsewhere a
+            // click only closes it.
+            if self.taskbar.spot_at(point) != Some(taskbar::Spot::Start) {
+                self.start.set_open(false);
+                if !self.taskbar.covers(point) {
+                    return true;
+                }
+            }
+        }
+        if self.control.open {
+            let (x, y, w, h) = self.control_rect();
+            if point.x >= x && point.x < x + w && point.y >= y && point.y < y + h {
+                if self.control.press(self.control_point(point)) {
+                    self.control_dirty = true;
+                }
+                return true;
+            }
+            let on_tray = matches!(
+                self.taskbar.spot_at(point),
+                Some(taskbar::Spot::Tray | taskbar::Spot::Clock)
+            );
+            if !on_tray {
+                self.set_control(false, now);
+                if !self.taskbar.covers(point) {
+                    return true;
+                }
+            }
+        }
+        self.taskbar.press(point)
+    }
+
+    fn fluent_elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
+        let mut elements = Vec::new();
+        let fade = (self.fade.position() / 100.0).clamp(0.0, 1.0) as f32;
+        if fade > 0.01 {
+            let origin = Point::from((f64::from(self.menu_x), f64::from(self.menu_y)));
+            push(
+                &mut elements,
+                renderer,
+                &self.menu,
+                Point::from((
+                    f64::from(self.menu_x - SHADOW),
+                    f64::from(self.menu_y - SHADOW),
+                )),
+                fade,
+                origin,
+                (1.0, 1.0),
+            );
+        }
+        elements.extend(self.start.elements(renderer));
+        let shown = (self.control_fade.position() / 100.0).clamp(0.0, 1.0);
+        if shown > 0.01 {
+            let (x, y, w, h) = self.control_rect();
+            // Quick settings rise a little out of the tray as they fade in.
+            let lift = (1.0 - shown) * 12.0;
+            push(
+                &mut elements,
+                renderer,
+                &self.control_buffer,
+                Point::from((x - f64::from(SHADOW), y - f64::from(SHADOW) + lift)),
+                shown as f32,
+                Point::from((x + w, y + h)),
+                (1.0, 1.0),
+            );
+        }
+        elements.extend(self.taskbar.elements(renderer));
+        elements
     }
 
     fn redraw_bar(&mut self) {
@@ -1376,6 +1638,9 @@ impl Glass {
         let mut elements = Vec::new();
         if !self.enabled() {
             return elements;
+        }
+        if self.fluent() {
+            return self.fluent_elements(renderer);
         }
         // The app grid covers everything else.
         elements.extend(self.launchpad.elements(renderer));

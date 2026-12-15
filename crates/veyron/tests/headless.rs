@@ -2251,3 +2251,25 @@ fn bloqueio_esconde_a_barra() {
     locker.roundtrip();
     harness.shutdown();
 }
+
+#[test]
+fn the_fluent_taskbar_keeps_tiled_windows_clear_of_the_bottom() {
+    let harness = Harness::start_with_config(
+        "fluent-taskbar",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n\n[shell]\nstyle = \"fluent\"\n",
+    );
+    let mut client = Client::connect(&harness.wayland_socket);
+    let _toplevel = client.create_toplevel("tiled");
+    // No menu bar over the top; the 48 px taskbar along the bottom.
+    let state = harness.wait_for_state("the window to clear the taskbar", |state| {
+        !state.windows.is_empty() && state.windows[0].rect[3] != 776
+    });
+    assert_eq!(state.windows[0].rect, [12, 12, 620, 728]);
+    // The start menu opens and closes by the launcher action without upsetting
+    // the windows.
+    harness.action("launcher");
+    harness.action("launcher");
+    assert_eq!(harness.state().windows[0].rect, [12, 12, 620, 728]);
+}

@@ -8,6 +8,7 @@ use std::{collections::HashMap, sync::OnceLock};
 
 // The shared design system. The Fluent shell is its first user; the other
 // shells move to it piece by piece.
+// Toggles, sliders and badges wait for Fluent's quick settings.
 #[allow(dead_code)]
 pub(crate) mod kit;
 #[allow(dead_code)]
