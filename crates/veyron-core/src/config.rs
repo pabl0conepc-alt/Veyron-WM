@@ -421,7 +421,7 @@ fn default_widget_every() -> u64 {
 
 /// `[wallpaper]`: the picture Veyron draws behind the windows, and where the
 /// wallpaper picker looks for pictures.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WallpaperConfig {
     /// The picture (PNG, JPEG or WebP; `~/` is the home directory). Empty:
@@ -432,12 +432,62 @@ pub struct WallpaperConfig {
     /// `/usr/share/backgrounds` and `/usr/share/wallpapers`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// A video played in a loop, without sound, in place of the picture
+    /// (decoded by `ffmpeg`, on the GPU when it can). Wins over `shader`.
+    pub video: String,
+    /// An animated wallpaper drawn on the GPU: `aurora`, `flow`, `waves`,
+    /// or the path of a GLSL ES fragment shader. Wins over the picture.
+    pub shader: String,
+    /// Frames per second for the video and the shader (1–60).
+    pub fps: u32,
+    /// Hold the video and the shader still while on battery.
+    pub pause_on_battery: bool,
 }
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            folders: Vec::new(),
+            video: String::new(),
+            shader: String::new(),
+            fps: 24,
+            pause_on_battery: true,
+        }
+    }
+}
+
+/// The animated wallpapers built in, for `[wallpaper] shader`.
+pub const WALLPAPER_SHADERS: [&str; 3] = ["aurora", "flow", "waves"];
 
 impl WallpaperConfig {
     /// The picture's path with `~/` expanded, if one is set.
     pub fn image_path(&self) -> Option<PathBuf> {
         (!self.image.trim().is_empty()).then(|| expand_home(self.image.trim()))
+    }
+
+    /// The video's path with `~/` expanded, if one is set.
+    pub fn video_path(&self) -> Option<PathBuf> {
+        (!self.video.trim().is_empty()).then(|| expand_home(self.video.trim()))
+    }
+
+    /// The shader: a built-in name as it is, a file with `~/` expanded.
+    pub fn shader_source(&self) -> Option<String> {
+        let shader = self.shader.trim();
+        if shader.is_empty() {
+            None
+        } else if WALLPAPER_SHADERS.contains(&shader) {
+            Some(shader.to_string())
+        } else {
+            Some(expand_home(shader).to_string_lossy().into_owned())
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=60).contains(&self.fps) {
+            return Err(format!("wallpaper.fps is 1 to 60, got {}", self.fps));
+        }
+        Ok(())
     }
 
     /// The folders the picker lists, with `~/` expanded.
@@ -1027,6 +1077,8 @@ impl Config {
         osd.validate().map_err(ConfigError::Invalid)?;
         let shell = raw.shell.unwrap_or_default();
         shell.validate().map_err(ConfigError::Invalid)?;
+        let wallpaper = raw.wallpaper.unwrap_or_default();
+        wallpaper.validate().map_err(ConfigError::Invalid)?;
         let desktop = raw.desktop.unwrap_or_default();
         desktop.validate().map_err(ConfigError::Invalid)?;
 
@@ -1038,7 +1090,7 @@ impl Config {
             behavior,
             input,
             menu,
-            wallpaper: raw.wallpaper.unwrap_or_default(),
+            wallpaper,
             osd,
             shell,
             desktop,
@@ -2327,5 +2379,23 @@ mod tests {
         .expect("parses");
         assert_eq!(config.desktop.widgets.len(), 1);
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn live_wallpapers_parse_and_check_their_rate() {
+        let config = Config::from_toml_str(
+            "[wallpaper]\nvideo = \"~/Vídeos/mar.mp4\"\nshader = \"aurora\"\nfps = 30\n",
+        )
+        .expect("parses");
+        let wallpaper = &config.wallpaper;
+        assert!(wallpaper
+            .video_path()
+            .is_some_and(|path| path.ends_with("Vídeos/mar.mp4")));
+        assert_eq!(wallpaper.shader_source().as_deref(), Some("aurora"));
+        assert_eq!(wallpaper.fps, 30);
+        assert!(wallpaper.pause_on_battery);
+        assert_eq!(Config::default().wallpaper.fps, 24);
+        assert!(Config::from_toml_str("[wallpaper]\nfps = 0\n").is_err());
+        assert!(Config::from_toml_str("[wallpaper]\nfps = 90\n").is_err());
     }
 }

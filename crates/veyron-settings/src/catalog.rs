@@ -1201,14 +1201,49 @@ pub const PAGES: &[Page] = &[
                 "Pasta, ex. ~/Imagens/Wallpapers",
             ),
         },
-        entries: &[text(
-            &["wallpaper", "image"],
-            ("Picture", "Imagem"),
-            (
-                "The file in use; the picker in the menu changes it.",
-                "O arquivo em uso; o seletor no menu troca.",
+        entries: &[
+            text(
+                &["wallpaper", "image"],
+                ("Picture", "Imagem"),
+                (
+                    "The file in use; the picker in the menu changes it.",
+                    "O arquivo em uso; o seletor no menu troca.",
+                ),
             ),
-        )],
+            text(
+                &["wallpaper", "video"],
+                ("Video", "Vídeo"),
+                (
+                    "Played in a loop without sound in place of the picture (needs ffmpeg).",
+                    "Toca em loop, sem som, no lugar da imagem (precisa do ffmpeg).",
+                ),
+            ),
+            text(
+                &["wallpaper", "shader"],
+                ("Animated wallpaper", "Papel de parede animado"),
+                (
+                    "aurora, flow, waves, or the path of a GLSL shader. In the theme's colours.",
+                    "aurora, flow, waves, ou o caminho de um shader GLSL. Nas cores do tema.",
+                ),
+            ),
+            int(
+                &["wallpaper", "fps"],
+                (1, 60, 1),
+                ("Frames per second", "Quadros por segundo"),
+                (
+                    "For the video and the animation. Fewer spare the processor.",
+                    "Do vídeo e da animação. Menos poupa o processador.",
+                ),
+            ),
+            toggle(
+                &["wallpaper", "pause_on_battery"],
+                ("Still on battery", "Parado na bateria"),
+                (
+                    "The video and the animation stop while unplugged.",
+                    "O vídeo e a animação param fora da tomada.",
+                ),
+            ),
+        ],
     },
     Page {
         id: "desktop",

@@ -1447,6 +1447,13 @@ fn thumbnail(path: &Path, size: (i32, i32)) -> Option<Pixels> {
     })
 }
 
+#[cfg(feature = "orb-shell")]
+struct FrostSource<'a> {
+    width: i32,
+    height: i32,
+    data: &'a [u8],
+}
+
 /// A small, heavily blurred copy of the wallpaper: what the glass shell's
 /// panels show through their glass. One pixel stands for `FROST` × `FROST`
 /// of the screen.
@@ -1500,6 +1507,17 @@ impl Backdrop {
 /// to a gaussian) and a little more saturated, like frosted glass.
 #[cfg(feature = "orb-shell")]
 fn frost(pixels: &Pixels) -> Backdrop {
+    frost_bgra(pixels.width, pixels.height, &pixels.data)
+}
+
+/// [`frost`] of a B G R A picture `width` × `height` (a video's frame).
+#[cfg(feature = "orb-shell")]
+pub(super) fn frost_bgra(width: i32, height: i32, data: &[u8]) -> Backdrop {
+    let pixels = FrostSource {
+        width,
+        height,
+        data,
+    };
     let (w, h) = (
         (pixels.width + FROST - 1) / FROST,
         (pixels.height + FROST - 1) / FROST,

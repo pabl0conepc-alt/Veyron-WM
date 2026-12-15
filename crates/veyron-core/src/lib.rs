@@ -54,7 +54,7 @@ pub use config::{
     AudioBackend, Behavior, Binding, Config, ConfigError, ConfigWarning, CustomWidget,
     DesktopConfig, DesktopWidget, MenuConfig, MenuMode, Modifiers, OrbConfig, OrbItem, OsdConfig,
     OsdStyle, ShellConfig, ShellStyle, SphereStyle, TaskbarAlign, WallpaperConfig, WidgetKind,
-    WidgetStyle, WorkspacePreset,
+    WidgetStyle, WorkspacePreset, WALLPAPER_SHADERS,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

@@ -763,6 +763,33 @@ image = "~/Imagens/Wallpapers/mar.jpg"
 folders = []
 ```
 
+#### Video and animated wallpapers
+
+```toml
+[wallpaper]
+video = "~/Vídeos/chuva.mp4"   # looped, no sound; wins over shader and image
+shader = "aurora"              # aurora, flow, waves, or a .frag file
+fps = 24                       # 1–60, for both
+pause_on_battery = true
+```
+
+The video is decoded and scaled to cover the screen by `ffmpeg` in its own
+process: on the GPU through VA-API when the codec allows (H.264 on older
+Intel graphics), on the processor otherwise. Frames come as NV12 (1.5 bytes
+a pixel) and a shader turns them into colour (BT.709). A 1080p H.264 video
+at 24 fps on 1366×768 takes about a quarter of one core of an i3-2370M
+(Intel HD 3000), `ffmpeg` and Veyron together. A worker thread reads one
+frame per tick; a video that is not read waits on its pipe, so a paused one
+costs nothing:
+it holds still behind the lock screen, under a fullscreen or maximized
+window, and on battery. The shaders run on the GPU in the theme's colours
+(kept dark in either mode). A shader of your own is GLSL ES 1.00 with the
+uniforms `time`, `resolution`, `deep`, `base` and `accent` (vec3) and
+`pixel()` for the pixel from the top-left corner. `veyronctl wallpaper
+<video>` plays a video for the session; picking a picture in the picker
+clears `video` and `shader`. The glass panels frost the video's first
+frame.
+
 The settings app has a **Wallpaper** page (`veyron-settings --page
 wallpaper`) for the picture and the folders the picker reads.
 `veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it

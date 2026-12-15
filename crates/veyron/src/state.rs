@@ -169,6 +169,7 @@ mod foreign_toplevel;
 mod glass;
 #[cfg(feature = "larry")]
 mod larry;
+mod livewall;
 mod menu;
 mod menu_layout;
 #[cfg(feature = "orb-shell")]
@@ -638,6 +639,8 @@ pub struct Veyron {
     /// The full edition's other shell: menu bar, dock (`[shell] style`).
     #[cfg(feature = "orb-shell")]
     glass: glass::Glass,
+    /// The video or shader playing in place of the wallpaper picture.
+    livewall: livewall::LiveWall,
     /// The desktop widgets, between the wallpaper and the windows.
     #[cfg(feature = "orb-shell")]
     desktop: desktop::Desktop,
@@ -984,6 +987,7 @@ impl Veyron {
             larry,
             #[cfg(feature = "orb-shell")]
             glass: glass::Glass::default(),
+            livewall: livewall::LiveWall::default(),
             #[cfg(feature = "orb-shell")]
             desktop: desktop::Desktop::default(),
             #[cfg(feature = "orb-shell")]
@@ -1067,8 +1071,11 @@ impl Veyron {
         state.desktop.set_output(size.w, size.h);
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
+        state.livewall.set_output(size.w, size.h);
+        state.livewall.restyle(&state.palette);
         let wallpaper = state.wm.config().wallpaper.clone();
         state.wallpaper.configure(&wallpaper);
+        state.livewall.configure(&wallpaper);
 
         Ok(state)
     }
@@ -1175,7 +1182,10 @@ impl Veyron {
                             .any(|placement| self.wm.is_maximized(placement.window)),
                     }
                 };
-                let (generation, backdrop) = self.wallpaper.backdrop();
+                let (generation, backdrop) = self
+                    .livewall
+                    .backdrop()
+                    .unwrap_or_else(|| self.wallpaper.backdrop());
                 self.glass.set_backdrop(generation, backdrop);
                 let reserved = self.glass.reserve();
                 if self.glass.tick(now, info) {
@@ -1193,7 +1203,10 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         {
             self.desktop.set_hidden(self.lock.is_locked());
-            let (generation, backdrop) = self.wallpaper.backdrop();
+            let (generation, backdrop) = self
+                .livewall
+                .backdrop()
+                .unwrap_or_else(|| self.wallpaper.backdrop());
             self.desktop.set_backdrop(generation, backdrop);
             let read = self.desktop.tick(now);
             if self.desktop.prepare() || read {
@@ -1238,6 +1251,27 @@ impl Veyron {
         }
         if self.wallpaper.tick(now) {
             self.needs_redraw = true;
+        }
+        // The live wallpaper holds still where nothing of it shows.
+        {
+            let snapshot = self.wm.snapshot();
+            let covered = self.lock.is_locked()
+                || snapshot
+                    .focused
+                    .is_some_and(|id| snapshot.is_fullscreen(id) || self.wm.is_maximized(id));
+            self.livewall.set_covered(covered);
+        }
+        if self.livewall.tick(now) {
+            self.needs_redraw = true;
+        }
+        if let Some(error) = self.livewall.take_error() {
+            tracing::warn!(%error, "live wallpaper");
+            let title = if crate::notify::portuguese() {
+                "Não deu para animar o papel de parede"
+            } else {
+                "Could not play the wallpaper"
+            };
+            self.notify(title, Some(&error));
         }
         if let Some(error) = self.wallpaper.take_error() {
             tracing::warn!(%error, "wallpaper");
@@ -1325,6 +1359,10 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.desktop.next_wake(Instant::now())) {
             (Some(wait), Some(desktop)) => Some(wait.min(desktop)),
             (wait, desktop) => wait.or(desktop),
+        };
+        let idle_wait = match (idle_wait, self.livewall.next_wake(Instant::now())) {
+            (Some(wait), Some(live)) => Some(wait.min(live)),
+            (wait, live) => wait.or(live),
         };
         let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
@@ -2976,6 +3014,11 @@ impl Veyron {
             doc["wallpaper"] = toml_edit::table();
         }
         doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
+        // A picture picked by hand takes the place of a video or a shader.
+        if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
+            wallpaper.remove("video");
+            wallpaper.remove("shader");
+        }
         if let Some(dir) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -3348,7 +3391,11 @@ impl Veyron {
             }
             .image_path();
             if let Some(path) = path {
-                self.wallpaper.select(path);
+                if livewall::LiveWall::is_video(&path) {
+                    self.livewall.play(path);
+                } else {
+                    self.wallpaper.select(path);
+                }
                 self.needs_redraw = true;
             }
         }
@@ -3491,6 +3538,7 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         self.desktop.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
+        self.livewall.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
         {
@@ -3543,6 +3591,7 @@ impl Veyron {
                 self.configure_shell(menu_config);
                 self.osd.configure(&self.wm.config().osd.clone());
                 self.wallpaper.configure(&wallpaper_config);
+                self.livewall.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
                 let own_write = std::mem::take(&mut self.own_write);
@@ -3621,6 +3670,7 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         self.desktop.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
+        self.livewall.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
@@ -4246,6 +4296,7 @@ impl Veyron {
                         ));
                         #[cfg(feature = "orb-shell")]
                         elements.extend(self.desktop.elements(renderer));
+                        elements.extend(self.livewall.elements(renderer, style.frag_map));
                         elements.extend(self.wallpaper.background_elements(renderer, now));
                         elements
                     };
@@ -4288,6 +4339,7 @@ impl Veyron {
                     ));
                     #[cfg(feature = "orb-shell")]
                     elements.extend(self.desktop.elements(renderer));
+                    elements.extend(self.livewall.elements(renderer, capture_style.frag_map));
                     elements.extend(self.wallpaper.background_elements(renderer, now));
                     screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
@@ -4344,6 +4396,7 @@ impl Veyron {
                     ));
                     #[cfg(feature = "orb-shell")]
                     elements.extend(self.desktop.elements(drm.renderer()));
+                    elements.extend(self.livewall.elements(drm.renderer(), style.frag_map));
                     elements.extend(self.wallpaper.background_elements(drm.renderer(), now));
                 }
                 // A failed frame (for example while the session is being
@@ -4400,6 +4453,10 @@ impl Veyron {
                     ));
                     #[cfg(feature = "orb-shell")]
                     capture.extend(self.desktop.elements(drm.renderer()));
+                    capture.extend(
+                        self.livewall
+                            .elements(drm.renderer(), capture_style.frag_map),
+                    );
                     capture.extend(self.wallpaper.background_elements(drm.renderer(), now));
                     screencopy::fulfil(drm.renderer(), output_size, &capture, background, captures);
                 }
@@ -4467,6 +4524,7 @@ render_elements! {
     Solid=SolidColorRenderElement,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Wallpaper=wallpaper::Strip,
+    Video=livewall::VideoElement,
 }
 
 render_elements! {
