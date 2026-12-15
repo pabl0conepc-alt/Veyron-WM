@@ -201,3 +201,30 @@ headless suite passes, but no nested GLES visual check was performed.
 **Acceptance:** layouts, rules, scratchpad and gap policy are visible and
 interactive in a nested session, animations are frame-scheduled and can be
 disabled, and every visual effect has a measured cost on the target hardware.
+
+## Phase 8 — Veyron 0.5 — PLANNED
+
+The full list of functions and sub-functions, with what enters 0.5 and what
+waits for 0.6, is in [`docs/IDEIAS-0.5.md`](docs/IDEIAS-0.5.md) (Portuguese).
+
+- [ ] Foundation: shared design tokens, a widget kit used by every shell,
+  tolerant configuration (a bad key drops only its section) and one spring
+  engine with `reduce_motion`.
+- [ ] `[shell] style = "fluent"`: centred taskbar, start menu with search,
+  quick settings, notification centre, snap layouts, task view, Alt+Tab with
+  thumbnails and Mica made from the wallpaper (no Microsoft assets).
+- [ ] Desktop widgets in the spirit of Plasma widgets, with an edit mode.
+- [ ] Video wallpapers (VA-API H.264, NV12 through shared memory, paused when
+  hidden) and shader wallpapers.
+- [ ] Rices: one package for shell, palette, wallpaper, fonts and app themes,
+  with apply, save, export, import and undo.
+- [ ] Utilities: capture with a quick editor, clipboard history, command
+  palette, night light, do not disturb.
+- [ ] UX: first-login welcome, shortcut sheet, searchable settings with undo,
+  accessibility options.
+- [ ] `install.sh`: four clear choices, explained recommendation, real
+  progress, readable errors, `--doctor`, `--update`, `--rollback`.
+
+**Acceptance:** every item has headless tests, PNG previews checked before
+delivery, measured CPU and memory on the HD 3000 target, and Pablo's sign-off
+in a real session before anything is pushed.
