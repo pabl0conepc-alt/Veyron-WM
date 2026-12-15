@@ -68,6 +68,8 @@ pub struct Veredito {
     /// Pasta da sessão, quando o arquivo rodou na sandbox.
     pub relatorio: Option<String>,
     pub recusado: bool,
+    /// De onde veio: "run", "scan", "scan-dir" ou "tui".
+    pub origem: String,
     /// Segundos Unix (0 quando o agente não mandou).
     pub quando: i64,
 }
@@ -97,6 +99,7 @@ impl Veredito {
                 .unwrap_or_default(),
             relatorio: v["relatorio"].as_str().map(str::to_string),
             recusado: v["recusado"].as_bool().unwrap_or(false),
+            origem: texto(&v["origem"]),
             quando: quando(v["quando"].as_str().unwrap_or("")),
         }
     }
@@ -292,6 +295,28 @@ pub fn quando(t: &str) -> i64 {
     dias * 86_400 + h * 3600 + mi * 60 + s
 }
 
+/// Segundos Unix em `AAAA-MM-DDTHH:MM:SSZ` (o inverso de [`quando`]).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn rfc3339(t: i64) -> String {
+    let (dias, resto) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // civil_from_days (Howard Hinnant).
+    let z = dias + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        resto / 3600,
+        resto % 3600 / 60,
+        resto % 60
+    )
+}
+
 /// O começo de um texto longo: até 6 linhas e 300 caracteres, com "…".
 /// `None` quando o texto já cabe.
 pub fn resumir(t: &str) -> Option<String> {
@@ -453,6 +478,8 @@ mod tests {
 
     #[test]
     fn quando_le_rfc3339() {
+        assert_eq!(rfc3339(1_797_346_800), "2026-12-15T15:00:00Z");
+        assert_eq!(quando(&rfc3339(1_797_346_800)), 1_797_346_800);
         assert_eq!(quando("1970-01-02T00:00:01Z"), 86_401);
         assert_eq!(quando("lixo"), 0);
     }

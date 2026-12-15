@@ -9,6 +9,7 @@ mod agente;
 mod ajustes;
 mod campo;
 mod dados;
+mod desenho;
 mod layout;
 
 use std::collections::HashSet;
@@ -16,10 +17,14 @@ use std::time::{Duration, Instant};
 
 use calloop::LoopHandle;
 use serde_json::{json, Value};
+use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point};
 use veyron_core::motion::{Spring, SpringConfig};
-use veyron_core::LarryOp;
+use veyron_core::{LarryOp, Palette};
+
+use super::menu::empty_buffer;
+use super::orb::{push, upload};
 
 use ajustes::Ajustes;
 use campo::{Campo, Saida, Tecla};
@@ -63,6 +68,19 @@ const ABRIR: SpringConfig = SpringConfig {
     damping: 25.0,
     mass: 1.0,
 };
+/// A alça crescendo sob o mouse.
+const TOQUE: SpringConfig = SpringConfig {
+    stiffness: 420.0,
+    damping: 26.0,
+    mass: 1.0,
+};
+/// A alça: em repouso, em alerta e sob o mouse.
+const ALCA_REPOUSO: f64 = 6.0;
+const ALCA_ALERTA: f64 = 8.0;
+const ALCA_PERTO: f64 = 11.0;
+/// A alça pulsa em alerta a este passo.
+const PULSO: Duration = Duration::from_millis(33);
+
 /// ...e fechar é mais rápido ainda, sem passada.
 const FECHAR: SpringConfig = SpringConfig {
     stiffness: 460.0,
@@ -146,6 +164,28 @@ pub struct Larry {
     pedido_salvar: Option<u64>,
     /// O que cada pedaço da vista aciona, em coordenadas da peça.
     alvos: Vec<(Rect, Alvo)>,
+    /// Diferença do fuso local para UTC, em segundos (`date +%z`).
+    fuso: i64,
+    /// O `relatorio.txt` da verificação aberta, quando expandido.
+    relatorio_txt: Option<String>,
+    cores: desenho::Cores,
+    peca_buf: MemoryRenderBuffer,
+    peca_tam: (i32, i32),
+    alca_buf: MemoryRenderBuffer,
+    alca_tam: (i32, i32),
+    /// A peça precisa ser redesenhada.
+    sujo: bool,
+    /// O conteúdo rolável do painel, guardado para rolar sem redesenhar.
+    conteudo: Option<desenho::Vista>,
+    conteudo_sujo: bool,
+    rolagem_max: f64,
+    /// A largura da alça e o que foi desenhado nela por último.
+    alca_larg: Spring,
+    alca_feita: Option<(f64, f32, dados::Nivel, bool)>,
+    /// O mouse está sobre a alça.
+    sobre_alca: bool,
+    /// Um risco chegou com a barra fechada: a alça pulsa desde então.
+    alerta: Option<Instant>,
 }
 
 impl Default for Larry {
@@ -176,8 +216,48 @@ impl Default for Larry {
             pedido_config: None,
             pedido_salvar: None,
             alvos: Vec::new(),
+            fuso: 0,
+            relatorio_txt: None,
+            cores: desenho::Cores::de(None),
+            peca_buf: empty_buffer(),
+            peca_tam: (1, 1),
+            alca_buf: empty_buffer(),
+            alca_tam: (1, 1),
+            sujo: true,
+            conteudo: None,
+            conteudo_sujo: true,
+            rolagem_max: 0.0,
+            alca_larg: Spring::new(ALCA_REPOUSO),
+            alca_feita: None,
+            sobre_alca: false,
+            alerta: None,
         }
     }
+}
+
+/// Agora em segundos Unix.
+fn agora_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A diferença do fuso local para UTC em segundos (`date +%z`: `-0300`).
+fn ler_fuso() -> i64 {
+    let saida = std::process::Command::new("date").arg("+%z").output();
+    let texto = saida
+        .ok()
+        .filter(|s| s.status.success())
+        .map(|s| String::from_utf8_lossy(&s.stdout).trim().to_string())
+        .unwrap_or_default();
+    let (sinal, resto) = match texto.split_at_checked(1) {
+        Some(("-", r)) => (-1, r),
+        Some(("+", r)) => (1, r),
+        _ => return 0,
+    };
+    let h: i64 = resto.get(0..2).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let m: i64 = resto.get(2..4).and_then(|v| v.parse().ok()).unwrap_or(0);
+    sinal * (h * 3600 + m * 60)
 }
 
 impl std::fmt::Debug for Larry {
@@ -205,10 +285,12 @@ impl Larry {
             tracing::warn!(error = %e, "the Larry sidebar could not listen to the agent");
             return Larry::default();
         }
-        match agente::Agente::iniciar(tx) {
+        let mut l = match agente::Agente::iniciar(tx) {
             Some(a) => Larry::com_canal(Box::new(a)),
             None => Larry::default(),
-        }
+        };
+        l.fuso = ler_fuso();
+        l
     }
 
     pub fn com_canal(canal: Box<dyn Canal>) -> Larry {
@@ -229,15 +311,53 @@ impl Larry {
     }
 
     /// Algo chegou do agente.
-    pub fn do_agente(&mut self, m: agente::DoAgente, _now: Instant) {
+    pub fn do_agente(&mut self, m: agente::DoAgente, now: Instant) {
+        // O chat no fim continua no fim quando chega mensagem.
+        let no_fim = self.rolagem >= self.rolagem_max - 1.0;
         match m {
-            agente::DoAgente::Foto(v) => self.dados = dados::Dados::de_foto(&v),
+            agente::DoAgente::Foto(v) => {
+                self.dados = dados::Dados::de_foto(&v);
+                if self.canal.is_some() {
+                    self.fuso = ler_fuso();
+                }
+            }
             agente::DoAgente::Evento(v) => {
-                self.dados.evento(&v);
+                let mudou = self.dados.evento(&v);
+                let risco = self
+                    .dados
+                    .vereditos
+                    .first()
+                    .is_some_and(|r| r.nivel >= dados::Nivel::Vermelho);
+                if mudou == dados::Mudou::Lista && risco && !self.aberta() {
+                    self.alerta = Some(now);
+                }
+                if matches!(mudou, dados::Mudou::Chat | dados::Mudou::Pendentes)
+                    && self.aba == Aba::Chat
+                    && no_fim
+                {
+                    self.rolagem = f64::MAX;
+                }
             }
             agente::DoAgente::Caiu => self.dados.conectado = false,
             agente::DoAgente::Resposta { id, v } => self.resposta(id, v),
         }
+        self.marcar_conteudo();
+    }
+
+    fn marcar(&mut self) {
+        self.sujo = true;
+    }
+
+    fn marcar_conteudo(&mut self) {
+        self.sujo = true;
+        self.conteudo_sujo = true;
+    }
+
+    /// O tema mudou.
+    pub fn restyle(&mut self, palette: &Palette) {
+        self.cores = desenho::Cores::de(Some(palette));
+        self.alca_feita = None;
+        self.marcar_conteudo();
     }
 
     fn resposta(&mut self, id: u64, v: Option<Value>) {
@@ -293,6 +413,7 @@ impl Larry {
 
     pub fn set_output(&mut self, w: i32, h: i32) {
         self.saida = (w, h);
+        self.marcar_conteudo();
     }
 
     /// A peça como está agora (pode estar saindo ou entrando da borda).
@@ -331,7 +452,9 @@ impl Larry {
         if tamanho == Tamanho::Normal {
             self.foco = None;
         }
+        self.alerta = None;
         self.ultimo_tick.get_or_insert(now);
+        self.marcar_conteudo();
     }
 
     fn fechar(&mut self, now: Instant) {
@@ -342,11 +465,13 @@ impl Larry {
         self.fora_desde = None;
         self.armado = false;
         self.ultimo_tick.get_or_insert(now);
+        self.marcar();
     }
 
     fn ir_aba(&mut self, aba: Aba) {
         self.aba = aba;
-        self.rolagem = 0.0;
+        // O chat abre no fim da conversa.
+        self.rolagem = if aba == Aba::Chat { f64::MAX } else { 0.0 };
         self.foco = (aba == Aba::Chat).then_some(Foco::Chat);
         if aba == Aba::Config && self.ajustes.is_none() && self.pedido_config.is_none() {
             self.pedido_config = self.pedir(json!({"tipo": "config"}));
@@ -373,6 +498,7 @@ impl Larry {
 
     /// Um clique num pedaço da vista.
     pub fn acionar(&mut self, alvo: Alvo, now: Instant) {
+        self.marcar_conteudo();
         match alvo {
             Alvo::Fechar => self.fechar(now),
             Alvo::AbrirPainel => {
@@ -380,7 +506,13 @@ impl Larry {
                 self.detalhe = None;
                 self.ir_aba(Aba::Processos);
             }
-            Alvo::Aba(a) => self.ir_aba(a),
+            Alvo::Aba(a) => {
+                if self.modo != Modo::Painel {
+                    self.abrir(Tamanho::Painel, true, now);
+                    self.detalhe = None;
+                }
+                self.ir_aba(a);
+            }
             Alvo::Linha(i) => {
                 self.abrir(Tamanho::Painel, true, now);
                 self.ir_aba(Aba::Processos);
@@ -395,6 +527,9 @@ impl Larry {
             }
             Alvo::Expandir(k) => {
                 if !self.abertos.remove(&k) {
+                    if k == "relatorio" {
+                        self.relatorio_txt = self.ler_relatorio();
+                    }
                     self.abertos.insert(k);
                 }
             }
@@ -421,6 +556,25 @@ impl Larry {
         }
     }
 
+    /// O `relatorio.txt` da verificação aberta: no máximo 48 KiB e 12 mil
+    /// caracteres (arquivo local e pequeno, lido só no clique).
+    fn ler_relatorio(&self) -> Option<String> {
+        use std::io::Read;
+        let v = self.dados.vereditos.get(self.detalhe?)?;
+        let pasta = std::path::Path::new(v.relatorio.as_deref()?);
+        let mut bytes = Vec::new();
+        std::fs::File::open(pasta.join("relatorio.txt"))
+            .ok()?
+            .take(48 * 1024)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let texto: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .take(12_000)
+            .collect();
+        (!texto.trim().is_empty()).then_some(texto)
+    }
+
     fn salvar(&mut self) {
         let Some(a) = &self.ajustes else { return };
         let pedido = json!({"tipo": "config_gravar", "config": a.para_json()});
@@ -436,6 +590,7 @@ impl Larry {
     pub fn pointer_moved(&mut self, p: Point<f64, Logical>, now: Instant) -> bool {
         let ponto = (p.x, p.y);
         let na_alca = self.alca_rect().contem(ponto);
+        self.sobre_alca = na_alca;
         if !self.aberta() {
             if na_alca {
                 if self.armado && self.hover_desde.is_none() {
@@ -512,7 +667,8 @@ impl Larry {
         if !self.aberta() || !self.peca_rect().contem((p.x, p.y)) {
             return false;
         }
-        self.rolagem = (self.rolagem + dy).max(0.0);
+        self.rolagem = (self.rolagem.min(self.rolagem_max) + dy).clamp(0.0, self.rolagem_max);
+        self.marcar();
         true
     }
 
@@ -532,6 +688,12 @@ impl Larry {
 
     /// Uma tecla para o campo focado.
     pub fn tecla(&mut self, t: Tecla, now: Instant) {
+        if self.foco == Some(Foco::Chat) {
+            // O campo do chat fica fora do conteúdo rolável.
+            self.marcar();
+        } else {
+            self.marcar_conteudo();
+        }
         let saida = match self.foco.clone() {
             Some(Foco::Chat) => self.campo_chat.tecla(t),
             Some(Foco::Chave(n)) => self
@@ -605,13 +767,100 @@ impl Larry {
                 self.ultimo_tick = Some(now);
             }
         }
-        antes != (self.modo, self.abertura.position())
+        let alca_mexeu = self.tick_alca(now);
+        if self.sujo && self.saida.0 > 0 && self.visivel() {
+            self.redesenhar();
+            self.sujo = false;
+            return true;
+        }
+        alca_mexeu || antes != (self.modo, self.abertura.position())
+    }
+
+    /// A largura da alça e o pulso do alerta; redesenha quando mudam.
+    fn tick_alca(&mut self, now: Instant) -> bool {
+        let alvo = if self.sobre_alca {
+            ALCA_PERTO
+        } else if self.alerta.is_some() && !self.aberta() {
+            ALCA_ALERTA
+        } else {
+            ALCA_REPOUSO
+        };
+        self.alca_larg.step(alvo, 1.0 / 60.0, &TOQUE);
+        if self.alca_larg.is_settled(alvo, &TOQUE) {
+            self.alca_larg.set_position(alvo);
+        }
+        let pulso = match self.alerta {
+            Some(t) if !self.aberta() => {
+                let s = now.saturating_duration_since(t).as_secs_f32();
+                0.35 + 0.65 * (s * 4.0).sin().abs()
+            }
+            _ => 0.9,
+        };
+        let nivel = self.dados.nivel_hoje(agora_unix(), self.fuso);
+        let feito = (
+            self.alca_larg.position(),
+            pulso,
+            nivel,
+            self.dados.conectado,
+        );
+        let igual = self.alca_feita.is_some_and(|(l, p, n, c)| {
+            (l - feito.0).abs() < 0.05 && (p - feito.1).abs() < 0.02 && n == feito.2 && c == feito.3
+        });
+        if igual {
+            return false;
+        }
+        let c = desenho::alca(&self.cores, nivel, feito.3, feito.0, pulso);
+        upload(&mut self.alca_buf, &mut self.alca_tam, &c);
+        self.alca_feita = Some(feito);
+        true
+    }
+
+    /// Desenha a peça de novo (o conteúdo do painel só quando mudou).
+    fn redesenhar(&mut self) {
+        let agora = agora_unix();
+        let cores = self.cores;
+        let v = match self.tamanho {
+            Tamanho::Normal => {
+                let v = desenho::normal(self, &cores, agora);
+                self.altura_normal = f64::from(v.canvas.height - 2 * desenho::CONCAVO);
+                v
+            }
+            Tamanho::Painel => {
+                let altura = layout::peca(self.saida, Tamanho::Painel, 0.0).h as i32;
+                let conteudo = match self.conteudo.take() {
+                    Some(c) if !self.conteudo_sujo => c,
+                    _ => desenho::conteudo(self, &cores, agora),
+                };
+                self.conteudo_sujo = false;
+                let v = desenho::painel_com(self, &cores, agora, altura, &conteudo);
+                self.conteudo = Some(conteudo);
+                self.rolagem_max = v.rolagem_max;
+                if self.rolagem > self.rolagem_max {
+                    self.rolagem = self.rolagem_max;
+                }
+                v
+            }
+        };
+        self.alvos = v.alvos;
+        upload(&mut self.peca_buf, &mut self.peca_tam, &v.canvas);
     }
 
     /// Quando acordar de novo sem nenhum evento.
     pub fn next_wake(&self, now: Instant) -> Option<Duration> {
-        if self.ultimo_tick.is_some() {
+        let alca_alvo = if self.sobre_alca {
+            ALCA_PERTO
+        } else {
+            self.alca_larg.position()
+        };
+        if self.ultimo_tick.is_some()
+            || (self.sujo && self.visivel())
+            || (self.alca_larg.position() - alca_alvo).abs() > 0.05
+            || self.alca_larg.velocity().abs() > 0.01
+        {
             return Some(QUADRO);
+        }
+        if self.alerta.is_some() && !self.aberta() {
+            return Some(PULSO);
         }
         let falta = |desde: Instant, espera: Duration| {
             espera.saturating_sub(now.saturating_duration_since(desde))
@@ -629,9 +878,37 @@ impl Larry {
         None
     }
 
-    /// O que desenhar, da frente para trás.
-    pub fn elements(&self, _renderer: &mut GlesRenderer, _now: Instant) -> Vec<ZoomElement> {
-        Vec::new()
+    /// O que desenhar, da frente para trás: a alça e a peça.
+    pub fn elements(&self, renderer: &mut GlesRenderer, _now: Instant) -> Vec<ZoomElement> {
+        let mut elements = Vec::new();
+        if self.saida.0 <= 0 {
+            return elements;
+        }
+        let a = self.alca_rect();
+        let canto = Point::from((a.x, a.y));
+        push(
+            &mut elements,
+            renderer,
+            &self.alca_buf,
+            canto,
+            1.0,
+            canto,
+            (1.0, 1.0),
+        );
+        if self.visivel() {
+            let p = self.peca_rect();
+            let canto = Point::from((p.x, p.y - f64::from(desenho::CONCAVO)));
+            push(
+                &mut elements,
+                renderer,
+                &self.peca_buf,
+                canto,
+                1.0,
+                canto,
+                (1.0, 1.0),
+            );
+        }
+        elements
     }
 }
 
@@ -952,5 +1229,58 @@ mod tests {
         let id = g.0.borrow().len() as u64;
         l.do_agente(agente::DoAgente::Resposta { id, v: None }, t);
         assert_eq!(l.aviso_config(), Some("Não salvou: agente parado"));
+    }
+
+    /// O centro de um alvo desenhado, em coordenadas da tela.
+    fn onde(l: &Larry, a: &Alvo) -> (f64, f64) {
+        let p = l.peca_rect();
+        let (r, _) = l
+            .alvos
+            .iter()
+            .find(|(_, b)| b == a)
+            .expect("alvo desenhado");
+        (p.x + r.x + r.w / 2.0, p.y + r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn cliques_nos_alvos_desenhados() {
+        let (mut l, g) = barra();
+        let t = Instant::now();
+        l.acao(LarryOp::Open, t);
+        l.tick(ms(t, 1));
+        l.tick(ms(t, 600));
+        assert!(!l.alvos.is_empty(), "o tick desenhou");
+        // Abrir painel, depois a aba Chat, depois o ✕.
+        let t = ms(t, 700);
+        assert_eq!(l.press(pt(onde(&l, &Alvo::AbrirPainel)), t), Toque::Dentro);
+        l.tick(ms(t, 600));
+        assert_eq!(l.modo(), Modo::Painel);
+        l.press(pt(onde(&l, &Alvo::Aba(Aba::Chat))), ms(t, 700));
+        l.tick(ms(t, 710));
+        assert_eq!(l.aba(), Aba::Chat);
+        for c in "oi".chars() {
+            l.tecla(Tecla::Char(c), ms(t, 720));
+        }
+        l.tick(ms(t, 730));
+        l.press(pt(onde(&l, &Alvo::Enviar)), ms(t, 740));
+        assert_eq!(
+            g.0.borrow().last(),
+            Some(&json!({"tipo": "chat", "texto": "oi"}))
+        );
+        l.press(pt(onde(&l, &Alvo::Fechar)), ms(t, 750));
+        assert_eq!(l.modo(), Modo::Fechada);
+    }
+
+    #[test]
+    fn rolar_tem_limite() {
+        let (mut l, _) = barra();
+        let t = Instant::now();
+        l.acao(LarryOp::Chat, t);
+        l.tick(ms(t, 600));
+        let dentro = pt((1366.0 - 200.0, 384.0));
+        assert!(l.scroll(dentro, 500.0));
+        assert!(l.rolagem <= l.rolagem_max);
+        assert!(l.scroll(dentro, -1000.0));
+        assert_eq!(l.rolagem, 0.0);
     }
 }
