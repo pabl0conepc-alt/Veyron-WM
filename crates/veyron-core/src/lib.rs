@@ -46,7 +46,9 @@ pub mod tiling;
 pub mod window;
 pub mod wm;
 
-pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, VolumeOp, ZoomOp};
+pub use action::{
+    Action, ActionParseError, Direction, LarryOp, ResizeAxis, ThemeOp, VolumeOp, ZoomOp,
+};
 pub use camera::Camera;
 pub use config::{
     AudioBackend, Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode,

@@ -37,6 +37,7 @@ default = [
     "foreign-toplevel",
     "wallpaper",
     "orb-shell",
+    "larry",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -72,6 +73,9 @@ wallpaper = ["dep:image", "dep:toml_edit"]
 # dashboard, clock and power) and the sphere's second menu. Never part of
 # the lite edition, which keeps the dot.
 orb-shell = ["ipc", "dep:image", "dep:resvg", "dep:toml_edit"]
+# The Larry sidebar (antivirus and AI chat) drawn by the compositor; talks to
+# the separate `larry agente` over its socket.
+larry = ["orb-shell"]
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]

@@ -133,6 +133,8 @@ macro_rules! shell_elements {
                 .into_iter()
                 .map(|osd| ZoomElement::from(SceneElement::from(osd)))
                 .collect();
+            #[cfg(feature = "larry")]
+            elements.extend($state.larry.elements(renderer, $now));
             elements.extend($state.glass.elements(renderer, $now));
             elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
@@ -159,6 +161,8 @@ mod control;
 mod foreign_toplevel;
 #[cfg(feature = "orb-shell")]
 mod glass;
+#[cfg(feature = "larry")]
+mod larry;
 mod menu;
 mod menu_layout;
 #[cfg(feature = "orb-shell")]
@@ -611,6 +615,9 @@ pub struct Veyron {
     /// The full edition's sphere, which hosts the menu.
     #[cfg(feature = "orb-shell")]
     orb: orb::Orb,
+    /// The Larry sidebar on the right edge.
+    #[cfg(feature = "larry")]
+    larry: larry::Larry,
     /// The full edition's other shell: menu bar, dock (`[shell] style`).
     #[cfg(feature = "orb-shell")]
     glass: glass::Glass,
@@ -943,6 +950,8 @@ impl Veyron {
             super_shift_tapped: false,
             #[cfg(feature = "orb-shell")]
             orb: orb::Orb::default(),
+            #[cfg(feature = "larry")]
+            larry: larry::Larry::default(),
             #[cfg(feature = "orb-shell")]
             glass: glass::Glass::default(),
             #[cfg(feature = "orb-shell")]
@@ -2993,6 +3002,15 @@ impl Veyron {
             spawn(command);
         }
 
+        if let Some(op) = effects.larry {
+            #[cfg(feature = "larry")]
+            {
+                self.larry.acao(op, Instant::now());
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "larry"))]
+            tracing::debug!(%op, "the Larry sidebar is not in this edition");
+        }
         if effects.toggle_launcher {
             self.toggle_launcher();
         }

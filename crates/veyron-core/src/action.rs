@@ -34,6 +34,29 @@ impl fmt::Display for ZoomOp {
     }
 }
 
+/// The Larry sidebar (`larry toggle|open|chat|close`; bare `larry` toggles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LarryOp {
+    Toggle,
+    /// Open the normal view.
+    Open,
+    /// Open the wide panel on the chat tab.
+    Chat,
+    Close,
+}
+
+impl fmt::Display for LarryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            LarryOp::Toggle => "toggle",
+            LarryOp::Open => "open",
+            LarryOp::Chat => "chat",
+            LarryOp::Close => "close",
+        })
+    }
+}
+
 /// Output volume (`volume up`, `volume down`, `volume mute`): the step and
 /// the ceiling come from `[osd]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +342,8 @@ pub enum Action {
     ToggleInfinite,
     /// Open the preferred terminal: `$TERMINAL`, or the first one installed.
     Terminal,
+    /// Open, close or switch the Larry sidebar (full edition).
+    Larry { op: LarryOp },
     /// Open or close the app launcher (`behavior.launcher`), by default on a
     /// tap of the super key.
     Launcher,
@@ -595,6 +620,19 @@ impl Action {
             "infinite" | "toggle-infinite" | "canvas-mode" => {
                 without_argument(rest, Action::ToggleInfinite)
             }
+            "larry" => Ok(Action::Larry {
+                op: match rest.to_ascii_lowercase().as_str() {
+                    "" | "toggle" => LarryOp::Toggle,
+                    "open" | "show" => LarryOp::Open,
+                    "chat" => LarryOp::Chat,
+                    "close" | "hide" => LarryOp::Close,
+                    _ => {
+                        return Err(ActionParseError::new(
+                            "larry takes toggle, open, chat or close",
+                        ))
+                    }
+                },
+            }),
             "zoom" => Ok(Action::Zoom {
                 op: match rest.to_ascii_lowercase().as_str() {
                     "in" | "+" => ZoomOp::In,
@@ -740,6 +778,7 @@ impl fmt::Display for Action {
             Action::Opacity { delta } => write!(f, "opacity {delta}"),
             Action::Theme { op } => write!(f, "theme {op}"),
             Action::Zoom { op } => write!(f, "zoom {op}"),
+            Action::Larry { op } => write!(f, "larry {op}"),
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::ToggleMenu => f.write_str("menu"),
@@ -783,6 +822,12 @@ mod tests {
             Action::ToggleInfinite,
             Action::Launcher,
             Action::ToggleMenu,
+            Action::Larry {
+                op: LarryOp::Toggle,
+            },
+            Action::Larry { op: LarryOp::Open },
+            Action::Larry { op: LarryOp::Chat },
+            Action::Larry { op: LarryOp::Close },
             Action::EditMenu,
             Action::OrbMenu,
             Action::WallpaperPicker,
