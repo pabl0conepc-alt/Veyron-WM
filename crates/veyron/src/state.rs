@@ -1906,6 +1906,12 @@ impl Veyron {
     }
 
     fn on_pointer_button<B: InputBackend>(&mut self, event: &B::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), event.time_msec());
+    }
+
+    /// A pointer button changed: the body of [`Self::on_pointer_button`],
+    /// free of the input backend so the debug input hook can drive it too.
+    fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
         // super+click (a drag, a resize) is not a super tap.
         self.super_armed = false;
         #[cfg(feature = "orb-shell")]
@@ -1919,9 +1925,9 @@ impl Veyron {
                 self,
                 &ButtonEvent {
                     serial,
-                    time: event.time_msec(),
-                    button: event.button_code(),
-                    state: event.state(),
+                    time,
+                    button,
+                    state,
                 },
             );
             pointer.frame(self);
@@ -1931,9 +1937,7 @@ impl Veyron {
         // the release of that button; windows below never see either.
         // The menu and the wallpaper picker first: they sit above
         // everything else.
-        if event.state() == ButtonState::Released
-            && self.wallpaper_button == Some(event.button_code())
-        {
+        if state == ButtonState::Released && self.wallpaper_button == Some(button) {
             self.wallpaper_button = None;
             if let Some(path) = self.wallpaper.release(self.pointer_location) {
                 // A click wins over where the arrows stopped.
@@ -1943,24 +1947,24 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Pressed
+        if state == ButtonState::Pressed
             && self.grab.is_none()
             && self.pan_from.is_none()
             && !self.lock.is_locked()
             && self.wallpaper.press(self.pointer_location)
         {
-            self.wallpaper_button = Some(event.button_code());
+            self.wallpaper_button = Some(button);
             self.needs_redraw = true;
             return;
         }
         // A press anywhere else puts the picker away.
-        if event.state() == ButtonState::Pressed && self.picker_wanted {
+        if state == ButtonState::Pressed && self.picker_wanted {
             self.picker_wanted = false;
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
-        if event.state() == ButtonState::Released
-            && self.menu_button == Some(event.button_code())
+        if state == ButtonState::Released
+            && self.menu_button == Some(button)
             && self.glass.holding()
         {
             self.menu_button = None;
@@ -1970,9 +1974,7 @@ impl Veyron {
             return;
         }
         #[cfg(feature = "orb-shell")]
-        if event.state() == ButtonState::Released
-            && self.menu_button == Some(event.button_code())
-            && self.orb.holding()
+        if state == ButtonState::Released && self.menu_button == Some(button) && self.orb.holding()
         {
             self.menu_button = None;
             match self.orb.release(self.pointer_location, Instant::now()) {
@@ -1989,7 +1991,7 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Released && self.menu_button == Some(event.button_code()) {
+        if state == ButtonState::Released && self.menu_button == Some(button) {
             self.menu_button = None;
             if let Some(action) = self.menu.release(self.pointer_location, Instant::now()) {
                 self.run_menu_action(action);
@@ -1997,47 +1999,42 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Pressed
+        if state == ButtonState::Pressed
             && self.grab.is_none()
             && self.pan_from.is_none()
             && !self.lock.is_locked()
         {
             #[cfg(feature = "orb-shell")]
-            if self
-                .glass
-                .press(self.pointer_location, event.button_code() == BTN_RIGHT)
-            {
-                self.menu_button = Some(event.button_code());
+            if self.glass.press(self.pointer_location, button == BTN_RIGHT) {
+                self.menu_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }
             #[cfg(feature = "orb-shell")]
             if self.orb.press(self.pointer_location, Instant::now()) == orb::OrbPress::Taken {
-                self.menu_button = Some(event.button_code());
+                self.menu_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }
             let pressed = self.menu.press(self.pointer_location, Instant::now());
             self.needs_redraw = true;
             if pressed == menu::Press::Taken {
-                self.menu_button = Some(event.button_code());
+                self.menu_button = Some(button);
                 return;
             }
         }
-        if event.state() == ButtonState::Released
-            && self.notification_button == Some(event.button_code())
-        {
+        if state == ButtonState::Released && self.notification_button == Some(button) {
             self.notification_button = None;
             return;
         }
-        if event.state() == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
+        if state == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
             let origin = self.notification_origin();
             if self
                 .notifications
                 .press(self.pointer_location, origin, Instant::now())
                 .is_some()
             {
-                self.notification_button = Some(event.button_code());
+                self.notification_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }
@@ -2047,8 +2044,8 @@ impl Veyron {
         // buttons pressed meanwhile were sent, and swallowing their release
         // would leave them stuck in that client. A grab the client asked for
         // began with a press it did see, so it gets the release.
-        if event.state() == ButtonState::Released {
-            if let Some(grab) = self.grab.filter(|grab| grab.button == event.button_code()) {
+        if state == ButtonState::Released {
+            if let Some(grab) = self.grab.filter(|grab| grab.button == button) {
                 self.grab = None;
                 if !grab.from_client {
                     return;
@@ -2060,28 +2057,28 @@ impl Veyron {
         // underneath. A launcher or panel that accepts the keyboard on demand
         // takes it with the click.
         #[cfg(feature = "orb-shell")]
-        if event.state() == ButtonState::Pressed
-            && event.button_code() == BTN_LEFT
+        if state == ButtonState::Pressed
+            && button == BTN_LEFT
             && self.grab.is_none()
             && self.layer_under(self.pointer_location).is_none()
         {
             if let Some((id, x, y)) = self.titlebar_at(self.canvas_pointer()) {
-                self.titlebar_press(id, x, y, event.button_code());
+                self.titlebar_press(id, x, y, button);
                 return;
             }
         }
         // Dragging the empty background with the left button moves the
         // camera (driftwm's canvas pan); wallpapers do not count as content.
-        if event.button_code() == BTN_LEFT {
-            if event.state() == ButtonState::Released && self.pan_from.take().is_some() {
+        if button == BTN_LEFT {
+            if state == ButtonState::Released && self.pan_from.take().is_some() {
                 return;
             }
-            if event.state() == ButtonState::Pressed && self.on_empty_canvas() {
+            if state == ButtonState::Pressed && self.on_empty_canvas() {
                 self.pan_from = Some(self.pointer_location);
                 return;
             }
         }
-        let clicked_layer = if event.state() == ButtonState::Pressed {
+        let clicked_layer = if state == ButtonState::Pressed {
             self.layer_under(self.pointer_location)
         } else {
             None
@@ -2092,8 +2089,8 @@ impl Veyron {
                 self.sync_keyboard_focus();
             }
         }
-        if event.state() == ButtonState::Pressed && clicked_layer.is_none() {
-            if let Some(grab) = self.begin_super_grab(event.button_code()) {
+        if state == ButtonState::Pressed && clicked_layer.is_none() {
+            if let Some(grab) = self.begin_super_grab(button) {
                 self.grab = Some(grab);
                 return;
             }
@@ -2124,9 +2121,9 @@ impl Veyron {
             self,
             &ButtonEvent {
                 serial,
-                time: event.time_msec(),
-                button: event.button_code(),
-                state: event.state(),
+                time,
+                button,
+                state,
             },
         );
         pointer.frame(self);

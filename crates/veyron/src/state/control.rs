@@ -67,6 +67,15 @@ impl Veyron {
                 self.subscribe(job.reply);
                 return;
             }
+            veyron_ipc::Request::Action { action }
+                if std::env::var_os("VEYRON_DEBUG_INPUT").is_some()
+                    && action.starts_with("debug-pointer ") =>
+            {
+                match self.debug_pointer(&action["debug-pointer ".len()..]) {
+                    Ok(()) => Response::Ok,
+                    Err(message) => Response::Error { message },
+                }
+            }
             veyron_ipc::Request::Action { action } => match Action::parse(&action) {
                 Ok(action) => {
                     self.apply_action(action);
@@ -78,6 +87,46 @@ impl Veyron {
             },
         };
         let _ = job.reply.send(response);
+    }
+
+    /// Pointer input sent over IPC, for testing clients by hand or by script
+    /// without a mouse. Only enabled when the compositor was started with
+    /// `VEYRON_DEBUG_INPUT` set: `move <x> <y>`, `press [button]`,
+    /// `release [button]`, `click [button]` (button codes as in
+    /// `linux/input-event-codes.h`, default `BTN_LEFT`).
+    fn debug_pointer(&mut self, args: &str) -> Result<(), String> {
+        use smithay::backend::input::ButtonState;
+        const BTN_LEFT: u32 = 0x110;
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let time = self.start.elapsed().as_millis() as u32;
+        let button = |at: usize| -> Result<u32, String> {
+            words.get(at).map_or(Ok(BTN_LEFT), |word| {
+                word.parse().map_err(|_| format!("bad button: {word}"))
+            })
+        };
+        match words.first().copied() {
+            Some("move") => {
+                let coordinate = |at: usize| -> Result<f64, String> {
+                    words
+                        .get(at)
+                        .ok_or_else(|| "move needs <x> <y>".to_string())?
+                        .parse()
+                        .map_err(|_| "move needs numbers".to_string())
+                };
+                let location = (coordinate(1)?, coordinate(2)?).into();
+                self.on_pointer_moved(location, time);
+            }
+            Some("press") => self.pointer_button(button(1)?, ButtonState::Pressed, time),
+            Some("release") => self.pointer_button(button(1)?, ButtonState::Released, time),
+            Some("click") => {
+                let code = button(1)?;
+                self.pointer_button(code, ButtonState::Pressed, time);
+                self.pointer_button(code, ButtonState::Released, time);
+            }
+            _ => return Err("debug-pointer: move <x> <y> | press | release | click".into()),
+        }
+        self.needs_redraw = true;
+        Ok(())
     }
 
     /// Register a subscriber and send it the current state.
