@@ -3,7 +3,6 @@
 //! processo à parte; a barra conversa com ele pelo socket.
 
 // Partes ainda sem uso enquanto a barra é montada (sai na Task 7 do plano).
-#![allow(dead_code)]
 
 mod agente;
 mod ajustes;
@@ -19,6 +18,7 @@ use calloop::LoopHandle;
 use serde_json::{json, Value};
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::input::keyboard::{Keysym, ModifiersState};
 use smithay::utils::{Logical, Point};
 use veyron_core::motion::{Spring, SpringConfig};
 use veyron_core::{LarryOp, Palette};
@@ -27,7 +27,8 @@ use super::menu::empty_buffer;
 use super::orb::{push, upload};
 
 use ajustes::Ajustes;
-use campo::{Campo, Saida, Tecla};
+pub use campo::Tecla;
+use campo::{Campo, Saida};
 use layout::{Alvo, Rect, Tamanho};
 
 use super::{Veyron, ZoomElement};
@@ -186,6 +187,10 @@ pub struct Larry {
     sobre_alca: bool,
     /// Um risco chegou com a barra fechada: a alça pulsa desde então.
     alerta: Option<Instant>,
+    /// Tela bloqueada ou janela em tela cheia: nem a alça aparece.
+    escondida: bool,
+    /// Por onde o texto colado (ctrl+v) volta ao laço de eventos.
+    colar_tx: Option<calloop::channel::Sender<String>>,
 }
 
 impl Default for Larry {
@@ -231,7 +236,41 @@ impl Default for Larry {
             alca_feita: None,
             sobre_alca: false,
             alerta: None,
+            escondida: false,
+            colar_tx: None,
         }
+    }
+}
+
+/// A tecla que a barra recebe quando está com o teclado. `None`: a tecla
+/// segue o caminho de sempre (atalhos, janela focada). ctrl+v volta como
+/// `Tecla::Colar` vazio: quem chama busca a área de transferência.
+pub fn tecla_de(sym: Keysym, mods: &ModifiersState) -> Option<Tecla> {
+    use smithay::input::keyboard::xkb::keysyms as k;
+    if mods.logo {
+        return None;
+    }
+    let raw = sym.raw();
+    if mods.ctrl && !mods.alt {
+        return match raw {
+            k::KEY_v | k::KEY_V => Some(Tecla::Colar(String::new())),
+            k::KEY_a | k::KEY_A => Some(Tecla::TudoSelecionado),
+            _ => None,
+        };
+    }
+    if mods.ctrl {
+        return None;
+    }
+    match raw {
+        k::KEY_Escape => Some(Tecla::Esc),
+        k::KEY_Return | k::KEY_KP_Enter => Some(Tecla::Enter),
+        k::KEY_BackSpace => Some(Tecla::Backspace),
+        k::KEY_Delete | k::KEY_KP_Delete => Some(Tecla::Delete),
+        k::KEY_Left | k::KEY_KP_Left => Some(Tecla::Esquerda),
+        k::KEY_Right | k::KEY_KP_Right => Some(Tecla::Direita),
+        k::KEY_Home | k::KEY_KP_Home => Some(Tecla::Inicio),
+        k::KEY_End | k::KEY_KP_End => Some(Tecla::Fim),
+        _ => sym.key_char().filter(|c| !c.is_control()).map(Tecla::Char),
     }
 }
 
@@ -290,7 +329,98 @@ impl Larry {
             None => Larry::default(),
         };
         l.fuso = ler_fuso();
+        let (tx, rx) = calloop::channel::channel::<String>();
+        let ligado = handle.insert_source(rx, |evento, _, state: &mut Veyron| {
+            if let calloop::channel::Event::Msg(texto) = evento {
+                state.larry.tecla(Tecla::Colar(texto), Instant::now());
+                state.needs_redraw = true;
+            }
+        });
+        match ligado {
+            Ok(_) => l.colar_tx = Some(tx),
+            Err(e) => tracing::warn!(error = %e, "the Larry sidebar cannot paste"),
+        }
         l
+    }
+
+    /// Lê o que a área de transferência escreve em `leitor` (no máximo
+    /// 64 KiB, por no máximo 1 s) numa thread, e entrega como `Colar`.
+    pub fn ler_colado(&self, leitor: std::os::fd::OwnedFd) {
+        use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
+        use std::io::Read;
+        const LIMITE: usize = 64 * 1024;
+        const PRAZO: Duration = Duration::from_secs(1);
+        let Some(tx) = self.colar_tx.clone() else {
+            return;
+        };
+        if fcntl_setfl(&leitor, OFlags::NONBLOCK).is_err() {
+            return;
+        }
+        let ido = std::thread::Builder::new()
+            .name("larry-colar".into())
+            .spawn(move || {
+                let mut arquivo = std::fs::File::from(leitor);
+                let fim = Instant::now() + PRAZO;
+                let mut bytes = Vec::new();
+                let mut pedaco = [0u8; 4096];
+                while bytes.len() < LIMITE && Instant::now() < fim {
+                    match arquivo.read(&mut pedaco) {
+                        Ok(0) => break,
+                        Ok(n) => bytes.extend_from_slice(&pedaco[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+                bytes.truncate(LIMITE);
+                let texto = String::from_utf8_lossy(&bytes).into_owned();
+                if !texto.is_empty() {
+                    let _ = tx.send(texto);
+                }
+            });
+        if let Err(e) = ido {
+            tracing::warn!(error = %e, "the Larry sidebar could not read the clipboard");
+        }
+    }
+
+    /// Esconde tudo (tela bloqueada, tela cheia), fechando o que estiver
+    /// aberto; `false` traz a alça de volta.
+    pub fn esconder(&mut self, sim: bool, now: Instant) {
+        if sim == self.escondida {
+            return;
+        }
+        if sim && self.aberta() {
+            self.fechar(now);
+        }
+        self.escondida = sim;
+        self.sobre_alca = false;
+        self.hover_desde = None;
+        self.marcar();
+    }
+
+    /// O ponto cai na alça ou na peça visível: a janela embaixo não o vê.
+    pub fn cobre(&self, p: Point<f64, Logical>) -> bool {
+        if self.escondida || self.saida.0 <= 0 {
+            return false;
+        }
+        let ponto = (p.x, p.y);
+        self.alca_rect().contem(ponto) || (self.visivel() && self.peca_rect().contem(ponto))
+    }
+
+    /// Aberta por clique ou atalho: Esc fecha.
+    pub fn presa(&self) -> bool {
+        self.aberta() && self.por_clique
+    }
+
+    /// O modo como o `veyronctl state` mostra.
+    pub fn modo_nome(&self) -> &'static str {
+        match self.modo {
+            Modo::Fechada => "fechada",
+            Modo::Normal => "normal",
+            Modo::Painel => "painel",
+        }
     }
 
     pub fn com_canal(canal: Box<dyn Canal>) -> Larry {
@@ -387,22 +517,27 @@ impl Larry {
         }
     }
 
+    #[cfg(test)]
     pub fn dados(&self) -> &dados::Dados {
         &self.dados
     }
 
+    #[cfg(test)]
     pub fn modo(&self) -> Modo {
         self.modo
     }
 
+    #[cfg(test)]
     pub fn aba(&self) -> Aba {
         self.aba
     }
 
+    #[cfg(test)]
     pub fn detalhe(&self) -> Option<usize> {
         self.detalhe
     }
 
+    #[cfg(test)]
     pub fn aviso_config(&self) -> Option<&str> {
         self.aviso_config.as_deref()
     }
@@ -485,6 +620,9 @@ impl Larry {
 
     /// Uma ação vinda de um atalho ou do `veyronctl`.
     pub fn acao(&mut self, op: LarryOp, now: Instant) {
+        if self.escondida {
+            return;
+        }
         match op {
             LarryOp::Toggle if self.aberta() => self.fechar(now),
             LarryOp::Toggle | LarryOp::Open => self.abrir(Tamanho::Normal, true, now),
@@ -588,6 +726,9 @@ impl Larry {
 
     /// O mouse andou. `true` se está na barra ou na alça.
     pub fn pointer_moved(&mut self, p: Point<f64, Logical>, now: Instant) -> bool {
+        if self.escondida {
+            return false;
+        }
         let ponto = (p.x, p.y);
         let na_alca = self.alca_rect().contem(ponto);
         self.sobre_alca = na_alca;
@@ -613,6 +754,9 @@ impl Larry {
 
     /// Um clique (botão apertado).
     pub fn press(&mut self, p: Point<f64, Logical>, now: Instant) -> Toque {
+        if self.escondida {
+            return Toque::Fora;
+        }
         let ponto = (p.x, p.y);
         let na_alca = self.alca_rect().contem(ponto);
         if !self.aberta() {
@@ -881,7 +1025,7 @@ impl Larry {
     /// O que desenhar, da frente para trás: a alça e a peça.
     pub fn elements(&self, renderer: &mut GlesRenderer, _now: Instant) -> Vec<ZoomElement> {
         let mut elements = Vec::new();
-        if self.saida.0 <= 0 {
+        if self.saida.0 <= 0 || self.escondida {
             return elements;
         }
         let a = self.alca_rect();
@@ -1282,5 +1426,82 @@ mod tests {
         assert!(l.rolagem <= l.rolagem_max);
         assert!(l.scroll(dentro, -1000.0));
         assert_eq!(l.rolagem, 0.0);
+    }
+
+    #[test]
+    fn tecla_de_mapeia() {
+        use smithay::input::keyboard::{xkb, ModifiersState};
+        let sym = xkb::Keysym::new;
+        let nada = ModifiersState::default();
+        let ctrl = ModifiersState {
+            ctrl: true,
+            ..ModifiersState::default()
+        };
+        let logo = ModifiersState {
+            logo: true,
+            ..ModifiersState::default()
+        };
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_v), &ctrl),
+            Some(Tecla::Colar(String::new()))
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_a), &ctrl),
+            Some(Tecla::TudoSelecionado)
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_a), &nada),
+            Some(Tecla::Char('a'))
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_ccedilla), &nada),
+            Some(Tecla::Char('ç'))
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_Return), &nada),
+            Some(Tecla::Enter)
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_Escape), &nada),
+            Some(Tecla::Esc)
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_BackSpace), &nada),
+            Some(Tecla::Backspace)
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_Left), &nada),
+            Some(Tecla::Esquerda)
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_l), &logo),
+            None,
+            "super+l é atalho"
+        );
+        assert_eq!(
+            tecla_de(sym(xkb::keysyms::KEY_t), &ctrl),
+            None,
+            "ctrl+t não é texto"
+        );
+        assert_eq!(tecla_de(sym(xkb::keysyms::KEY_F5), &nada), None);
+    }
+
+    #[test]
+    fn escondida_nao_abre_nem_pega_clique() {
+        let (mut l, _) = barra();
+        let t = Instant::now();
+        l.esconder(true, t);
+        l.acao(LarryOp::Chat, t);
+        assert_eq!(l.modo(), Modo::Fechada);
+        assert_eq!(l.press(pt((1365.0, 384.0)), t), Toque::Fora);
+        assert!(!l.cobre(pt((1365.0, 384.0))));
+        l.esconder(false, t);
+        assert!(l.cobre(pt((1365.0, 384.0))), "a alça volta");
+        l.acao(LarryOp::Chat, t);
+        assert_eq!(l.modo(), Modo::Painel);
+        // Esconder fecha o que estava aberto.
+        l.esconder(true, t);
+        assert_eq!(l.modo(), Modo::Fechada);
+        assert!(!l.quer_teclado());
     }
 }

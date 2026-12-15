@@ -115,6 +115,10 @@ pub struct StateReport {
     pub focused: Option<u64>,
     /// Current horizontal scroll offset in logical pixels.
     pub scroll: f64,
+    /// The Larry sidebar: `fechada`, `normal` or `painel`; absent when the
+    /// compositor was built without it (and from older compositors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub larry: Option<String>,
 }
 
 /// One window in a [`StateReport`].
@@ -664,6 +668,7 @@ mod tests {
             }],
             focused: Some(7),
             scroll: 12.5,
+            larry: Some("normal".into()),
         });
 
         let mut buffer = Vec::new();
@@ -879,6 +884,7 @@ mod tests {
             windows,
             focused,
             scroll: 0.0,
+            larry: None,
         }
     }
 

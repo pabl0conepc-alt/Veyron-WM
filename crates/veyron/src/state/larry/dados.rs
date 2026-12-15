@@ -296,7 +296,6 @@ pub fn quando(t: &str) -> i64 {
 }
 
 /// Segundos Unix em `AAAA-MM-DDTHH:MM:SSZ` (o inverso de [`quando`]).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn rfc3339(t: i64) -> String {
     let (dias, resto) = (t.div_euclid(86_400), t.rem_euclid(86_400));
     // civil_from_days (Howard Hinnant).

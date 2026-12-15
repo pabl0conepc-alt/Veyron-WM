@@ -76,6 +76,16 @@ impl Veyron {
                     Err(message) => Response::Error { message },
                 }
             }
+            #[cfg(feature = "larry")]
+            veyron_ipc::Request::Action { action }
+                if std::env::var_os("VEYRON_DEBUG_INPUT").is_some()
+                    && action.starts_with("debug-key ") =>
+            {
+                match self.debug_key(&action["debug-key ".len()..]) {
+                    Ok(()) => Response::Ok,
+                    Err(message) => Response::Error { message },
+                }
+            }
             veyron_ipc::Request::Action { action } => match Action::parse(&action) {
                 Ok(action) => {
                     self.apply_action(action);
@@ -124,6 +134,42 @@ impl Veyron {
                 self.pointer_button(code, ButtonState::Released, time);
             }
             _ => return Err("debug-pointer: move <x> <y> | press | release | click".into()),
+        }
+        self.needs_redraw = true;
+        Ok(())
+    }
+
+    /// Keys for the Larry sidebar sent over IPC, like [`Self::debug_pointer`]
+    /// and only with `VEYRON_DEBUG_INPUT`: `text <s>`, `escape`, `enter`,
+    /// `backspace`, `paste <s>`. They take the path a real key takes once
+    /// the keyboard filter gave it to the sidebar, so they fail when the
+    /// sidebar does not hold the keyboard.
+    #[cfg(feature = "larry")]
+    fn debug_key(&mut self, args: &str) -> Result<(), String> {
+        use super::larry::Tecla;
+        let now = std::time::Instant::now();
+        let (word, rest) = args.split_once(' ').unwrap_or((args, ""));
+        if word == "escape" && !self.larry.quer_teclado() {
+            return if !self.lock.is_locked() && self.larry.presa() && self.larry.esc(now) {
+                self.needs_redraw = true;
+                Ok(())
+            } else {
+                Err("debug-key: the sidebar is not open".into())
+            };
+        }
+        if self.lock.is_locked() || !self.larry.quer_teclado() {
+            return Err("debug-key: the sidebar does not hold the keyboard".into());
+        }
+        let teclas = match word {
+            "text" => rest.chars().map(Tecla::Char).collect(),
+            "paste" => vec![Tecla::Colar(rest.to_string())],
+            "escape" => vec![Tecla::Esc],
+            "enter" => vec![Tecla::Enter],
+            "backspace" => vec![Tecla::Backspace],
+            _ => return Err("debug-key: text <s> | paste <s> | escape | enter | backspace".into()),
+        };
+        for tecla in teclas {
+            self.larry.tecla(tecla, now);
         }
         self.needs_redraw = true;
         Ok(())
@@ -213,6 +259,10 @@ impl Veyron {
                 .collect(),
             focused: snapshot.focused.map(|id| id.0),
             scroll: snapshot.scroll,
+            #[cfg(feature = "larry")]
+            larry: Some(self.larry.modo_nome().to_string()),
+            #[cfg(not(feature = "larry"))]
+            larry: None,
         }
     }
 

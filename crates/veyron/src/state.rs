@@ -353,6 +353,9 @@ enum KeyAction {
     Launchpad(glass::LaunchpadKey),
     /// The wallpaper deck: move by this many cards (0: close it).
     Picker(i32),
+    /// A key for the Larry sidebar's text field.
+    #[cfg(feature = "larry")]
+    Larry(larry::Tecla),
 }
 
 /// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
@@ -649,6 +652,10 @@ pub struct Veyron {
     own_write: bool,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
+    /// The button whose press the Larry sidebar took; its release is the
+    /// sidebar's too.
+    #[cfg(feature = "larry")]
+    larry_button: Option<u32>,
     /// The window whose title bar buttons are under the pointer.
     #[cfg(feature = "orb-shell")]
     title_hover: Option<WindowId>,
@@ -969,6 +976,8 @@ impl Veyron {
             picker_pending: None,
             own_write: false,
             menu_button: None,
+            #[cfg(feature = "larry")]
+            larry_button: None,
             #[cfg(feature = "orb-shell")]
             title_hover: None,
             #[cfg(feature = "orb-shell")]
@@ -1009,12 +1018,16 @@ impl Veyron {
         state.menu.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.orb.restyle(&state.palette);
+        #[cfg(feature = "larry")]
+        state.larry.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.glass.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
         state.orb.set_output(size.w, size.h);
+        #[cfg(feature = "larry")]
+        state.larry.set_output(size.w, size.h);
         // The glass shell needs the size as well: a standalone session keeps
         // its first mode, so no later mode change would give it one.
         #[cfg(feature = "orb-shell")]
@@ -1140,6 +1153,21 @@ impl Veyron {
                 }
             }
         }
+        // The Larry sidebar hides behind the lock screen and under a
+        // fullscreen window.
+        #[cfg(feature = "larry")]
+        {
+            let hide = self.lock.is_locked() || {
+                let snapshot = self.wm.snapshot();
+                snapshot
+                    .focused
+                    .is_some_and(|id| snapshot.is_fullscreen(id))
+            };
+            self.larry.esconder(hide, now);
+            if self.larry.tick(now) {
+                self.needs_redraw = true;
+            }
+        }
         if !self.lock.is_locked() && self.menu.tick(now) {
             self.needs_redraw = true;
         }
@@ -1220,6 +1248,11 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
             (Some(wait), Some(menu)) => Some(wait.min(menu)),
             (wait, menu) => wait.or(menu),
+        };
+        #[cfg(feature = "larry")]
+        let idle_wait = match (idle_wait, self.larry.next_wake(Instant::now())) {
+            (Some(wait), Some(larry)) => Some(wait.min(larry)),
+            (wait, larry) => wait.or(larry),
         };
         #[cfg(feature = "orb-shell")]
         let idle_wait = match (idle_wait, self.orb.next_wake(Instant::now())) {
@@ -1589,6 +1622,28 @@ impl Veyron {
                 if data.lock.is_locked() {
                     return FilterResult::Forward;
                 }
+                // The Larry sidebar, opened by a click and with a field
+                // focused, takes typing; chords with super still reach the
+                // bindings, and other keys go nowhere.
+                #[cfg(feature = "larry")]
+                if data.larry.quer_teclado() && !modifiers.logo {
+                    match larry::tecla_de(keysym.modified_sym(), modifiers) {
+                        Some(tecla) => return FilterResult::Intercept(KeyAction::Larry(tecla)),
+                        None if !modifiers.ctrl && !modifiers.alt => {
+                            return FilterResult::Intercept(KeyAction::Consumed)
+                        }
+                        None => {}
+                    }
+                }
+                // Escape closes a sidebar the user opened on purpose.
+                #[cfg(feature = "larry")]
+                if keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape
+                    && data.larry.presa()
+                    && data.larry.esc(Instant::now())
+                {
+                    data.needs_redraw = true;
+                    return FilterResult::Intercept(KeyAction::Consumed);
+                }
                 // The open wallpaper deck takes the arrows (and h, l), Enter,
                 // space and Escape, as hyprquickpaper does.
                 if data.wallpaper.picker_open()
@@ -1717,6 +1772,15 @@ impl Veyron {
             Some(KeyAction::Launchpad(key)) => {
                 let output = self.glass.launchpad_key(key);
                 self.glass_output(output);
+                self.needs_redraw = true;
+            }
+            #[cfg(feature = "larry")]
+            Some(KeyAction::Larry(tecla)) => {
+                if tecla == larry::Tecla::Colar(String::new()) {
+                    self.larry_colar();
+                } else {
+                    self.larry.tecla(tecla, Instant::now());
+                }
                 self.needs_redraw = true;
             }
             Some(KeyAction::Picker(0)) => {
@@ -1855,6 +1919,10 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        #[cfg(feature = "larry")]
+        if !self.lock.is_locked() && self.larry.pointer_moved(location, self.last_motion) {
+            self.needs_redraw = true;
+        }
         #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked() && self.glass.pointer_moved(location, self.last_motion) {
             self.needs_redraw = true;
@@ -1943,6 +2011,26 @@ impl Veyron {
             );
             pointer.frame(self);
             return;
+        }
+        // The Larry sidebar sits on the right edge: a press there is its own,
+        // and a press outside a sidebar the user pinned open only closes
+        // it. Either way the release of that button is the sidebar's too.
+        #[cfg(feature = "larry")]
+        {
+            if state == ButtonState::Released && self.larry_button == Some(button) {
+                self.larry_button = None;
+                self.larry.release(self.pointer_location, Instant::now());
+                self.needs_redraw = true;
+                return;
+            }
+            if state == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
+                let toque = self.larry.press(self.pointer_location, Instant::now());
+                self.needs_redraw = true;
+                if toque != larry::Toque::Fora {
+                    self.larry_button = Some(button);
+                    return;
+                }
+            }
         }
         // A press on a notification belongs to it (× closes it), and so does
         // the release of that button; windows below never see either.
@@ -2428,6 +2516,18 @@ impl Veyron {
                 .filter(|amount| *amount != 0.0)
                 .or(event.amount(Axis::Horizontal))
                 .unwrap_or(0.0);
+            #[cfg(feature = "larry")]
+            {
+                let dy = if pixels != 0.0 {
+                    pixels
+                } else {
+                    notches * 48.0
+                };
+                if self.larry.scroll(self.pointer_location, dy) {
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
             if self
                 .wallpaper
                 .scroll(self.pointer_location, notches, pixels)
@@ -3159,6 +3259,8 @@ impl Veyron {
         self.menu.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.orb.restyle(&self.palette);
+        #[cfg(feature = "larry")]
+        self.larry.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.glass.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
@@ -3277,6 +3379,8 @@ impl Veyron {
         self.menu.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.orb.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "larry")]
+        self.larry.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.glass.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
@@ -3588,9 +3692,38 @@ impl Veyron {
     /// The surface under the screen point `location` and the location the
     /// pointer event must carry for it: screen coordinates for panels and
     /// the lock surface, canvas coordinates for (possibly zoomed) windows.
+    /// ctrl+v in the Larry sidebar: ask the client holding the clipboard
+    /// for its text; the sidebar reads the pipe off the event loop.
+    #[cfg(feature = "larry")]
+    fn larry_colar(&mut self) {
+        use smithay::reexports::rustix::pipe::{pipe_with, PipeFlags};
+        use smithay::wayland::selection::data_device::request_data_device_client_selection;
+        use smithay::wayland::selection::data_device::SelectionRequestError;
+        // Clients offer text under different names; the first one offered
+        // wins.
+        for mime in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+            let Ok((leitor, escritor)) = pipe_with(PipeFlags::CLOEXEC) else {
+                return;
+            };
+            match request_data_device_client_selection(&self._seat, mime.to_string(), escritor) {
+                Ok(()) => return self.larry.ler_colado(leitor),
+                Err(SelectionRequestError::InvalidMimetype) => continue,
+                Err(error) => {
+                    tracing::debug!(?error, "nothing to paste into the Larry sidebar");
+                    return;
+                }
+            }
+        }
+    }
+
     fn pointer_target(&self, location: Point<f64, Logical>) -> (PointerFocus, Point<f64, Logical>) {
         if self.lock.is_locked() {
             return (self.surface_under(location), location);
+        }
+        // Over the Larry sidebar no client has the pointer.
+        #[cfg(feature = "larry")]
+        if self.larry.cobre(location) {
+            return (None, location);
         }
         if let Some(hit) = self.layer_surface_under(location, self.layers_above_windows()) {
             return (Some(hit), location);

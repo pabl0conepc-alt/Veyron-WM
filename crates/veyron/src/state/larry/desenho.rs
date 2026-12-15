@@ -835,6 +835,7 @@ pub fn conteudo(l: &Larry, k: &Cores, agora: i64) -> Vista {
     }
 }
 
+#[cfg(test)]
 /// O painel inteiro com `altura` de corpo.
 pub fn painel(l: &Larry, k: &Cores, agora: i64, altura: i32) -> Vista {
     let c = conteudo(l, k, agora);

@@ -33,7 +33,9 @@ use wayland_client::{
         wl_data_offer::{self, WlDataOffer},
         wl_data_source::{self, WlDataSource},
         wl_keyboard::{self, WlKeyboard},
-        wl_output, wl_registry,
+        wl_output,
+        wl_pointer::{self, WlPointer},
+        wl_registry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
@@ -80,6 +82,18 @@ impl Harness {
     }
 
     fn start_with_config(test: &str, width: i32, height: i32, config: &str) -> Self {
+        Self::start_with_env(test, width, height, config, &[])
+    }
+
+    /// Like [`Self::start_with_config`], with extra environment variables
+    /// for the compositor process.
+    fn start_with_env(
+        test: &str,
+        width: i32,
+        height: i32,
+        config: &str,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Self {
         let unique = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -107,6 +121,7 @@ impl Harness {
             .arg(dir.join("veyron.toml"))
             .env("XDG_RUNTIME_DIR", &dir)
             .env("RUST_LOG", "veyron=warn")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -164,6 +179,17 @@ impl Harness {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Send an action and return the compositor's answer, whatever it is.
+    fn try_action(&self, action: &str) -> Response {
+        veyron_ipc::request(
+            &self.control_socket,
+            &Request::Action {
+                action: action.to_string(),
+            },
+        )
+        .expect("the control socket answers")
     }
 
     fn action(&self, action: &str) {
@@ -243,6 +269,8 @@ struct ClientState {
     keyboard_focus: Option<ObjectId>,
     /// Serial of the last `wl_keyboard.enter`, needed to set a selection.
     keyboard_serial: Option<u32>,
+    /// `wl_pointer.button` events received (presses and releases).
+    pointer_buttons: usize,
     /// `ext_session_lock_v1.locked` arrived.
     locked: bool,
     /// Last `ext_session_lock_surface_v1.configure`: width, height.
@@ -476,6 +504,13 @@ impl Client {
             _file: file,
             path,
         }
+    }
+
+    /// Bind the seat's pointer so `wl_pointer.button` events are counted.
+    fn pointer(&mut self) -> WlPointer {
+        let pointer = self.seat.get_pointer(&self.qh, ());
+        self.roundtrip();
+        pointer
     }
 
     /// Bind the seat's keyboard so `wl_keyboard` enter/leave are tracked.
@@ -849,6 +884,21 @@ impl Dispatch<WlKeyboard, ()> for ClientState {
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlPointer,
+        event: wl_pointer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button { .. } = event {
+            state.pointer_buttons += 1;
         }
     }
 }
@@ -1939,5 +1989,227 @@ fn the_session_lock_takes_the_screen_and_the_keyboard() {
     app.wait_for("keyboard focus back on the window", |state| {
         state.keyboard_focus.as_ref() == Some(&window.surface.id())
     });
+    harness.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// The Larry sidebar
+// ---------------------------------------------------------------------------
+
+/// A stand-in for `larry agente`: answers the subscription with an empty
+/// snapshot and keeps every line it receives.
+#[cfg(feature = "larry")]
+struct FakeAgent {
+    path: PathBuf,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(feature = "larry")]
+impl FakeAgent {
+    fn start(test: &str) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("larry-it-{test}-{unique}.sock"));
+        let listener =
+            std::os::unix::net::UnixListener::bind(&path).expect("bind the fake agent socket");
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let kept = kept.clone();
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("clone the agent stream");
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        if line.contains("\"assinar\"") {
+                            let snapshot = "{\"tipo\":\"estado\",\"nivel\":\"verde\",\
+                                \"vereditos\":[],\"chat\":[],\"pendentes\":[],\
+                                \"modelo\":null,\"ocupado\":false}\n";
+                            let _ = writer.write_all(snapshot.as_bytes());
+                        }
+                        kept.lock().expect("agent lines").push(line);
+                    }
+                });
+            }
+        });
+        Self { path, lines }
+    }
+
+    fn received(&self, wanted: &serde_json::Value) -> bool {
+        self.lines.lock().expect("agent lines").iter().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .as_ref()
+                == Some(wanted)
+        })
+    }
+}
+
+#[cfg(feature = "larry")]
+impl Drop for FakeAgent {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(feature = "larry")]
+fn larry_harness(test: &str, agent: &FakeAgent) -> Harness {
+    Harness::start_with_env(
+        test,
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n",
+        &[
+            ("VEYRON_DEBUG_INPUT", std::ffi::OsStr::new("1")),
+            ("LARRY_SOCKET", agent.path.as_os_str()),
+        ],
+    )
+}
+
+#[cfg(feature = "larry")]
+fn larry_mode(harness: &Harness) -> Option<String> {
+    harness.state().larry
+}
+
+#[cfg(feature = "larry")]
+fn wait_for_larry(harness: &Harness, mode: &str) {
+    harness.wait_for_state(&format!("the sidebar to be {mode}"), |state| {
+        state.larry.as_deref() == Some(mode)
+    });
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn larry_hover_e_clique_fora() {
+    let agent = FakeAgent::start("hover");
+    let mut harness = larry_harness("larry-hover", &agent);
+    assert_eq!(larry_mode(&harness).as_deref(), Some("fechada"));
+
+    // The pointer resting on the handle opens the normal view.
+    harness.action("debug-pointer move 1279 400");
+    wait_for_larry(&harness, "normal");
+    // Let it slide out, then pin it with a click inside.
+    std::thread::sleep(Duration::from_millis(800));
+    harness.action("debug-pointer move 980 400");
+    harness.action("debug-pointer click");
+    harness.action("debug-pointer move 500 400");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        larry_mode(&harness).as_deref(),
+        Some("normal"),
+        "a pinned sidebar stays open with the pointer away"
+    );
+    harness.action("debug-pointer click");
+    wait_for_larry(&harness, "fechada");
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn clique_fora_fecha_e_nao_vaza() {
+    let agent = FakeAgent::start("leak");
+    let mut harness = larry_harness("larry-leak", &agent);
+    let mut app = Client::connect(&harness.wayland_socket);
+    let _pointer = app.pointer();
+    let _window = app.create_toplevel("below");
+    app.wait_for_configure();
+
+    // Opened by a shortcut (pinned): the click that closes it is its own.
+    harness.action("larry open");
+    wait_for_larry(&harness, "normal");
+    std::thread::sleep(Duration::from_millis(800));
+    harness.action("debug-pointer move 300 400");
+    harness.action("debug-pointer click");
+    wait_for_larry(&harness, "fechada");
+    app.roundtrip();
+    std::thread::sleep(Duration::from_millis(100));
+    app.roundtrip();
+    assert_eq!(
+        app.state.pointer_buttons, 0,
+        "the click that closed the pinned sidebar never reached the window"
+    );
+
+    // Opened by hovering: a click outside still reaches the window. A real
+    // pointer crosses the screen on its way to the edge, which re-arms the
+    // hover; the debug pointer jumps, so it moves once first.
+    harness.action("debug-pointer move 600 400");
+    harness.action("debug-pointer move 1279 400");
+    wait_for_larry(&harness, "normal");
+    harness.action("debug-pointer move 300 400");
+    harness.action("debug-pointer click");
+    app.wait_for("the click to reach the window", |state| {
+        state.pointer_buttons >= 2
+    });
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn larry_chat_manda() {
+    let agent = FakeAgent::start("chat");
+    let mut harness = larry_harness("larry-chat", &agent);
+    harness.action("larry chat");
+    wait_for_larry(&harness, "painel");
+    // The agent connects in the background; the message waits for it.
+    harness.action("debug-key text oi");
+    harness.action("debug-key enter");
+    let wanted = serde_json::json!({"tipo": "chat", "texto": "oi"});
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while !agent.received(&wanted) {
+        assert!(
+            Instant::now() < deadline,
+            "the agent never got the chat message: {:?}",
+            agent.lines.lock().expect("agent lines")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn bloqueio_esconde_a_barra() {
+    let agent = FakeAgent::start("lock");
+    let mut harness = larry_harness("larry-lock", &agent);
+    let mut locker = Client::connect(&harness.wayland_socket);
+    let manager = locker
+        .globals
+        .bind::<ExtSessionLockManagerV1, ClientState, ()>(&locker.qh, 1..=1, ())
+        .expect("ext_session_lock_manager_v1");
+    let lock = manager.lock(&locker.qh, ());
+    let surface = locker.compositor.create_surface(&locker.qh, ());
+    let lock_surface = lock.get_lock_surface(&surface, &locker._output, &locker.qh, ());
+    locker.wait_for("the lock surface's configure", |state| {
+        state.lock_configure.is_some()
+    });
+    let (width, height) = locker.state.lock_configure.expect("lock configure");
+    let buffer = locker.shm_buffer(width as i32, height as i32);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.damage(0, 0, width as i32, height as i32);
+    surface.commit();
+    locker.wait_for("the lock to be confirmed", |state| state.locked);
+
+    harness.action("larry chat");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        larry_mode(&harness).as_deref(),
+        Some("fechada"),
+        "the sidebar stays shut behind the lock screen"
+    );
+    assert!(
+        matches!(
+            harness.try_action("debug-key text x"),
+            Response::Error { .. }
+        ),
+        "the sidebar does not take keys while the screen is locked"
+    );
+
+    lock_surface.destroy();
+    lock.unlock_and_destroy();
+    locker.roundtrip();
     harness.shutdown();
 }

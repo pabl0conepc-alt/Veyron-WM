@@ -103,6 +103,7 @@ resvg = { version = "0.49", default-features = false, optional = true }
 workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
