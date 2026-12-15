@@ -226,6 +226,8 @@ pub struct Effects {
     pub toggle_launcher: bool,
     /// Open or close the snap layouts.
     pub snap_layouts: bool,
+    /// Open or close the task view.
+    pub task_view: bool,
     /// Open, close or switch the Larry sidebar.
     pub larry: Option<crate::action::LarryOp>,
     /// Open or fold Veyron's menu.
@@ -1338,6 +1340,7 @@ impl Wm {
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
             Action::SnapLayouts => effects.snap_layouts = true,
+            Action::TaskView => effects.task_view = true,
             Action::Larry { op } => effects.larry = Some(op),
             Action::ToggleMenu => effects.toggle_menu = true,
             Action::EditMenu => effects.edit_menu = true,
@@ -2756,9 +2759,12 @@ impl Wm {
 
     /// Focus the next (`delta > 0`) or previous visible window of the active
     /// workspace in draw order, wrapping around (alt-tab).
-    fn cycle_focus(&mut self, delta: i32) -> bool {
+    /// The windows of the active workspace in the order alt-tab steps
+    /// through them: every tiled window (the ones monocle and deck hide
+    /// too), then the floating layer.
+    pub fn cycle_order(&self) -> Vec<WindowId> {
         let workspace = self.active_output().active_workspace();
-        let order: Vec<WindowId> = if workspace.fullscreen.is_some() {
+        if workspace.fullscreen.is_some() {
             self.snapshot().windows().collect()
         } else {
             // Every tiled window, including the ones monocle and deck hide,
@@ -2775,7 +2781,11 @@ impl Wm {
                         .filter(|id| self.windows.contains_key(id)),
                 )
                 .collect()
-        };
+        }
+    }
+
+    fn cycle_focus(&mut self, delta: i32) -> bool {
+        let order = self.cycle_order();
         if order.len() < 2 || delta == 0 {
             return false;
         }

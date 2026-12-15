@@ -106,6 +106,7 @@ pub fn describe(action: &str, pt: bool) -> String {
             say("Open the app launcher", "Abrir o lançador de apps")
         }
         "snap-layouts" | "layouts" => say("Snap layouts", "Layouts de encaixe"),
+        "task-view" | "tasks" => say("Task view", "Visão de tarefas"),
         "menu" | "toggle-menu" | "dashboard" => say("Open the dashboard", "Abrir o painel"),
         "menu-edit" | "edit-menu" => say("Edit the menu", "Editar o menu"),
         "orb-menu" | "sphere-menu" => say("Open the sphere menu", "Abrir o menu da esfera"),

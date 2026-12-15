@@ -2272,9 +2272,11 @@ fn the_fluent_taskbar_keeps_tiled_windows_clear_of_the_bottom() {
     harness.action("launcher");
     harness.action("launcher");
     assert_eq!(harness.state().windows[0].rect, [12, 12, 620, 728]);
-    // So do the snap layouts.
+    // So do the snap layouts and the task view.
     harness.action("snap-layouts");
     harness.action("snap-layouts");
+    harness.action("task-view");
+    harness.action("task-view");
     // Snapping keeps the window clear of the taskbar too.
     harness.action("snap right");
     let state = harness.wait_for_state("the window to snap right", |state| {

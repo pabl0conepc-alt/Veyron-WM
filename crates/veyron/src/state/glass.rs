@@ -34,6 +34,7 @@ mod dock;
 mod launchpad;
 mod layouts;
 mod start;
+pub mod switcher;
 pub mod taskbar;
 mod tile;
 pub mod titlebar;
@@ -86,6 +87,8 @@ pub enum GlassOutput {
     Dock(Vec<String>),
     /// Close every window of this app (its app id).
     Quit(String),
+    /// Bring this window forward (its id).
+    FocusWindow(u64),
 }
 
 /// The menus of the bar, left to right.
@@ -225,6 +228,8 @@ pub struct Glass {
     centre: centre::Centre,
     /// The snap layouts (super+z).
     layouts: layouts::Layouts,
+    /// Alt-tab's strip and the task view.
+    switcher: switcher::Switcher,
 }
 
 impl Default for Glass {
@@ -274,12 +279,22 @@ impl Default for Glass {
             start: start::Start::default(),
             centre: centre::Centre::default(),
             layouts: layouts::Layouts::default(),
+            switcher: switcher::Switcher::default(),
         }
     }
 }
 
 fn pt() -> bool {
     crate::notify::portuguese()
+}
+
+fn switcher_output(output: switcher::SwitcherOutput) -> GlassOutput {
+    match output {
+        switcher::SwitcherOutput::Focus(id) => GlassOutput::FocusWindow(id),
+        switcher::SwitcherOutput::Workspace(index) => {
+            GlassOutput::Action(Action::Workspace { index: index + 1 })
+        }
+    }
 }
 
 fn start_output(output: start::StartOutput) -> GlassOutput {
@@ -400,6 +415,7 @@ impl Glass {
         self.start.restyle();
         self.centre.restyle();
         self.layouts.restyle();
+        self.switcher.restyle();
         self.launchpad.restyle(self.colors());
         self.launchpad_apps = usize::MAX;
     }
@@ -419,6 +435,7 @@ impl Glass {
         self.start.restyle();
         self.centre.restyle();
         self.layouts.restyle();
+        self.switcher.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -432,6 +449,7 @@ impl Glass {
         self.start.restyle();
         self.centre.restyle();
         self.layouts.restyle();
+        self.switcher.restyle();
         self.bar_dirty = true;
         self.menu_dirty = true;
         self.control_dirty = true;
@@ -734,6 +752,14 @@ impl Glass {
             origin: self.layouts.canvas_origin(),
         });
         changed |= self.layouts.prepare(&self.ink(), layouts_through);
+        self.switcher
+            .set_output(self.output.0, self.output.1, self.reserve());
+        changed |= self.switcher.tick(dt);
+        let switcher_through = self.backdrop.as_ref().map(|backdrop| Through {
+            backdrop,
+            origin: self.switcher.canvas_origin(),
+        });
+        changed |= self.switcher.prepare(&self.ink(), switcher_through);
         self.dock.prepare();
         let target = if self.open.is_some() { 100.0 } else { 0.0 };
         if !self.fade.is_settled(target, &FADE) {
@@ -771,6 +797,7 @@ impl Glass {
             || self.dock.moving(now)
             || self.launchpad.moving()
             || self.layouts.moving()
+            || self.switcher.moving()
             || (self.fluent()
                 && (self.start.moving()
                     || self.centre.moving()
@@ -937,6 +964,9 @@ impl Glass {
     }
 
     pub fn launchpad_open(&self) -> bool {
+        if self.switcher.mode() == Some(switcher::Mode::Grid) {
+            return true;
+        }
         if self.fluent() {
             return self.start.open;
         }
@@ -945,6 +975,9 @@ impl Glass {
 
     /// A key while the app grid is open.
     pub fn launchpad_key(&mut self, key: LaunchpadKey) -> Option<GlassOutput> {
+        if self.switcher.mode() == Some(switcher::Mode::Grid) {
+            return self.switcher.key(key).map(switcher_output);
+        }
         if self.fluent() {
             return self.start.key(key).map(start_output);
         }
@@ -1010,7 +1043,9 @@ impl Glass {
             || self.control.open
             || self.start.open
             || self.centre.open
-            || self.layouts.open;
+            || self.layouts.open
+            || self.switcher.mode().is_some();
+        self.switcher.close();
         self.layouts.set_open(false);
         self.start.set_open(false);
         self.centre.set_open(false);
@@ -1023,6 +1058,9 @@ impl Glass {
     pub fn pointer_moved(&mut self, point: Point<f64, Logical>, now: Instant) -> bool {
         if !self.enabled() {
             return false;
+        }
+        if self.switcher.mode().is_some() {
+            return self.switcher.pointer_moved(point);
         }
         if self.layouts.open {
             return self.layouts.pointer_moved(point);
@@ -1082,6 +1120,9 @@ impl Glass {
             return false;
         }
         let now = Instant::now();
+        if self.switcher.press(point) {
+            return true;
+        }
         if self.layouts.open {
             // A press outside closes them and goes no further.
             self.layouts.press(point);
@@ -1180,10 +1221,14 @@ impl Glass {
             || self.start.holding()
             || self.centre.holding()
             || self.layouts.holding()
+            || self.switcher.holding()
     }
 
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
+        if self.switcher.holding() {
+            return self.switcher.release(point).map(switcher_output);
+        }
         if self.layouts.holding() {
             return self
                 .layouts
@@ -1306,6 +1351,42 @@ impl Glass {
                 Some(GlassOutput::Quit(app))
             }
         }
+    }
+
+    /// Show the switcher in `mode` with the workspace's windows, `selected`
+    /// lit (alt-tab calls it again at each step).
+    pub fn show_switcher(
+        &mut self,
+        mode: switcher::Mode,
+        entries: Vec<switcher::Entry>,
+        selected: usize,
+    ) {
+        if self.switcher.mode() != Some(mode) {
+            self.close();
+            self.start.set_open(false);
+            self.centre.set_open(false);
+            self.layouts.set_open(false);
+            self.set_control(false, Instant::now());
+        }
+        let workspaces = (self.info.workspace, self.info.workspaces);
+        self.switcher.show(mode, entries, selected, workspaces);
+    }
+
+    pub fn switcher_mode(&self) -> Option<switcher::Mode> {
+        self.switcher.mode()
+    }
+
+    pub fn close_switcher(&mut self) {
+        self.switcher.close();
+    }
+
+    /// Where the switcher wants each window's live picture: its id, the
+    /// box on screen and the alpha.
+    pub fn thumbnails(&self) -> Vec<(u64, crate::ui::kit::Rect, f32)> {
+        if !self.enabled() {
+            return Vec::new();
+        }
+        self.switcher.thumbnails()
     }
 
     /// The `snap-layouts` action: open or close the grids of zones.
@@ -1759,7 +1840,8 @@ impl Glass {
         if !self.enabled() {
             return elements;
         }
-        // The snap layouts lie over everything.
+        // The switcher and the snap layouts lie over everything.
+        elements.extend(self.switcher.elements(renderer));
         elements.extend(self.layouts.elements(renderer));
         if self.fluent() {
             elements.extend(self.fluent_elements(renderer));

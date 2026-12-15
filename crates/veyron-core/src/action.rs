@@ -365,6 +365,10 @@ pub enum Action {
     /// Open or close the snap layouts: grids of zones to put the focused
     /// window in (the glass and Fluent shells).
     SnapLayouts,
+    /// Open or close the task view: the workspace's windows side by side
+    /// and the workspaces under them (glass and Fluent shells; elsewhere
+    /// the previous window gets the focus).
+    TaskView,
     /// Open or fold Veyron's menu (the dot in the top-left corner).
     ToggleMenu,
     /// Enter or leave the menu's edit mode (opening the menu).
@@ -665,6 +669,7 @@ impl Action {
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
             "snap-layouts" | "layouts" => without_argument(rest, Action::SnapLayouts),
+            "task-view" | "tasks" => without_argument(rest, Action::TaskView),
             "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
             "menu-edit" | "edit-menu" => without_argument(rest, Action::EditMenu),
             "orb-menu" | "sphere-menu" => without_argument(rest, Action::OrbMenu),
@@ -804,6 +809,7 @@ impl fmt::Display for Action {
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::SnapLayouts => f.write_str("snap-layouts"),
+            Action::TaskView => f.write_str("task-view"),
             Action::ToggleMenu => f.write_str("menu"),
             Action::EditMenu => f.write_str("menu-edit"),
             Action::OrbMenu => f.write_str("orb-menu"),
@@ -845,6 +851,7 @@ mod tests {
             Action::ToggleInfinite,
             Action::Launcher,
             Action::SnapLayouts,
+            Action::TaskView,
             Action::ToggleMenu,
             Action::Larry {
                 op: LarryOp::Toggle,

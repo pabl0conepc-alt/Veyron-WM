@@ -133,6 +133,12 @@ macro_rules! shell_elements {
                 .into_iter()
                 .map(|osd| ZoomElement::from(SceneElement::from(osd)))
                 .collect();
+            // The switcher's live window pictures, over its panel.
+            elements.extend(switcher_thumbnails(
+                renderer,
+                &$state.windows,
+                $state.glass.thumbnails(),
+            ));
             elements.extend($state.glass.elements(renderer, $now));
             elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
@@ -1631,6 +1637,15 @@ impl Veyron {
                         data.super_shift_tapped = true;
                     }
                 }
+                // Letting go of alt ends alt-tab: its strip goes.
+                #[cfg(feature = "orb-shell")]
+                if key_state != KeyState::Pressed
+                    && !modifiers.alt
+                    && data.glass.switcher_mode() == Some(glass::switcher::Mode::Strip)
+                {
+                    data.glass.close_switcher();
+                    data.needs_redraw = true;
+                }
                 // Only presses trigger bindings; releases are always forwarded
                 // so clients see matching key-up events.
                 if key_state != KeyState::Pressed {
@@ -2785,6 +2800,45 @@ impl Veyron {
         let theme_changed = effects.theme_changed;
         self.apply_effects(effects);
         self.announce(&action, theme_changed, layout_before, profile_before);
+        // Alt-tab in the glass shells: the strip of windows shows while alt
+        // is held, the window in focus lit.
+        #[cfg(feature = "orb-shell")]
+        if matches!(action, Action::FocusCycle { .. })
+            && self.glass.enabled()
+            && self.keyboard.modifier_state().alt
+        {
+            self.show_switcher(glass::switcher::Mode::Strip);
+        }
+    }
+
+    /// The windows of the active workspace for the switcher, in alt-tab's
+    /// order, and the one in focus.
+    #[cfg(feature = "orb-shell")]
+    fn show_switcher(&mut self, mode: glass::switcher::Mode) {
+        let order = self.wm.cycle_order();
+        let focused = self.wm.focused_window();
+        let selected = focused
+            .and_then(|id| order.iter().position(|window| *window == id))
+            .unwrap_or(0);
+        let entries = order
+            .into_iter()
+            .filter_map(|id| {
+                let window = self.wm.window(id)?;
+                let size = self
+                    .windows
+                    .get(&id)
+                    .map(|surface| surface.geometry().size)
+                    .map_or((800, 600), |size| (size.w, size.h));
+                Some(glass::switcher::Entry {
+                    id: id.0,
+                    title: window.title().to_string(),
+                    app: window.app_id().to_string(),
+                    size,
+                })
+            })
+            .collect();
+        self.glass.show_switcher(mode, entries, selected);
+        self.needs_redraw = true;
     }
 
     /// Tell the user what an action changed when it is not obvious on
@@ -2946,6 +3000,13 @@ impl Veyron {
                 }
             }
             Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
+            Some(glass::GlassOutput::FocusWindow(id)) => {
+                if self.wm.focus_window(WindowId(id)) {
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+                self.needs_redraw = true;
+            }
             Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
             Some(glass::GlassOutput::Dock(list)) => self.save_dock(&list),
             Some(glass::GlassOutput::Quit(app)) => {
@@ -3158,6 +3219,21 @@ impl Veyron {
         }
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+        if effects.task_view {
+            #[cfg(feature = "orb-shell")]
+            if self.glass.enabled() {
+                if self.glass.switcher_mode() == Some(glass::switcher::Mode::Grid) {
+                    self.glass.close_switcher();
+                    self.needs_redraw = true;
+                } else {
+                    self.show_switcher(glass::switcher::Mode::Grid);
+                }
+            } else {
+                self.apply_action(Action::FocusPrevious);
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            self.apply_action(Action::FocusPrevious);
         }
         if effects.snap_layouts {
             #[cfg(feature = "orb-shell")]
@@ -4392,6 +4468,48 @@ impl Chrome {
         let _ = placement;
         0
     }
+}
+
+/// Each window the switcher shows, drawn live and scaled into its box.
+#[cfg(feature = "orb-shell")]
+fn switcher_thumbnails(
+    renderer: &mut GlesRenderer,
+    windows: &HashMap<WindowId, Window>,
+    thumbnails: Vec<(u64, crate::ui::kit::Rect, f32)>,
+) -> Vec<ZoomElement> {
+    let mut elements = Vec::new();
+    for (id, rect, alpha) in thumbnails {
+        let Some(window) = windows.get(&WindowId(id)) else {
+            continue;
+        };
+        let Some(toplevel) = window.toplevel() else {
+            continue;
+        };
+        let geometry = window.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            continue;
+        }
+        let scale = f64::from(rect.w) / f64::from(geometry.size.w);
+        // The window's own shadow and borders sit outside its geometry.
+        let location = Point::<f64, smithay::utils::Physical>::from((
+            f64::from(rect.x) - f64::from(geometry.loc.x) * scale,
+            f64::from(rect.y) - f64::from(geometry.loc.y) * scale,
+        ))
+        .to_i32_round();
+        elements.extend(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                toplevel.wl_surface(),
+                location,
+                Scale::from(scale),
+                alpha,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(|element| ZoomElement::from(SceneElement::from(element))),
+        );
+    }
+    elements
 }
 
 /// The lock screen: only the lock client's surface, at the output origin.
