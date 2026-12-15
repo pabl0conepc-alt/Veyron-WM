@@ -263,6 +263,10 @@ impl Veyron {
             larry: Some(self.larry.modo_nome().to_string()),
             #[cfg(not(feature = "larry"))]
             larry: None,
+            #[cfg(feature = "larry")]
+            pet: Some(self.larry.pet_nome().to_string()),
+            #[cfg(not(feature = "larry"))]
+            pet: None,
         }
     }
 

@@ -44,6 +44,8 @@ pub enum LarryOp {
     /// Open the wide panel on the chat tab.
     Chat,
     Close,
+    /// The pet cow (`larry pet [guardar|soltar]`).
+    Pet(PetAcao),
 }
 
 impl fmt::Display for LarryOp {
@@ -53,8 +55,21 @@ impl fmt::Display for LarryOp {
             LarryOp::Open => "open",
             LarryOp::Chat => "chat",
             LarryOp::Close => "close",
+            LarryOp::Pet(PetAcao::Alternar) => "pet",
+            LarryOp::Pet(PetAcao::Guardar) => "pet guardar",
+            LarryOp::Pet(PetAcao::Soltar) => "pet soltar",
         })
     }
+}
+
+/// What `larry pet` does to the cow: bare `pet` toggles, `guardar` stores
+/// her in the sidebar handle, `soltar` lets her out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PetAcao {
+    Alternar,
+    Guardar,
+    Soltar,
 }
 
 /// Output volume (`volume up`, `volume down`, `volume mute`): the step and
@@ -626,9 +641,12 @@ impl Action {
                     "open" | "show" => LarryOp::Open,
                     "chat" => LarryOp::Chat,
                     "close" | "hide" => LarryOp::Close,
+                    "pet" => LarryOp::Pet(PetAcao::Alternar),
+                    "pet guardar" | "pet esconder" => LarryOp::Pet(PetAcao::Guardar),
+                    "pet soltar" | "pet mostrar" => LarryOp::Pet(PetAcao::Soltar),
                     _ => {
                         return Err(ActionParseError::new(
-                            "larry takes toggle, open, chat or close",
+                            "larry takes toggle, open, chat, close or pet [guardar|soltar]",
                         ))
                     }
                 },
@@ -828,6 +846,15 @@ mod tests {
             Action::Larry { op: LarryOp::Open },
             Action::Larry { op: LarryOp::Chat },
             Action::Larry { op: LarryOp::Close },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Alternar),
+            },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Guardar),
+            },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Soltar),
+            },
             Action::EditMenu,
             Action::OrbMenu,
             Action::WallpaperPicker,

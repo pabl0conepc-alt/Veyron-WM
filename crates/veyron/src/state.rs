@@ -1155,13 +1155,23 @@ impl Veyron {
         // fullscreen window.
         #[cfg(feature = "larry")]
         {
-            let hide = self.lock.is_locked() || {
+            let fullscreen = {
                 let snapshot = self.wm.snapshot();
                 snapshot
                     .focused
                     .is_some_and(|id| snapshot.is_fullscreen(id))
             };
-            self.larry.esconder(hide, now);
+            let por = if self.lock.is_locked() {
+                larry::EsconderPor::Bloqueio
+            } else if fullscreen {
+                larry::EsconderPor::TelaCheia
+            } else {
+                larry::EsconderPor::Nada
+            };
+            self.larry.esconder(por, now);
+            // The cow walks on top of the dock, not behind it.
+            #[cfg(feature = "orb-shell")]
+            self.larry.set_reserva_baixo(self.glass.reserve().1);
             if self.larry.tick(now) {
                 self.needs_redraw = true;
             }
@@ -2018,6 +2028,18 @@ impl Veyron {
             if state == ButtonState::Released && self.larry_button == Some(button) {
                 self.larry_button = None;
                 self.larry.release(self.pointer_location, Instant::now());
+                self.needs_redraw = true;
+                return;
+            }
+            // The left button holds the pet cow: drag her, throw her.
+            if state == ButtonState::Pressed
+                && button == BTN_LEFT
+                && self.grab.is_none()
+                && self.pan_from.is_none()
+                && !self.lock.is_locked()
+                && self.larry.press_pet(self.pointer_location, Instant::now())
+            {
+                self.larry_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }

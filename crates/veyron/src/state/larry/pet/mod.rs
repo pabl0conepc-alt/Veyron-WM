@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod desenho;
 mod falas;
 mod fisica;
 mod vaca;
@@ -246,6 +247,9 @@ impl Pet {
 
     /// Onde fica o chão (acima da doca, por exemplo).
     pub fn set_chao(&mut self, y: f64) {
+        if self.chao == Some(y) {
+            return;
+        }
         self.chao = Some(y);
         self.reposicionar();
     }
@@ -799,14 +803,19 @@ impl Pet {
     }
 
     fn mudou(&mut self) -> bool {
-        let marca: Marca = (
-            self.corpo.pos.0.round() as i64,
-            self.corpo.pos.1.round() as i64,
-            format!("{:?}", self.pose()),
-            self.digitados().min(10_000),
-            self.visivel(),
-            self.virada,
-        );
+        // Escondida, nada aparece: nada muda na tela.
+        let marca: Marca = if !self.visivel() {
+            (0, 0, String::new(), 0, false, false)
+        } else {
+            (
+                self.corpo.pos.0.round() as i64,
+                self.corpo.pos.1.round() as i64,
+                format!("{:?}", self.pose()),
+                self.digitados().min(10_000),
+                self.visivel(),
+                self.virada,
+            )
+        };
         let mudou = self.marca.as_ref() != Some(&marca);
         self.marca = Some(marca);
         mudou

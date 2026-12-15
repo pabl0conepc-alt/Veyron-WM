@@ -2148,6 +2148,44 @@ fn clique_fora_fecha_e_nao_vaza() {
 }
 
 #[cfg(feature = "larry")]
+fn wait_for_pet(harness: &Harness, estado: &str) {
+    harness.wait_for_state(&format!("the pet to be {estado}"), |state| {
+        state.pet.as_deref() == Some(estado)
+    });
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn pet_clique_reclama_e_arrasto() {
+    let agent = FakeAgent::start("pet");
+    let mut harness = larry_harness("larry-pet", &agent);
+    // Let her out again: she lands 30 px from the right edge, on the floor
+    // (no dock here), and walks 40 px/s. The click aims at the middle of
+    // her legs' row ("||----w"), which stays under it for over half a
+    // second whichever way she walks.
+    harness.action("larry pet guardar");
+    wait_for_pet(&harness, "guardada");
+    harness.action("larry pet soltar");
+    let x = 1280.0 - 17.0 * 9.0 - 30.0 + 8.5 * 9.0;
+    let y = 800.0 - 5.0 * 18.0 + 3.5 * 18.0;
+    harness.action(&format!("debug-pointer move {x} {y}"));
+    harness.action("debug-pointer click");
+    wait_for_pet(&harness, "fala");
+
+    // Talking, she stands still: hold her and drag.
+    harness.action("debug-pointer press");
+    harness.action(&format!("debug-pointer move {} {}", x + 30.0, y - 40.0));
+    harness.action(&format!("debug-pointer move {} {}", x + 60.0, y - 80.0));
+    wait_for_pet(&harness, "pendurada");
+    harness.action("debug-pointer release");
+    wait_for_pet(&harness, "voando");
+
+    harness.action("larry pet guardar");
+    wait_for_pet(&harness, "guardada");
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
 #[test]
 fn larry_chat_manda() {
     let agent = FakeAgent::start("chat");

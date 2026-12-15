@@ -47,7 +47,7 @@ pub mod window;
 pub mod wm;
 
 pub use action::{
-    Action, ActionParseError, Direction, LarryOp, ResizeAxis, ThemeOp, VolumeOp, ZoomOp,
+    Action, ActionParseError, Direction, LarryOp, PetAcao, ResizeAxis, ThemeOp, VolumeOp, ZoomOp,
 };
 pub use camera::Camera;
 pub use config::{

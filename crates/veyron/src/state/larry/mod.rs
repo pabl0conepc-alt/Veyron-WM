@@ -12,6 +12,8 @@ mod desenho;
 mod layout;
 mod pet;
 
+pub use pet::EsconderPor;
+
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::input::keyboard::{Keysym, ModifiersState};
 use smithay::utils::{Logical, Point};
 use veyron_core::motion::{Spring, SpringConfig};
-use veyron_core::{LarryOp, Palette};
+use veyron_core::{LarryOp, Palette, PetAcao};
 
 use super::menu::empty_buffer;
 use super::orb::{push, upload};
@@ -192,6 +194,14 @@ pub struct Larry {
     escondida: bool,
     /// Por onde o texto colado (ctrl+v) volta ao laço de eventos.
     colar_tx: Option<calloop::channel::Sender<String>>,
+    /// A vaca do cowsay que passeia pela tela.
+    pet: pet::Pet,
+    pet_buf: MemoryRenderBuffer,
+    pet_tam: (i32, i32),
+    /// Onde o quadro da vaca fica em relação à origem dela.
+    pet_desloca: (f64, f64),
+    /// O botão apertado na vaca.
+    pet_segura: bool,
 }
 
 impl Default for Larry {
@@ -239,6 +249,11 @@ impl Default for Larry {
             alerta: None,
             escondida: false,
             colar_tx: None,
+            pet: pet::Pet::new(),
+            pet_buf: empty_buffer(),
+            pet_tam: (1, 1),
+            pet_desloca: (0.0, 0.0),
+            pet_segura: false,
         }
     }
 }
@@ -387,8 +402,11 @@ impl Larry {
     }
 
     /// Esconde tudo (tela bloqueada, tela cheia), fechando o que estiver
-    /// aberto; `false` traz a alça de volta.
-    pub fn esconder(&mut self, sim: bool, now: Instant) {
+    /// aberto; `Nada` traz a alça de volta. Em tela cheia a vaca ainda
+    /// aparece por cima para avisar de risco.
+    pub fn esconder(&mut self, por: EsconderPor, now: Instant) {
+        self.pet.esconder(por, now);
+        let sim = por != EsconderPor::Nada;
         if sim == self.escondida {
             return;
         }
@@ -403,7 +421,13 @@ impl Larry {
 
     /// O ponto cai na alça ou na peça visível: a janela embaixo não o vê.
     pub fn cobre(&self, p: Point<f64, Logical>) -> bool {
-        if self.escondida || self.saida.0 <= 0 {
+        if self.saida.0 <= 0 {
+            return false;
+        }
+        if self.pet_segura || self.pet.cobre(p) {
+            return true;
+        }
+        if self.escondida {
             return false;
         }
         let ponto = (p.x, p.y);
@@ -454,6 +478,12 @@ impl Larry {
             }
             agente::DoAgente::Evento(v) => {
                 let mudou = self.dados.evento(&v);
+                if mudou == dados::Mudou::Lista && v["tipo"] == "veredito" {
+                    if let Some(r) = self.dados.vereditos.first() {
+                        let achado = r.achados.first().map(|a| a.titulo.as_str());
+                        self.pet.veredito(r.nivel, &r.nome, achado, r.recusado, now);
+                    }
+                }
                 let risco = self
                     .dados
                     .vereditos
@@ -549,6 +579,7 @@ impl Larry {
 
     pub fn set_output(&mut self, w: i32, h: i32) {
         self.saida = (w, h);
+        self.pet.set_output(w, h);
         self.marcar_conteudo();
     }
 
@@ -621,6 +652,16 @@ impl Larry {
 
     /// Uma ação vinda de um atalho ou do `veyronctl`.
     pub fn acao(&mut self, op: LarryOp, now: Instant) {
+        if let LarryOp::Pet(a) = op {
+            let op = match a {
+                PetAcao::Alternar => pet::PetOp::Alternar,
+                PetAcao::Guardar => pet::PetOp::Guardar,
+                PetAcao::Soltar => pet::PetOp::Soltar,
+            };
+            self.pet.acao(op, now);
+            self.pet_segura = false;
+            return;
+        }
         if self.escondida {
             return;
         }
@@ -632,7 +673,34 @@ impl Larry {
                 self.ir_aba(Aba::Chat);
             }
             LarryOp::Close => self.fechar(now),
+            LarryOp::Pet(_) => {}
         }
+    }
+
+    /// O que a vaca está fazendo, como o `veyronctl state` mostra.
+    pub fn pet_nome(&self) -> &'static str {
+        self.pet.estado().nome()
+    }
+
+    /// A faixa de baixo que a doca ocupa: a vaca anda em cima dela.
+    pub fn set_reserva_baixo(&mut self, px: i32) {
+        if self.saida.1 > 0 {
+            self.pet.set_chao(f64::from(self.saida.1 - px.max(0)));
+        }
+    }
+
+    /// Um clique de botão esquerdo na vaca (fora da barra e da alça):
+    /// `true` se é dela, e o botão solto vai para ela também.
+    pub fn press_pet(&mut self, p: Point<f64, Logical>, now: Instant) -> bool {
+        let ponto = (p.x, p.y);
+        if !self.escondida
+            && (self.alca_rect().contem(ponto)
+                || (self.visivel() && self.peca_rect().contem(ponto)))
+        {
+            return false;
+        }
+        self.pet_segura = self.pet.press(p, now);
+        self.pet_segura
     }
 
     /// Um clique num pedaço da vista.
@@ -727,8 +795,13 @@ impl Larry {
 
     /// O mouse andou. `true` se está na barra ou na alça.
     pub fn pointer_moved(&mut self, p: Point<f64, Logical>, now: Instant) -> bool {
+        if self.pet_segura {
+            self.pet.pointer_moved(p, now);
+            return true;
+        }
+        let na_vaca = self.pet.pointer_moved(p, now);
         if self.escondida {
-            return false;
+            return na_vaca;
         }
         let ponto = (p.x, p.y);
         let na_alca = self.alca_rect().contem(ponto);
@@ -742,7 +815,7 @@ impl Larry {
                 self.hover_desde = None;
                 self.armado = true;
             }
-            return na_alca || (self.visivel() && self.peca_rect().contem(ponto));
+            return na_vaca || na_alca || (self.visivel() && self.peca_rect().contem(ponto));
         }
         let dentro = na_alca || self.peca_rect().contem(ponto);
         if dentro {
@@ -803,7 +876,11 @@ impl Larry {
     }
 
     /// O botão solto: `true` se o clique tinha sido da barra.
-    pub fn release(&mut self, _p: Point<f64, Logical>, _now: Instant) -> bool {
+    pub fn release(&mut self, p: Point<f64, Logical>, now: Instant) -> bool {
+        if std::mem::take(&mut self.pet_segura) {
+            self.pet.set_alca(self.alca_rect());
+            return self.pet.release(p, now);
+        }
         std::mem::take(&mut self.segurando)
     }
 
@@ -913,12 +990,24 @@ impl Larry {
             }
         }
         let alca_mexeu = self.tick_alca(now);
+        let pet_mexeu = self.tick_pet(now);
         if self.sujo && self.saida.0 > 0 && self.visivel() {
             self.redesenhar();
             self.sujo = false;
             return true;
         }
-        alca_mexeu || antes != (self.modo, self.abertura.position())
+        pet_mexeu || alca_mexeu || antes != (self.modo, self.abertura.position())
+    }
+
+    /// Anda a vaca e redesenha o quadro dela quando muda.
+    fn tick_pet(&mut self, now: Instant) -> bool {
+        if !self.pet.tick(now) {
+            return false;
+        }
+        let d = pet::desenho::desenhar(&self.pet.celulas(), self.pet.inclinacao(), &self.cores);
+        self.pet_desloca = d.desloca;
+        upload(&mut self.pet_buf, &mut self.pet_tam, &d.canvas);
+        true
     }
 
     /// A largura da alça e o pulso do alerta; redesenha quando mudam.
@@ -996,6 +1085,13 @@ impl Larry {
 
     /// Quando acordar de novo sem nenhum evento.
     pub fn next_wake(&self, now: Instant) -> Option<Duration> {
+        match (self.next_wake_barra(now), self.pet.next_wake(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn next_wake_barra(&self, now: Instant) -> Option<Duration> {
         let alca_alvo = if self.sobre_alca {
             ALCA_PERTO
         } else {
@@ -1028,16 +1124,39 @@ impl Larry {
         None
     }
 
-    /// O que desenhar, da frente para trás: a alça e a peça.
+    /// O que desenhar, da frente para trás: a alça, a peça e a vaca.
     pub fn elements(&self, renderer: &mut GlesRenderer, _now: Instant) -> Vec<ZoomElement> {
         let mut elements = Vec::new();
-        if self.saida.0 <= 0 || self.escondida {
+        if self.saida.0 <= 0 {
             return elements;
         }
+        if !self.escondida {
+            self.elements_barra(renderer, &mut elements);
+        }
+        if !self.pet.celulas().is_empty() {
+            let (ox, oy) = self.pet.origem();
+            let canto = Point::from((
+                (ox + self.pet_desloca.0).round(),
+                (oy + self.pet_desloca.1).round(),
+            ));
+            push(
+                &mut elements,
+                renderer,
+                &self.pet_buf,
+                canto,
+                1.0,
+                canto,
+                (1.0, 1.0),
+            );
+        }
+        elements
+    }
+
+    fn elements_barra(&self, renderer: &mut GlesRenderer, elements: &mut Vec<ZoomElement>) {
         let a = self.alca_rect();
         let canto = Point::from((a.x, a.y));
         push(
-            &mut elements,
+            elements,
             renderer,
             &self.alca_buf,
             canto,
@@ -1049,7 +1168,7 @@ impl Larry {
             let p = self.peca_rect();
             let canto = Point::from((p.x, p.y - f64::from(desenho::CONCAVO)));
             push(
-                &mut elements,
+                elements,
                 renderer,
                 &self.peca_buf,
                 canto,
@@ -1058,7 +1177,6 @@ impl Larry {
                 (1.0, 1.0),
             );
         }
-        elements
     }
 }
 
@@ -1496,17 +1614,17 @@ mod tests {
     fn escondida_nao_abre_nem_pega_clique() {
         let (mut l, _) = barra();
         let t = Instant::now();
-        l.esconder(true, t);
+        l.esconder(EsconderPor::TelaCheia, t);
         l.acao(LarryOp::Chat, t);
         assert_eq!(l.modo(), Modo::Fechada);
         assert_eq!(l.press(pt((1365.0, 384.0)), t), Toque::Fora);
         assert!(!l.cobre(pt((1365.0, 384.0))));
-        l.esconder(false, t);
+        l.esconder(EsconderPor::Nada, t);
         assert!(l.cobre(pt((1365.0, 384.0))), "a alça volta");
         l.acao(LarryOp::Chat, t);
         assert_eq!(l.modo(), Modo::Painel);
         // Esconder fecha o que estava aberto.
-        l.esconder(true, t);
+        l.esconder(EsconderPor::TelaCheia, t);
         assert_eq!(l.modo(), Modo::Fechada);
         assert!(!l.quer_teclado());
     }
@@ -1516,7 +1634,7 @@ mod tests {
         let (mut l, _) = barra();
         let t = Instant::now();
         l.alerta = Some(t);
-        l.esconder(true, t);
+        l.esconder(EsconderPor::TelaCheia, t);
         for i in 1..=40 {
             l.tick(ms(t, i * 16));
         }
