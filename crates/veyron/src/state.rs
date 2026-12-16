@@ -3033,6 +3033,77 @@ impl Veyron {
     #[cfg(not(feature = "wallpaper"))]
     fn save_wallpaper(&mut self, _path: &std::path::Path) {}
 
+    /// Apply, cycle, undo or save a rice on the configuration file, then
+    /// reload it and say what happened.
+    #[cfg(feature = "rice")]
+    fn run_rice(&mut self, op: veyron_core::RiceOp) {
+        use veyron_core::{rice, RiceOp};
+        let pt = crate::notify::portuguese();
+        let path = self.config_path.clone();
+        let apply = |found: Option<rice::RiceInfo>, wanted: &str| {
+            let found = found.ok_or_else(|| rice::RiceError::NotFound(wanted.to_string()))?;
+            rice::apply_rice(&path, &found)?;
+            let title = if pt {
+                format!("Rice “{}” aplicado", found.name)
+            } else {
+                format!("Rice “{}” applied", found.name)
+            };
+            let body = if pt {
+                "Para voltar: veyronctl rice undo"
+            } else {
+                "To go back: veyronctl rice undo"
+            };
+            Ok::<_, rice::RiceError>((title, Some(body.to_string())))
+        };
+        let outcome = match op {
+            RiceOp::Apply { name } => apply(rice::find(&name), &name),
+            RiceOp::Next => apply(rice::next(), "next"),
+            RiceOp::Random => apply(rice::random(), "random"),
+            RiceOp::Undo => rice::undo(&path).map(|()| {
+                let title = if pt {
+                    "Visual anterior de volta"
+                } else {
+                    "Previous look restored"
+                };
+                (title.to_string(), None)
+            }),
+            RiceOp::Save { name } => rice::save(&path, &name, "").map(|saved| {
+                let title = if pt {
+                    format!("Rice “{}” salvo", saved.name)
+                } else {
+                    format!("Rice “{}” saved", saved.name)
+                };
+                (title, saved.dir.map(|dir| dir.display().to_string()))
+            }),
+        };
+        match outcome {
+            Ok((title, body)) => {
+                self.own_write = true;
+                self.reload_config();
+                // Already read: the file watcher need not read it again.
+                #[cfg(feature = "config-watch")]
+                {
+                    self.config_stamp = config_stamp(&self.config_path, &self.wm.config().sources);
+                }
+                self.notify(&title, body.as_deref());
+            }
+            Err(error) => {
+                tracing::warn!(%error, "rice");
+                let title = if pt {
+                    "Rice não aplicado"
+                } else {
+                    "Rice not applied"
+                };
+                self.notify(title, Some(&error.to_string()));
+            }
+        }
+    }
+
+    #[cfg(not(feature = "rice"))]
+    fn run_rice(&mut self, _op: veyron_core::RiceOp) {
+        tracing::debug!("rices are not part of this build");
+    }
+
     /// Apply `[menu]` to the menu (and, in the full edition, the sphere that
     /// hosts it).
     fn configure_shell(&mut self, config: veyron_core::MenuConfig) {
@@ -3383,6 +3454,9 @@ impl Veyron {
             }
             #[cfg(not(feature = "orb-shell"))]
             tracing::debug!("snap layouts belong to the glass shells");
+        }
+        if let Some(op) = effects.rice.clone() {
+            self.run_rice(op);
         }
         if let Some(path) = effects.wallpaper.clone() {
             let path = veyron_core::WallpaperConfig {

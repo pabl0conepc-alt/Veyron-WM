@@ -10,6 +10,7 @@
 mod actions;
 mod catalog;
 mod icon_themes;
+mod snapshot;
 mod store;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -308,13 +309,126 @@ fn preset_cards(store: &Store, lang: Lang) -> Vec<PresetCard> {
                 .unwrap_or(12);
             PresetCard {
                 name: preset.name.into(),
+                tag: "".into(),
                 about: lang.pick(preset.about).into(),
                 active,
                 radius,
                 colours: theme(&trial, None),
+                picture: slint::Image::default(),
+                has_picture: false,
             }
         })
+        .chain(rice_cards(store, lang))
         .collect()
+}
+
+/// A card for every rice, in the colours it would give; after the presets.
+fn rice_cards(store: &Store, lang: Lang) -> Vec<PresetCard> {
+    let current = veyron_core::rice::current();
+    veyron_core::rice::list()
+        .into_iter()
+        .filter_map(|rice| {
+            let text = rice_text(&rice)?;
+            let (merged, _) =
+                veyron_core::rice::overlay(&store.text(), &text, rice.dir.as_deref()).ok()?;
+            let trial = Store::from_str(store.path(), &merged).ok()?;
+            let radius = match trial.get(&["theme", "corner_radius"]) {
+                Some(Setting::Int(radius)) => radius as i32,
+                _ => 12,
+            };
+            let about = match lang {
+                Lang::Pt if !rice.description_pt.is_empty() => &rice.description_pt,
+                _ => &rice.description,
+            };
+            let picture = rice_picture(&rice, &trial);
+            Some(PresetCard {
+                name: rice.name.clone().into(),
+                tag: "Rice".into(),
+                about: about.clone().into(),
+                active: current.as_deref() == Some(rice.slug.as_str()),
+                radius,
+                colours: theme(&trial, None),
+                has_picture: picture.is_some(),
+                picture: picture.unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// The picture on a rice's card: the built-in ones carry theirs (drawn by
+/// the compositor's shader at the rice's colours); one on disk shows its
+/// `preview.png` or `preview.jpg`, else its wallpaper picture. Decoded once.
+fn rice_picture(rice: &veyron_core::rice::RiceInfo, trial: &Store) -> Option<slint::Image> {
+    const BUILT_IN: [(&str, &[u8]); 6] = [
+        (
+            "veyron-noir",
+            include_bytes!("../assets/rices/veyron-noir.jpg"),
+        ),
+        ("glass-dia", include_bytes!("../assets/rices/glass-dia.jpg")),
+        (
+            "fluent-noite",
+            include_bytes!("../assets/rices/fluent-noite.jpg"),
+        ),
+        ("neon", include_bytes!("../assets/rices/neon.jpg")),
+        ("gruvbox", include_bytes!("../assets/rices/gruvbox.jpg")),
+        ("rose-pine", include_bytes!("../assets/rices/rose-pine.jpg")),
+    ];
+    thread_local! {
+        static PICTURES: RefCell<std::collections::HashMap<String, Option<slint::Image>>> =
+            RefCell::default();
+    }
+    let source: Option<(String, Vec<u8>)> = match &rice.dir {
+        None => BUILT_IN
+            .iter()
+            .find(|(slug, _)| *slug == rice.slug)
+            .map(|(slug, bytes)| (format!("builtin:{slug}"), bytes.to_vec())),
+        Some(dir) => {
+            let wallpaper = match trial.get(&["wallpaper", "image"]) {
+                Some(Setting::Text(path)) if !path.is_empty() => Some(PathBuf::from(path)),
+                _ => None,
+            };
+            ["preview.png", "preview.jpg"]
+                .iter()
+                .map(|name| dir.join(name))
+                .chain(wallpaper)
+                .find(|path| path.is_file())
+                .and_then(|path| {
+                    // Pictures past 40 MB are not worth the wait.
+                    let small = std::fs::metadata(&path).ok()?.len() < 40 << 20;
+                    let key = path.display().to_string();
+                    let cached = PICTURES.with(|cache| cache.borrow().contains_key(&key));
+                    if cached || !small {
+                        return Some((key, Vec::new()));
+                    }
+                    Some((key, std::fs::read(&path).ok()?))
+                })
+        }
+    };
+    let (key, bytes) = source?;
+    PICTURES.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let picture = image::load_from_memory(&bytes)
+                    .ok()?
+                    .thumbnail(320, 180)
+                    .to_rgba8();
+                let (width, height) = picture.dimensions();
+                Some(slint::Image::from_rgba8(
+                    slint::SharedPixelBuffer::clone_from_slice(picture.as_raw(), width, height),
+                ))
+            })
+            .clone()
+    })
+}
+
+/// The `rice.toml` of a rice, built in or on disk.
+fn rice_text(rice: &veyron_core::rice::RiceInfo) -> Option<String> {
+    match &rice.dir {
+        Some(dir) => std::fs::read_to_string(dir.join("rice.toml")).ok(),
+        None => veyron_core::rice::builtin_text(&rice.slug).map(str::to_string),
+    }
 }
 
 /// The window colours: the Material You scheme the configuration describes.
@@ -573,6 +687,14 @@ fn refresh(app: &App, state: &Shared) {
         }
     };
     app.set_list_mode(mode);
+    app.set_rice_undo_label(
+        if mode == 4 && veyron_core::rice::state_dir().join("undo.toml").is_file() {
+            lang.pick(("Undo the last rice", "Desfazer o último rice"))
+                .into()
+        } else {
+            "".into()
+        },
+    );
     app.set_presets(ModelRc::new(VecModel::from(if mode == 4 {
         preset_cards(&state.store, lang)
     } else {
@@ -858,6 +980,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lang,
         icon_themes: std::cell::OnceCell::new(),
     }));
+    let snapshot = std::env::var_os("VEYRON_SETTINGS_SNAPSHOT").map(PathBuf::from);
+    let snapshot_window = match snapshot {
+        Some(_) => Some(snapshot::install()?),
+        None => None,
+    };
     let app = App::new()?;
     app.set_logo(logo());
 
@@ -1221,11 +1348,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     on!(on_preset_applied, |app, state, index| {
-        let Some(preset) = PRESETS.get(index.max(0) as usize) else {
+        let index = index.max(0) as usize;
+        if index >= PRESETS.len() {
+            let Some(rice) = veyron_core::rice::list()
+                .into_iter()
+                .nth(index - PRESETS.len())
+            else {
+                return;
+            };
+            let lang = state.lang;
+            let path = state.store.path().to_path_buf();
+            match veyron_core::rice::apply_rice(&path, &rice)
+                .map_err(|error| error.to_string())
+                .and_then(|_| Store::load(&path))
+            {
+                Ok(store) => {
+                    state.store = store;
+                    let status = match lang {
+                        Lang::Pt => format!(
+                            "Rice “{}” aplicado. Desfazer volta o visual de antes.",
+                            rice.name
+                        ),
+                        Lang::En => format!(
+                            "Rice “{}” applied. Undo puts the earlier look back.",
+                            rice.name
+                        ),
+                    };
+                    app.set_status(status.into());
+                    app.set_status_error(false);
+                }
+                Err(error) => {
+                    app.set_status(error.into());
+                    app.set_status_error(true);
+                }
+            }
+            refresh(&app, state);
+            return;
+        }
+        let Some(preset) = PRESETS.get(index) else {
             return;
         };
         apply_preset(&mut state.store, preset);
         commit(&app, state);
+    });
+
+    on!(on_rice_undone, |app, state| {
+        let path = state.store.path().to_path_buf();
+        match veyron_core::rice::undo(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|()| Store::load(&path))
+        {
+            Ok(store) => {
+                state.store = store;
+                app.set_status(
+                    state
+                        .lang
+                        .pick(("The earlier look is back.", "O visual de antes voltou."))
+                        .into(),
+                );
+                app.set_status_error(false);
+            }
+            Err(error) => {
+                app.set_status(error.into());
+                app.set_status_error(true);
+            }
+        }
+        refresh(&app, state);
     });
 
     on!(on_icon_theme_picked, |app, state, index| {
@@ -1325,6 +1513,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
 
+    if let (Some(path), Some(window)) = (snapshot, snapshot_window) {
+        app.show()?;
+        return snapshot::save(&window, &path);
+    }
     app.run()?;
     Ok(())
 }

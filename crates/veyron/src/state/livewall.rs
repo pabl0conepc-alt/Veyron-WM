@@ -1150,6 +1150,35 @@ mod tests {
             }
             save(name, &sheet, height * 2);
         }
+        // A card picture for every built-in rice, in its own colours
+        // (crates/veyron-settings/assets/rices/).
+        #[cfg(feature = "rice")]
+        for (slug, text) in veyron_core::rice::BUILTIN {
+            let (merged, _) = veyron_core::rice::overlay("", text, None).expect("rice");
+            let config = veyron_core::Config::from_toml_str(&merged).expect("config");
+            let (width, height) = (320, 180);
+            let mut live = LiveWall::default();
+            live.set_output(width, height);
+            live.restyle(&config.theme.palette());
+            live.configure(&WallpaperConfig {
+                pause_on_battery: false,
+                ..config.wallpaper.clone()
+            });
+            live.shader.as_mut().expect("a rice with a shader").time = 40.0;
+            let elements = live.elements(&mut renderer, [0.0, 1.0]);
+            let size = smithay::utils::Size::<i32, Physical>::from((width, height));
+            let pixels =
+                super::super::screencopy::capture(&mut renderer, size, &elements, [0.0; 4])
+                    .expect("capture");
+            image::save_buffer(
+                std::path::PathBuf::from(&dir).join(format!("rice-{slug}.png")),
+                &pixels,
+                width as u32,
+                height as u32,
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("save");
+        }
         if let Some(video) = std::env::var_os("VEYRON_PREVIEW_VIDEO") {
             let mut live = LiveWall::default();
             live.set_output(width, height);

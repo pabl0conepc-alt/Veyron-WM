@@ -1,0 +1,44 @@
+[rice]
+name = "Gruvbox"
+description = "Gruvbox's warm yellow on brown, square corners, slow waves and a note on the desktop."
+description_pt = "O amarelo quente do Gruvbox sobre marrom, cantos retos, ondas lentas e uma nota na área de trabalho."
+author = "Veyron"
+
+[theme]
+seed = "#d79921"
+variant = "vibrant"
+mode = "dark"
+design = "flat"
+corner_radius = 4
+border_width = 2
+shadow_size = 16
+shadow_opacity = 0.4
+inactive_opacity = 1.0
+
+[shell]
+style = "veyron"
+
+[menu.orb]
+style = "flat"
+
+[osd]
+style = "compact"
+
+[layout]
+gap = 6
+
+[wallpaper]
+shader = "waves"
+fps = 20
+
+[[desktop.widgets]]
+kind = "clock"
+x = 56
+y = 64
+style = "none"
+
+[[desktop.widgets]]
+kind = "note"
+x = 56
+y = 300
+text = "Hoje:"

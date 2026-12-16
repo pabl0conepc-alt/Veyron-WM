@@ -36,6 +36,8 @@ pub mod motion;
 #[cfg(feature = "overview")]
 pub mod overview;
 pub mod profiles;
+#[cfg(feature = "rice")]
+pub mod rice;
 pub mod rules;
 #[cfg(feature = "session")]
 pub mod session;
@@ -47,7 +49,8 @@ pub mod window;
 pub mod wm;
 
 pub use action::{
-    Action, ActionParseError, Direction, LarryOp, PetAcao, ResizeAxis, ThemeOp, VolumeOp, ZoomOp,
+    Action, ActionParseError, Direction, LarryOp, PetAcao, ResizeAxis, RiceOp, ThemeOp, VolumeOp,
+    ZoomOp,
 };
 pub use camera::Camera;
 pub use config::{

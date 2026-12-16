@@ -1231,6 +1231,8 @@ whenever it changes, at startup, on `reload` and on every `theme` action:
 | `waybar.css` | a complete Material 3 waybar style using those colours |
 | `colors.scss` | Sass variables (`$primary: #…;`) for eww widgets |
 | `colors.json` | every role for scripts and other tools |
+| `kitty.conf` | kitty's window colours (`include` it); the 16 terminal colours stay yours |
+| `fuzzel.ini` | fuzzel's colours (`include=` it at the top of `fuzzel.ini`) |
 
 For waybar, point `style.css` at the generated file and enable
 `"reload_style_on_change": true` so bars recolour live:
@@ -1241,6 +1243,67 @@ For waybar, point `style.css` at the generated file and enable
 
 `veyronctl theme [--json]` prints the active scheme. Only files whose contents
 changed are rewritten, atomically, so file watchers do not reload needlessly.
+
+### Rices
+
+A rice is a whole look in one go: colours, window style, shell, wallpaper
+(picture, video or animated) and desktop widgets. Six come built in, each
+with its own animated wallpaper:
+
+| Rice | Look |
+|---|---|
+| `veyron-noir` | the sphere over a purple aurora, a big clock |
+| `glass-dia` | the glass shell in daylight, calendar and weather |
+| `fluent-noite` | the Fluent taskbar at night, waves, system monitor |
+| `neon` | magenta glow on black, an analog clock |
+| `gruvbox` | warm yellow on brown, square corners, a note |
+| `rose-pine` | soft glass in iris and rose, the music widget |
+
+```sh
+veyronctl rice list              # * marks the one in use
+veyronctl rice apply neon        # or: rice next, rice random
+veyronctl rice undo              # the look from before; again to redo
+veyronctl rice save "Minha praia"
+veyronctl rice export minha-praia ~/Desktop   # minha-praia.tar.gz
+veyronctl rice import ~/Downloads/noite.tar.gz
+```
+
+The settings app shows them on the Themes page as cards with their
+wallpaper, next to the colour presets, with *Undo the last rice*. `rice
+next`, `rice random` and `rice undo` are actions too, for key bindings.
+
+Applying a rice only touches the look: `[appearance]`, `[theme]`,
+`[motion]`, `[osd]`, `[shell]`, `[menu]`, `[wallpaper]`, `[desktop]` and
+`layout.gap`. Key bindings, rules, input, startup commands, workspaces, the
+dock's apps and the wallpaper folders stay yours, and so do the comments in
+the file (but for those inside `[wallpaper]` and `[desktop]`, which a rice
+replaces whole). The configuration from before is kept in
+`~/.local/state/veyron/rices/undo.toml`.
+
+Your own rices live in `~/.local/share/veyron/rices/<name>/`: a
+`rice.toml` and its files. `rice save` writes one from the current look and
+copies the wallpaper picture or video into the folder; `preview.png` there
+becomes its card in the settings app. A `rice.toml` holds a `[rice]` table
+and the sections it sets, as in `veyron.toml`; paths are relative to the
+folder:
+
+```text
+[rice]
+name = "Noite"
+description = "Purple aurora and a big clock"
+description_pt = "Aurora roxa e um relógio grande"
+
+[theme]
+seed = "#7c5cff"
+mode = "dark"
+
+[wallpaper]
+image = "wallpaper.jpg"
+```
+
+A rice that would leave the configuration invalid is refused and nothing
+is written. An imported archive must hold one folder with a `rice.toml`
+and no links.
 
 ## Control protocol
 

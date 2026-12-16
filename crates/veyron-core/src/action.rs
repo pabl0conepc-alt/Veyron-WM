@@ -92,6 +92,64 @@ impl fmt::Display for VolumeOp {
     }
 }
 
+/// Rices: a whole look at once (`rice <op>`); see [`crate::rice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum RiceOp {
+    /// Apply a rice by name (`rice apply noir`, or `rice noir`).
+    Apply { name: String },
+    /// Apply the rice after the current one (`rice next`).
+    Next,
+    /// Apply any other rice (`rice random`).
+    Random,
+    /// Put back the look from before the last rice (`rice undo`).
+    Undo,
+    /// Save the current look as a rice (`rice save My look`).
+    Save { name: String },
+}
+
+impl RiceOp {
+    fn parse(rest: &str) -> Result<RiceOp, ActionParseError> {
+        let (head, value) = match rest.split_once(char::is_whitespace) {
+            Some((head, value)) => (head, value.trim()),
+            None => (rest, ""),
+        };
+        let op = match (head.to_ascii_lowercase().as_str(), value) {
+            ("next", "") => RiceOp::Next,
+            ("random", "") => RiceOp::Random,
+            ("undo", "") => RiceOp::Undo,
+            ("apply", name) if !name.is_empty() => RiceOp::Apply {
+                name: name.to_string(),
+            },
+            ("save", name) if !name.is_empty() => RiceOp::Save {
+                name: name.to_string(),
+            },
+            ("" | "apply" | "save", _) => {
+                return Err(ActionParseError::new(
+                    "rice expects apply <name>, next, random, undo or save <name>",
+                ))
+            }
+            // `rice noir`: a bare name applies it.
+            _ => RiceOp::Apply {
+                name: rest.trim().to_string(),
+            },
+        };
+        Ok(op)
+    }
+}
+
+impl fmt::Display for RiceOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RiceOp::Apply { name } => write!(f, "apply {name}"),
+            RiceOp::Next => f.write_str("next"),
+            RiceOp::Random => f.write_str("random"),
+            RiceOp::Undo => f.write_str("undo"),
+            RiceOp::Save { name } => write!(f, "save {name}"),
+        }
+    }
+}
+
 /// Runtime theme changes (`theme <op>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -381,6 +439,8 @@ pub enum Action {
     WallpaperPicker,
     /// Change the wallpaper to a picture (with the wave), for this session.
     SetWallpaper { path: String },
+    /// Apply, cycle, undo or save a rice (`rice apply noir`, `rice undo`).
+    Rice { op: RiceOp },
     /// Show an on-screen notification (`notify Title | optional description`).
     Notify { title: String, body: Option<String> },
     /// Raise, lower or mute the default audio output and show the volume
@@ -639,6 +699,9 @@ impl Action {
             "theme" => Ok(Action::Theme {
                 op: ThemeOp::parse(rest)?,
             }),
+            "rice" => Ok(Action::Rice {
+                op: RiceOp::parse(rest)?,
+            }),
             "infinite" | "toggle-infinite" | "canvas-mode" => {
                 without_argument(rest, Action::ToggleInfinite)
             }
@@ -815,6 +878,7 @@ impl fmt::Display for Action {
             Action::OrbMenu => f.write_str("orb-menu"),
             Action::WallpaperPicker => f.write_str("wallpaper-picker"),
             Action::SetWallpaper { path } => write!(f, "wallpaper {path}"),
+            Action::Rice { op } => write!(f, "rice {op}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
             Action::Notify {
@@ -873,6 +937,19 @@ mod tests {
             Action::WallpaperPicker,
             Action::SetWallpaper {
                 path: "~/Imagens/Wallpapers/mar.jpg".to_string(),
+            },
+            Action::Rice {
+                op: RiceOp::Apply {
+                    name: "veyron-noir".to_string(),
+                },
+            },
+            Action::Rice { op: RiceOp::Next },
+            Action::Rice { op: RiceOp::Random },
+            Action::Rice { op: RiceOp::Undo },
+            Action::Rice {
+                op: RiceOp::Save {
+                    name: "Minha praia".to_string(),
+                },
             },
             Action::Notify {
                 title: "Hello".to_string(),

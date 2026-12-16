@@ -65,7 +65,7 @@ impl Store {
         Self::from_str(path, &text)
     }
 
-    fn from_str(path: &Path, text: &str) -> Result<Store, String> {
+    pub fn from_str(path: &Path, text: &str) -> Result<Store, String> {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|error| format!("{}: {error}", path.display()))?;

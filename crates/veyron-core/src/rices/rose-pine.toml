@@ -1,0 +1,33 @@
+[rice]
+name = "Rosé Pine"
+description = "Rosé Pine's iris and rose in soft glass, a flowing wallpaper and music on the desktop."
+description_pt = "A íris e o rosa do Rosé Pine em vidro suave, papel de parede fluindo e a música na área de trabalho."
+author = "Veyron"
+
+[theme]
+seed = "#c4a7e7"
+variant = "tonal-spot"
+mode = "dark"
+design = "glass"
+corner_radius = 14
+border_width = 1
+shadow_size = 32
+shadow_opacity = 0.35
+inactive_opacity = 0.95
+
+[shell]
+style = "glass"
+
+[osd]
+style = "expanded"
+
+[layout]
+gap = 10
+
+[wallpaper]
+shader = "flow"
+
+[[desktop.widgets]]
+kind = "media"
+x = -40
+y = 72

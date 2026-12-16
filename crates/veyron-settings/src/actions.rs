@@ -114,6 +114,13 @@ pub fn describe(action: &str, pt: bool) -> String {
             say("Choose a wallpaper", "Escolher o papel de parede")
         }
         "wallpaper" | "set-wallpaper" => say("Set the wallpaper", "Trocar o papel de parede"),
+        "rice" => match first {
+            "next" => say("Next rice", "Próximo rice"),
+            "random" => say("Random rice", "Rice aleatório"),
+            "undo" => say("Undo the rice", "Desfazer o rice"),
+            "save" => with("Save the look as a rice", "Salvar o visual como rice"),
+            _ => with("Apply a rice", "Aplicar um rice"),
+        },
         "volume" => match first {
             "up" | "+" | "raise" => say("Raise the volume", "Aumentar o volume"),
             "down" | "-" | "lower" => say("Lower the volume", "Baixar o volume"),

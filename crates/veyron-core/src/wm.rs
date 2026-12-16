@@ -240,6 +240,8 @@ pub struct Effects {
     pub wallpaper_picker: bool,
     /// Show this picture as the wallpaper.
     pub wallpaper: Option<String>,
+    /// Apply, cycle, undo or save a rice; the compositor owns the file.
+    pub rice: Option<crate::action::RiceOp>,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
     /// Show a notification: title and optional description.
@@ -1347,6 +1349,7 @@ impl Wm {
             Action::OrbMenu => effects.orb_menu = true,
             Action::WallpaperPicker => effects.wallpaper_picker = true,
             Action::SetWallpaper { path } => effects.wallpaper = Some(path),
+            Action::Rice { op } => effects.rice = Some(op),
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();
                 workspace.focused_floating = None;

@@ -38,6 +38,7 @@ default = [
     "wallpaper",
     "orb-shell",
     "larry",
+    "rice",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -80,6 +81,8 @@ material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]
 session = ["veyron-core/session"]
+# Rices: whole looks applied to the configuration (`rice apply`, `veyronctl rice`).
+rice = ["veyron-core/rice"]
 
 [dependencies]
 veyron-core.workspace = true
