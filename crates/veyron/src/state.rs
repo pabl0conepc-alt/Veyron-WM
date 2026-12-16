@@ -665,6 +665,13 @@ pub struct Veyron {
     /// are not shown.
     #[cfg(feature = "orb-shell")]
     quiet: bool,
+    /// The night light as shown now, in kelvin (6500: off).
+    night_kelvin: f32,
+    /// `night-light on|off` until `night-light auto`; `None` follows the
+    /// schedule in `[night_light]`.
+    night_override: Option<bool>,
+    /// When the schedule was last looked at, and what it said.
+    night_checked: Option<(Instant, bool)>,
     /// When do not disturb turns itself off (`quiet 30m`).
     #[cfg(feature = "orb-shell")]
     quiet_until: Option<Instant>,
@@ -1018,6 +1025,9 @@ impl Veyron {
             sheet_button: None,
             #[cfg(feature = "orb-shell")]
             quiet: false,
+            night_kelvin: 6500.0,
+            night_override: None,
+            night_checked: None,
             #[cfg(feature = "orb-shell")]
             quiet_until: None,
             #[cfg(feature = "orb-shell")]
@@ -1245,6 +1255,8 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        // The night light: the schedule, and the slow turn to its colour.
+        self.night_light_tick(now);
         // Do not disturb for a while: its time is up.
         #[cfg(feature = "orb-shell")]
         if self.quiet_until.is_some_and(|until| now >= until) {
@@ -1402,6 +1414,11 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.glass.next_wake(Instant::now())) {
             (Some(wait), Some(glass)) => Some(wait.min(glass)),
             (wait, glass) => wait.or(glass),
+        };
+        // The night light turns, or looks at the clock again.
+        let idle_wait = match (idle_wait, self.night_light_wake()) {
+            (Some(wait), Some(night)) => Some(wait.min(night)),
+            (wait, night) => wait.or(night),
         };
         // Do not disturb ends on time.
         #[cfg(feature = "orb-shell")]
@@ -3100,6 +3117,57 @@ impl Veyron {
         }
     }
 
+    /// The colour temperature the night light is heading for: the
+    /// `night-light` action's choice, else the schedule.
+    fn night_target(&self) -> f32 {
+        let config = &self.wm.config().night_light;
+        let night = self.night_override.unwrap_or_else(|| {
+            config.enabled && self.night_checked.is_some_and(|(_, night)| night)
+        });
+        if night {
+            config.temperature as f32
+        } else {
+            6500.0
+        }
+    }
+
+    /// Look at the clock (twice a minute, only with a schedule) and turn
+    /// the screen toward the target, 2000 K a second.
+    fn night_light_tick(&mut self, now: Instant) {
+        let config = self.wm.config().night_light.clone();
+        let due = self
+            .night_checked
+            .is_none_or(|(at, _)| now.duration_since(at) >= Duration::from_secs(30));
+        if config.enabled && self.night_override.is_none() && due {
+            let night = local_minute().is_some_and(|minute| config.is_night(minute));
+            self.night_checked = Some((now, night));
+        }
+        let target = self.night_target();
+        if (self.night_kelvin - target).abs() < 1.0 {
+            return;
+        }
+        // About a tenth of a second between steps (ticks come at least
+        // that often while it turns: see `night_light_wake`).
+        let step = 200.0;
+        self.night_kelvin = if self.night_kelvin < target {
+            (self.night_kelvin + step).min(target)
+        } else {
+            (self.night_kelvin - step).max(target)
+        };
+        let white = veyron_core::kelvin_to_rgb(self.night_kelvin);
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.set_white_point(white);
+        }
+    }
+
+    fn night_light_wake(&self) -> Option<Duration> {
+        if (self.night_kelvin - self.night_target()).abs() >= 1.0 {
+            return Some(Duration::from_millis(100));
+        }
+        (self.wm.config().night_light.enabled && self.night_override.is_none())
+            .then_some(Duration::from_secs(30))
+    }
+
     /// Turn do not disturb on (for `minutes`, or until turned off) or off,
     /// keep the control centre's tile in step and say so; turning it off
     /// tells how many notifications waited in the centre.
@@ -3607,6 +3675,41 @@ impl Veyron {
             }
             #[cfg(not(feature = "orb-shell"))]
             tracing::debug!("snap layouts belong to the glass shells");
+        }
+        if let Some(op) = effects.night_light {
+            use veyron_core::NightLightOp;
+            let on_now = self.night_target() < 6500.0;
+            self.night_override = match op {
+                NightLightOp::Toggle => Some(!on_now),
+                NightLightOp::On => Some(true),
+                NightLightOp::Off => Some(false),
+                NightLightOp::Auto => None,
+            };
+            let pt = crate::notify::portuguese();
+            let on = self.night_target() < 6500.0;
+            let title = match (on, pt) {
+                (true, true) => "Luz noturna ligada",
+                (true, false) => "Night light on",
+                (false, true) => "Luz noturna desligada",
+                (false, false) => "Night light off",
+            };
+            let body = if !matches!(self.backend, Backend::Drm(_)) {
+                Some(if pt {
+                    "Só funciona na sessão do Veyron (no TTY), não dentro de outra"
+                } else {
+                    "It works in a Veyron session (from a TTY), not inside another"
+                })
+            } else if op == NightLightOp::Auto {
+                Some(if pt {
+                    "Seguindo o horário"
+                } else {
+                    "Following the schedule"
+                })
+            } else {
+                None
+            };
+            self.notify(title, body);
+            self.needs_redraw = true;
         }
         if let Some(op) = effects.quiet {
             #[cfg(feature = "orb-shell")]
@@ -6145,6 +6248,17 @@ impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Veyron
 }
 smithay::delegate_pointer_constraints!(Veyron);
 smithay::delegate_output!(Veyron);
+
+/// Minutes after local midnight, from the system's `date` (no time-zone
+/// table is kept here).
+fn local_minute() -> Option<u32> {
+    let output = std::process::Command::new("date")
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    veyron_core::config::parse_clock(std::str::from_utf8(&output.stdout).ok()?)
+}
 
 /// The wall-clock time `minutes` from now, as `HH:MM` (local time, from
 /// the `date` the system has, so no time-zone table is needed here).

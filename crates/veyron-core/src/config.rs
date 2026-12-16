@@ -669,6 +669,98 @@ pub struct DesktopConfig {
     pub widgets: Vec<DesktopWidget>,
 }
 
+/// `[night_light]`: warmer colours in the evening, through the screen's
+/// gamma table (no GPU work). Standalone sessions only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NightLightConfig {
+    /// Follow the schedule below (the `night-light` action overrides it
+    /// until `night-light auto`).
+    pub enabled: bool,
+    /// Colour temperature at night, in kelvin (1500–6500; 6500 is neutral).
+    pub temperature: u32,
+    /// When it starts and ends, `HH:MM` local time; it may cross midnight.
+    pub start: String,
+    pub end: String,
+}
+
+impl Default for NightLightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature: 4500,
+            start: "20:00".to_string(),
+            end: "06:30".to_string(),
+        }
+    }
+}
+
+/// `HH:MM` as minutes after midnight.
+pub fn parse_clock(text: &str) -> Option<u32> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+impl NightLightConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !(1500..=6500).contains(&self.temperature) {
+            return Err(format!(
+                "night_light.temperature must be 1500–6500 kelvin, got {}",
+                self.temperature
+            ));
+        }
+        for (key, value) in [("start", &self.start), ("end", &self.end)] {
+            if parse_clock(value).is_none() {
+                return Err(format!("night_light.{key} must be HH:MM, got {value:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `minute` (after midnight) falls in the night.
+    pub fn is_night(&self, minute: u32) -> bool {
+        let (Some(start), Some(end)) = (parse_clock(&self.start), parse_clock(&self.end)) else {
+            return false;
+        };
+        if start <= end {
+            (start..end).contains(&minute)
+        } else {
+            minute >= start || minute < end
+        }
+    }
+}
+
+/// The white of a light at `kelvin` (1000–6500), as red, green and blue
+/// multipliers, 6500 K being plain white. Tanner Helland's fit of the
+/// blackbody curve, scaled so 6500 K is exactly (1, 1, 1).
+pub fn kelvin_to_rgb(kelvin: f32) -> [f32; 3] {
+    fn raw(kelvin: f32) -> [f32; 3] {
+        let t = kelvin.clamp(1000.0, 40000.0) / 100.0;
+        let red = if t <= 66.0 {
+            255.0
+        } else {
+            329.698_73 * (t - 60.0).powf(-0.133_204_76)
+        };
+        let green = if t <= 66.0 {
+            99.470_8 * t.ln() - 161.119_57
+        } else {
+            288.122_17 * (t - 60.0).powf(-0.075_514_85)
+        };
+        let blue = if t >= 66.0 {
+            255.0
+        } else if t <= 19.0 {
+            0.0
+        } else {
+            138.517_73 * (t - 10.0).ln() - 305.044_8
+        };
+        [red, green, blue].map(|channel| (channel / 255.0).clamp(0.0, 1.0))
+    }
+    let white = raw(6500.0);
+    let light = raw(kelvin.min(6500.0));
+    [0, 1, 2].map(|channel| (light[channel] / white[channel]).clamp(0.0, 1.0))
+}
+
 /// What a desktop widget shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -806,6 +898,7 @@ pub struct Config {
     /// The desktop shell of the full edition.
     pub shell: ShellConfig,
     pub desktop: DesktopConfig,
+    pub night_light: NightLightConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -949,6 +1042,7 @@ impl Default for Config {
             osd: OsdConfig::default(),
             shell: ShellConfig::default(),
             desktop: DesktopConfig::default(),
+            night_light: NightLightConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -1084,6 +1178,8 @@ impl Config {
         wallpaper.validate().map_err(ConfigError::Invalid)?;
         let desktop = raw.desktop.unwrap_or_default();
         desktop.validate().map_err(ConfigError::Invalid)?;
+        let night_light = raw.night_light.unwrap_or_default();
+        night_light.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -1097,6 +1193,7 @@ impl Config {
             osd,
             shell,
             desktop,
+            night_light,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -1255,6 +1352,7 @@ impl Config {
             osd: &'a OsdConfig,
             shell: &'a ShellConfig,
             desktop: &'a DesktopConfig,
+            night_light: &'a NightLightConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -1275,6 +1373,7 @@ impl Config {
             osd: &self.osd,
             shell: &self.shell,
             desktop: &self.desktop,
+            night_light: &self.night_light,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -1315,6 +1414,7 @@ struct RawConfig {
     osd: Option<OsdConfig>,
     shell: Option<ShellConfig>,
     desktop: Option<DesktopConfig>,
+    night_light: Option<NightLightConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -1360,6 +1460,7 @@ const TOLERANT_ORDER: &[&str] = &[
     "osd",
     "shell",
     "desktop",
+    "night_light",
     "rules",
     "bindings",
     "startup",
@@ -2357,6 +2458,38 @@ mod tests {
             Config::load_or_default_tolerant(&dir.join("absent.toml")).expect("default");
         assert!(none.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn night_light_parses_and_knows_the_night_across_midnight() {
+        let config = Config::from_toml_str(
+            "[night_light]\nenabled = true\ntemperature = 3800\nstart = \"21:30\"\nend = \"06:00\"\n",
+        )
+        .expect("parses");
+        let night = &config.night_light;
+        assert!(night.enabled);
+        assert!(night.is_night(22 * 60));
+        assert!(night.is_night(5 * 60 + 59));
+        assert!(!night.is_night(6 * 60));
+        assert!(!night.is_night(12 * 60));
+        let day = NightLightConfig {
+            start: "13:00".into(),
+            end: "14:00".into(),
+            ..NightLightConfig::default()
+        };
+        assert!(day.is_night(13 * 60 + 30) && !day.is_night(14 * 60));
+        assert!(Config::from_toml_str("[night_light]\ntemperature = 900\n").is_err());
+        assert!(Config::from_toml_str("[night_light]\nstart = \"25:00\"\n").is_err());
+    }
+
+    #[test]
+    fn warm_light_keeps_red_and_drops_blue_first() {
+        assert_eq!(kelvin_to_rgb(6500.0), [1.0, 1.0, 1.0]);
+        let [red, green, blue] = kelvin_to_rgb(3500.0);
+        assert_eq!(red, 1.0);
+        assert!(blue < green && green < 1.0, "{green} {blue}");
+        let warmer = kelvin_to_rgb(2000.0);
+        assert!(warmer[2] < blue);
     }
 
     #[test]

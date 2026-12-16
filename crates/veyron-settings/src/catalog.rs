@@ -1246,6 +1246,44 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "night-light",
+        icon: "☾",
+        title: ("Night light", "Luz noturna"),
+        list: List::None,
+        entries: &[
+            toggle(
+                &["night_light", "enabled"],
+                ("On a schedule", "No horário"),
+                (
+                    "Warmer colours between the times below (Veyron sessions from a TTY). The night-light toggle action also switches it by hand.",
+                    "Cores mais quentes entre os horários abaixo (sessão do Veyron pelo TTY). A ação night-light toggle também liga e desliga na mão.",
+                ),
+            ),
+            int(
+                &["night_light", "temperature"],
+                (1500, 6500, 100),
+                ("Warmth (kelvin)", "Calor (kelvin)"),
+                (
+                    "Lower is warmer: 6500 is neutral, 4500 gentle, 3000 strong.",
+                    "Menos é mais quente: 6500 é neutro, 4500 suave, 3000 forte.",
+                ),
+            ),
+            text(
+                &["night_light", "start"],
+                ("Starts at", "Começa às"),
+                ("HH:MM, local time.", "HH:MM, hora local."),
+            ),
+            text(
+                &["night_light", "end"],
+                ("Ends at", "Termina às"),
+                (
+                    "HH:MM; earlier than the start means the next morning.",
+                    "HH:MM; antes do começo quer dizer a manhã seguinte.",
+                ),
+            ),
+        ],
+    },
+    Page {
         id: "desktop",
         icon: "▦",
         title: ("Desktop widgets", "Widgets da área de trabalho"),
