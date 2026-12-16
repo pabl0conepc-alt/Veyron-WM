@@ -28,7 +28,7 @@ fn clock_characters() -> Vec<char> {
 
 fn characters() -> Vec<char> {
     let mut chars: Vec<char> = (0x20u32..=0x7e).chain(0xa0..=0xff).filter_map(char::from_u32).collect();
-    chars.extend(['\u{2013}', '\u{2014}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2026}', '\u{2192}', '\u{00b7}']);
+    chars.extend(['\u{2013}', '\u{2014}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2026}', '\u{2190}', '\u{2191}', '\u{2192}', '\u{2193}', '\u{00b7}']);
     chars.sort_unstable();
     chars.dedup();
     chars

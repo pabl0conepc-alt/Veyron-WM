@@ -127,12 +127,15 @@ macro_rules! shell_elements {
         #[cfg(feature = "orb-shell")]
         {
             let renderer: &mut GlesRenderer = &mut *$renderer;
-            let mut elements: Vec<ZoomElement> = $state
-                .osd
-                .elements(renderer)
-                .into_iter()
-                .map(|osd| ZoomElement::from(SceneElement::from(osd)))
-                .collect();
+            // The shortcut sheet over everything.
+            let mut elements: Vec<ZoomElement> = $state.keys.elements(renderer);
+            elements.extend(
+                $state
+                    .osd
+                    .elements(renderer)
+                    .into_iter()
+                    .map(|osd| ZoomElement::from(SceneElement::from(osd))),
+            );
             // The switcher's live window pictures, over its panel.
             elements.extend(switcher_thumbnails(
                 renderer,
@@ -167,6 +170,8 @@ mod desktop;
 mod foreign_toplevel;
 #[cfg(feature = "orb-shell")]
 mod glass;
+#[cfg(feature = "orb-shell")]
+mod keys;
 #[cfg(feature = "larry")]
 mod larry;
 mod livewall;
@@ -358,6 +363,9 @@ enum KeyAction {
     /// A key for the glass shell's app grid.
     #[cfg(feature = "orb-shell")]
     Launchpad(glass::LaunchpadKey),
+    /// A key for an open sheet (the shortcuts).
+    #[cfg(feature = "orb-shell")]
+    Sheet(keys::SheetKey),
     /// The wallpaper deck: move by this many cards (0: close it).
     Picker(i32),
     /// A key for the Larry sidebar's text field.
@@ -647,10 +655,22 @@ pub struct Veyron {
     /// The button that pressed a desktop widget, until it comes up.
     #[cfg(feature = "orb-shell")]
     desktop_button: Option<u32>,
+    /// The shortcut sheet (super+slash).
+    #[cfg(feature = "orb-shell")]
+    keys: keys::KeySheet,
+    /// The button pressed while a sheet was open: its release is the sheet's.
+    #[cfg(feature = "orb-shell")]
+    sheet_button: Option<u32>,
     /// Do not disturb (the glass shell's control centre): notifications
     /// are not shown.
     #[cfg(feature = "orb-shell")]
     quiet: bool,
+    /// When do not disturb turns itself off (`quiet 30m`).
+    #[cfg(feature = "orb-shell")]
+    quiet_until: Option<Instant>,
+    /// Notifications held while quiet, told when it ends.
+    #[cfg(feature = "orb-shell")]
+    quiet_held: u32,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
@@ -993,7 +1013,15 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             desktop_button: None,
             #[cfg(feature = "orb-shell")]
+            keys: keys::KeySheet::default(),
+            #[cfg(feature = "orb-shell")]
+            sheet_button: None,
+            #[cfg(feature = "orb-shell")]
             quiet: false,
+            #[cfg(feature = "orb-shell")]
+            quiet_until: None,
+            #[cfg(feature = "orb-shell")]
+            quiet_held: 0,
             launcher: None,
             notifications: Notifications::default(),
             osd: osd::Osd::default(),
@@ -1057,6 +1085,8 @@ impl Veyron {
         state.glass.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.desktop.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.keys.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
@@ -1069,6 +1099,8 @@ impl Veyron {
         state.glass.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
         state.desktop.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.keys.set_output(size.w, size.h);
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
         state.livewall.set_output(size.w, size.h);
@@ -1213,6 +1245,22 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        // Do not disturb for a while: its time is up.
+        #[cfg(feature = "orb-shell")]
+        if self.quiet_until.is_some_and(|until| now >= until) {
+            self.set_quiet(false, None);
+        }
+        // The shortcut sheet: its fade and what typing changed.
+        #[cfg(feature = "orb-shell")]
+        {
+            if self.lock.is_locked() {
+                self.keys.close();
+            }
+            let moved = self.keys.tick(now);
+            if self.keys.prepare() || moved {
+                self.needs_redraw = true;
+            }
+        }
         // The Larry sidebar hides behind the lock screen and under a
         // fullscreen window.
         #[cfg(feature = "larry")]
@@ -1354,6 +1402,21 @@ impl Veyron {
         let idle_wait = match (idle_wait, self.glass.next_wake(Instant::now())) {
             (Some(wait), Some(glass)) => Some(wait.min(glass)),
             (wait, glass) => wait.or(glass),
+        };
+        // Do not disturb ends on time.
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (
+            idle_wait,
+            self.quiet_until
+                .map(|until| until.saturating_duration_since(Instant::now())),
+        ) {
+            (Some(wait), Some(quiet)) => Some(wait.min(quiet)),
+            (wait, quiet) => wait.or(quiet),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.keys.next_wake()) {
+            (Some(wait), Some(keys)) => Some(wait.min(keys)),
+            (wait, keys) => wait.or(keys),
         };
         #[cfg(feature = "orb-shell")]
         let idle_wait = match (idle_wait, self.desktop.next_wake(Instant::now())) {
@@ -1779,6 +1842,15 @@ impl Veyron {
                         return FilterResult::Intercept(KeyAction::Picker(step));
                     }
                 }
+                // An open sheet (the shortcuts) takes every key but chords
+                // with super, ctrl or alt, which still reach the bindings.
+                #[cfg(feature = "orb-shell")]
+                if data.keys.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(match keys::sheet_key(keysym.modified_sym()) {
+                        Some(key) => KeyAction::Sheet(key),
+                        None => KeyAction::Consumed,
+                    });
+                }
                 // The glass shell's app grid takes typing while it is open;
                 // chords with super, ctrl or alt still reach the bindings.
                 #[cfg(feature = "orb-shell")]
@@ -1877,6 +1949,11 @@ impl Veyron {
             }
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Consumed) => {}
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Sheet(key)) => {
+                self.keys.key(key);
+                self.needs_redraw = true;
+            }
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Launchpad(key)) => {
                 let output = self.glass.launchpad_key(key);
@@ -2126,6 +2203,20 @@ impl Veyron {
             );
             pointer.frame(self);
             return;
+        }
+        // An open sheet takes every press (one outside closes it) and the
+        // release of that button.
+        #[cfg(feature = "orb-shell")]
+        {
+            if state == ButtonState::Released && self.sheet_button == Some(button) {
+                self.sheet_button = None;
+                return;
+            }
+            if state == ButtonState::Pressed && self.keys.press(self.pointer_location) {
+                self.sheet_button = Some(button);
+                self.needs_redraw = true;
+                return;
+            }
         }
         // The Larry sidebar sits on the right edge: a press there is its own,
         // and a press outside a sidebar the user pinned open only closes
@@ -2670,6 +2761,18 @@ impl Veyron {
                 .filter(|amount| *amount != 0.0)
                 .or(event.amount(Axis::Horizontal))
                 .unwrap_or(0.0);
+            // An open sheet scrolls and takes the wheel.
+            #[cfg(feature = "orb-shell")]
+            if self.keys.open {
+                let dy = if notches != 0.0 {
+                    notches * 32.0
+                } else {
+                    pixels
+                };
+                self.keys.wheel(dy);
+                self.needs_redraw = true;
+                return;
+            }
             #[cfg(feature = "larry")]
             {
                 let dy = if pixels != 0.0 {
@@ -2989,10 +3092,60 @@ impl Veyron {
         if self.quiet {
             // Held off the screen, still listed in Fluent's centre.
             self.glass.note(title, body);
+            self.quiet_held += 1;
             return;
         }
         if self.wm.config().behavior.notifications {
             self.notify_always(title, body);
+        }
+    }
+
+    /// Turn do not disturb on (for `minutes`, or until turned off) or off,
+    /// keep the control centre's tile in step and say so; turning it off
+    /// tells how many notifications waited in the centre.
+    #[cfg(feature = "orb-shell")]
+    fn set_quiet(&mut self, quiet: bool, minutes: Option<u32>) {
+        let pt = crate::notify::portuguese();
+        let was = self.quiet;
+        self.quiet = quiet;
+        self.quiet_until = minutes
+            .filter(|_| quiet)
+            .map(|minutes| Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+        self.glass.set_quiet(quiet);
+        self.needs_redraw = true;
+        if quiet {
+            if !was {
+                self.quiet_held = 0;
+            }
+            let body = minutes.map(|minutes| {
+                let until = clock_in(minutes);
+                if pt {
+                    format!("Até as {until}")
+                } else {
+                    format!("Until {until}")
+                }
+            });
+            let title = if pt {
+                "Não perturbe ligado"
+            } else {
+                "Do not disturb on"
+            };
+            self.notify_always(title, body.as_deref());
+        } else if was {
+            let held = std::mem::take(&mut self.quiet_held);
+            let title = if pt {
+                "Não perturbe desligado"
+            } else {
+                "Do not disturb off"
+            };
+            let body = match (held, pt) {
+                (0, _) => None,
+                (1, true) => Some("1 notificação esperou na central".to_string()),
+                (n, true) => Some(format!("{n} notificações esperaram na central")),
+                (1, false) => Some("1 notification waited in the centre".to_string()),
+                (n, false) => Some(format!("{n} notifications waited in the centre")),
+            };
+            self.notify_always(title, body.as_deref());
         }
     }
 
@@ -3185,7 +3338,7 @@ impl Veyron {
                 }
                 self.needs_redraw = true;
             }
-            Some(glass::GlassOutput::Quiet(quiet)) => self.quiet = quiet,
+            Some(glass::GlassOutput::Quiet(quiet)) => self.set_quiet(quiet, None),
             Some(glass::GlassOutput::Dock(list)) => self.save_dock(&list),
             Some(glass::GlassOutput::Quit(app)) => {
                 let windows: Vec<_> = self
@@ -3455,6 +3608,30 @@ impl Veyron {
             #[cfg(not(feature = "orb-shell"))]
             tracing::debug!("snap layouts belong to the glass shells");
         }
+        if let Some(op) = effects.quiet {
+            #[cfg(feature = "orb-shell")]
+            {
+                use veyron_core::QuietOp;
+                match op {
+                    QuietOp::Toggle => self.set_quiet(!self.quiet, None),
+                    QuietOp::On => self.set_quiet(true, None),
+                    QuietOp::Off => self.set_quiet(false, None),
+                    QuietOp::For { minutes } => self.set_quiet(true, Some(minutes)),
+                }
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!(%op, "do not disturb belongs to the full edition");
+        }
+        if effects.keys {
+            #[cfg(feature = "orb-shell")]
+            {
+                let bindings = self.wm.config().bindings.clone();
+                self.keys.toggle(&bindings);
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("the shortcut sheet belongs to the full edition");
+        }
         if let Some(op) = effects.rice.clone() {
             self.run_rice(op);
         }
@@ -3497,6 +3674,16 @@ impl Veyron {
         }
 
         if let Some((title, body)) = &effects.notify {
+            // Asked for on purpose, so shown even with notifications off;
+            // do not disturb still holds it in the centre.
+            #[cfg(feature = "orb-shell")]
+            if self.quiet {
+                self.glass.note(title, body.as_deref());
+                self.quiet_held += 1;
+            } else {
+                self.notify_always(title, body.as_deref());
+            }
+            #[cfg(not(feature = "orb-shell"))]
             self.notify_always(title, body.as_deref());
         }
         if let Some(op) = effects.volume {
@@ -3611,6 +3798,8 @@ impl Veyron {
         self.glass.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.desktop.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.keys.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
         self.livewall.restyle(&self.palette);
         self.needs_redraw = true;
@@ -3743,6 +3932,8 @@ impl Veyron {
         self.glass.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.desktop.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.keys.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.livewall.set_output(mode.size.w, mode.size.h);
         self.output
@@ -5954,6 +6145,23 @@ impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Veyron
 }
 smithay::delegate_pointer_constraints!(Veyron);
 smithay::delegate_output!(Veyron);
+
+/// The wall-clock time `minutes` from now, as `HH:MM` (local time, from
+/// the `date` the system has, so no time-zone table is needed here).
+#[cfg(feature = "orb-shell")]
+fn clock_in(minutes: u32) -> String {
+    std::process::Command::new("date")
+        .arg("-d")
+        .arg(format!("+{minutes} minutes"))
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| format!("+{minutes} min"))
+}
 
 #[cfg(test)]
 mod tests {

@@ -226,6 +226,16 @@ pub struct Effects {
     pub toggle_launcher: bool,
     /// Open or close the snap layouts.
     pub snap_layouts: bool,
+    /// Open or close the shortcut sheet.
+    pub keys: bool,
+    /// Open or close the clipboard history.
+    pub clipboard: bool,
+    /// Show the welcome screen.
+    pub welcome: bool,
+    /// Change do not disturb.
+    pub quiet: Option<crate::action::QuietOp>,
+    /// Change the night light.
+    pub night_light: Option<crate::action::NightLightOp>,
     /// Open or close the task view.
     pub task_view: bool,
     /// Open, close or switch the Larry sidebar.
@@ -1342,6 +1352,11 @@ impl Wm {
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
             Action::SnapLayouts => effects.snap_layouts = true,
+            Action::Keys => effects.keys = true,
+            Action::Clipboard => effects.clipboard = true,
+            Action::Welcome => effects.welcome = true,
+            Action::Quiet { op } => effects.quiet = Some(op),
+            Action::NightLight { op } => effects.night_light = Some(op),
             Action::TaskView => effects.task_view = true,
             Action::Larry { op } => effects.larry = Some(op),
             Action::ToggleMenu => effects.toggle_menu = true,

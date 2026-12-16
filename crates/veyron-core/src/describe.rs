@@ -1,5 +1,6 @@
 //! What a binding's action does, in words, so the shortcuts can be found
 //! by what they do ("abrir terminal") and not only by their action text.
+//! The settings app and the compositor's shortcut sheet both use it.
 
 /// A direction in words.
 fn direction(word: &str, pt: bool) -> String {
@@ -18,6 +19,30 @@ fn direction(word: &str, pt: bool) -> String {
         (other, _) => other,
     };
     named.to_string()
+}
+
+/// `action` in words without its direction, for one line that stands for
+/// the same action in all four directions ("Focar a janela").
+pub fn describe_without_direction(action: &str, pt: bool) -> String {
+    let full = describe(action, pt);
+    let Some(word) = action.split_whitespace().nth(1) else {
+        return full;
+    };
+    let named = direction(word, pt);
+    match full.strip_suffix(&named) {
+        Some(rest) if named != word || full.ends_with(word) => rest.trim_end().to_string(),
+        // `move-floating left 32`: the direction is inside; the verb alone.
+        _ if full.contains(word) => {
+            let verb = action.split_whitespace().next().unwrap_or_default();
+            let alone = describe(verb, pt);
+            if alone.is_empty() {
+                full
+            } else {
+                alone
+            }
+        }
+        _ => full,
+    }
 }
 
 /// `action` in a short sentence, or an empty string when it is not known.
@@ -84,6 +109,9 @@ pub fn describe(action: &str, pt: bool) -> String {
             say("Back to the last window", "Voltar à última janela")
         }
         "focus-cycle" | "cycle" | "cyclenext" => with("Switch windows", "Alternar entre janelas"),
+        "group" if matches!(first, "next" | "prev" | "previous") => {
+            say("Switch tab in the group", "Trocar de aba no grupo")
+        }
         "group" | "toggle-group" => say("Group the windows", "Agrupar as janelas"),
         "group-next" | "group-prev" | "group-previous" => {
             say("Switch tab in the group", "Trocar de aba no grupo")
@@ -113,6 +141,25 @@ pub fn describe(action: &str, pt: bool) -> String {
         "wallpaper-picker" | "wallpapers" => {
             say("Choose a wallpaper", "Escolher o papel de parede")
         }
+        "keys" | "shortcuts" | "cheatsheet" | "cheat-sheet" => {
+            say("Show the shortcuts", "Mostrar os atalhos")
+        }
+        "clipboard" | "clipboard-history" => {
+            say("Clipboard history", "Histórico da área de transferência")
+        }
+        "welcome" => say("Show the welcome screen", "Mostrar as boas-vindas"),
+        "quiet" | "dnd" | "do-not-disturb" => match first {
+            "on" => say("Do not disturb on", "Ligar o não perturbe"),
+            "off" => say("Do not disturb off", "Desligar o não perturbe"),
+            "" | "toggle" => say("Do not disturb", "Não perturbe"),
+            _ => with("Do not disturb for", "Não perturbe por"),
+        },
+        "night-light" | "nightlight" => match first {
+            "on" => say("Night light on", "Ligar a luz noturna"),
+            "off" => say("Night light off", "Desligar a luz noturna"),
+            "auto" | "schedule" => say("Night light on schedule", "Luz noturna no horário"),
+            _ => say("Night light", "Luz noturna"),
+        },
         "wallpaper" | "set-wallpaper" => say("Set the wallpaper", "Trocar o papel de parede"),
         "rice" => match first {
             "next" => say("Next rice", "Próximo rice"),
@@ -166,15 +213,23 @@ mod tests {
             "Open the settings"
         );
         assert_eq!(describe("nonsense", true), "");
+        assert_eq!(
+            describe_without_direction("focus left", true),
+            "Focar a janela"
+        );
+        assert_eq!(
+            describe_without_direction("move-floating left 32", true),
+            "Mover a janela flutuante"
+        );
+        assert_eq!(describe("group next", true), "Trocar de aba no grupo");
     }
 
     #[test]
     fn every_default_binding_is_described() {
-        let defaults = crate::store::Store::load(std::path::Path::new("/nonexistent/v.toml"))
-            .expect("defaults");
-        let missing: Vec<String> = defaults
-            .bindings()
-            .into_iter()
+        let missing: Vec<String> = crate::Config::default()
+            .bindings
+            .iter()
+            .map(|binding| (binding.chord(), binding.action.to_string()))
             .filter(|(_, action)| describe(action, true).is_empty())
             .map(|(chord, action)| format!("{chord} = {action}"))
             .collect();

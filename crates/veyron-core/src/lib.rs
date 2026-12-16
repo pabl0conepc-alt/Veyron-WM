@@ -24,6 +24,7 @@ pub mod bsp;
 pub mod camera;
 pub mod canvas;
 pub mod config;
+pub mod describe;
 pub mod geometry;
 pub mod gesture;
 pub mod groups;
@@ -49,8 +50,8 @@ pub mod window;
 pub mod wm;
 
 pub use action::{
-    Action, ActionParseError, Direction, LarryOp, PetAcao, ResizeAxis, RiceOp, ThemeOp, VolumeOp,
-    ZoomOp,
+    Action, ActionParseError, Direction, LarryOp, NightLightOp, PetAcao, QuietOp, ResizeAxis,
+    RiceOp, ThemeOp, VolumeOp, ZoomOp,
 };
 pub use camera::Camera;
 pub use config::{

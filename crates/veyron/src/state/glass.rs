@@ -31,7 +31,7 @@ use veyron_core::{
 pub(in crate::state) mod centre;
 mod control;
 mod dock;
-mod launchpad;
+pub(super) mod launchpad;
 mod layouts;
 mod start;
 pub mod switcher;
@@ -1390,6 +1390,15 @@ impl Glass {
     }
 
     /// The `snap-layouts` action: open or close the grids of zones.
+    /// Do not disturb changed elsewhere (an action, its timer): the
+    /// control centre's tile follows.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        if self.control.quiet != quiet {
+            self.control.quiet = quiet;
+            self.control_dirty = true;
+        }
+    }
+
     pub fn toggle_snap_layouts(&mut self) {
         let open = !self.layouts.open;
         self.close();

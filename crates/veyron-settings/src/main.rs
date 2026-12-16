@@ -7,7 +7,6 @@
 // No `forbid(unsafe_code)`: the code Slint generates allows it locally. The
 // workspace lint (`deny`) still rejects unsafe code written here.
 
-mod actions;
 mod catalog;
 mod icon_themes;
 mod snapshot;
@@ -617,7 +616,7 @@ fn refresh(app: &App, state: &Shared) {
                 .into_iter()
                 .enumerate()
                 .map(|(index, (chord, action))| {
-                    let about = actions::describe(&action, lang == Lang::Pt);
+                    let about = veyron_core::describe::describe(&action, lang == Lang::Pt);
                     (index, chord, action, about)
                 })
                 .filter(|(_, chord, action, about)| {

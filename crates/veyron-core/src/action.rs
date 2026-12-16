@@ -150,6 +150,98 @@ impl fmt::Display for RiceOp {
     }
 }
 
+/// Do not disturb (`quiet <op>`): Veyron's notifications wait in the
+/// notification centre instead of showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum QuietOp {
+    Toggle,
+    On,
+    Off,
+    /// On for a while (`quiet 30m`, `quiet 2h`, `quiet 45`: minutes).
+    For {
+        minutes: u32,
+    },
+}
+
+impl QuietOp {
+    fn parse(rest: &str) -> Result<QuietOp, ActionParseError> {
+        let word = rest.trim().to_ascii_lowercase();
+        let op = match word.as_str() {
+            "" | "toggle" => QuietOp::Toggle,
+            "on" => QuietOp::On,
+            "off" => QuietOp::Off,
+            other => {
+                let (number, scale) = match other.strip_suffix('h') {
+                    Some(hours) => (hours, 60),
+                    None => (other.strip_suffix('m').unwrap_or(other), 1),
+                };
+                match number.trim().parse::<u32>() {
+                    Ok(minutes) if minutes > 0 && minutes * scale <= 24 * 60 => QuietOp::For {
+                        minutes: minutes * scale,
+                    },
+                    _ => {
+                        return Err(ActionParseError::new(
+                            "quiet expects toggle, on, off or a time (30m, 2h, up to 24h)",
+                        ))
+                    }
+                }
+            }
+        };
+        Ok(op)
+    }
+}
+
+impl fmt::Display for QuietOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QuietOp::Toggle => f.write_str("toggle"),
+            QuietOp::On => f.write_str("on"),
+            QuietOp::Off => f.write_str("off"),
+            QuietOp::For { minutes } if minutes % 60 == 0 => write!(f, "{}h", minutes / 60),
+            QuietOp::For { minutes } => write!(f, "{minutes}m"),
+        }
+    }
+}
+
+/// Night light (`night-light <op>`): warmer screens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum NightLightOp {
+    Toggle,
+    On,
+    Off,
+    /// Back to the schedule in `[night_light]`.
+    Auto,
+}
+
+impl NightLightOp {
+    fn parse(rest: &str) -> Result<NightLightOp, ActionParseError> {
+        Ok(match rest.trim().to_ascii_lowercase().as_str() {
+            "" | "toggle" => NightLightOp::Toggle,
+            "on" => NightLightOp::On,
+            "off" => NightLightOp::Off,
+            "auto" | "schedule" => NightLightOp::Auto,
+            _ => {
+                return Err(ActionParseError::new(
+                    "night-light expects toggle, on, off or auto",
+                ))
+            }
+        })
+    }
+}
+
+impl fmt::Display for NightLightOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NightLightOp::Toggle => "toggle",
+            NightLightOp::On => "on",
+            NightLightOp::Off => "off",
+            NightLightOp::Auto => "auto",
+        })
+    }
+}
+
 /// Runtime theme changes (`theme <op>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -423,6 +515,17 @@ pub enum Action {
     /// Open or close the snap layouts: grids of zones to put the focused
     /// window in (the glass and Fluent shells).
     SnapLayouts,
+    /// Open or close the shortcut sheet: every binding, grouped, with a
+    /// search (by default super+slash).
+    Keys,
+    /// Open or close the clipboard history (by default super+v).
+    Clipboard,
+    /// Show the welcome screen again.
+    Welcome,
+    /// Do not disturb: on, off, toggle or for a while.
+    Quiet { op: QuietOp },
+    /// Night light: on, off, toggle or back to its schedule.
+    NightLight { op: NightLightOp },
     /// Open or close the task view: the workspace's windows side by side
     /// and the workspaces under them (glass and Fluent shells; elsewhere
     /// the previous window gets the focus).
@@ -732,6 +835,17 @@ impl Action {
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
             "snap-layouts" | "layouts" => without_argument(rest, Action::SnapLayouts),
+            "keys" | "shortcuts" | "cheatsheet" | "cheat-sheet" => {
+                without_argument(rest, Action::Keys)
+            }
+            "clipboard" | "clipboard-history" => without_argument(rest, Action::Clipboard),
+            "welcome" => without_argument(rest, Action::Welcome),
+            "quiet" | "dnd" | "do-not-disturb" => Ok(Action::Quiet {
+                op: QuietOp::parse(rest)?,
+            }),
+            "night-light" | "nightlight" => Ok(Action::NightLight {
+                op: NightLightOp::parse(rest)?,
+            }),
             "task-view" | "tasks" => without_argument(rest, Action::TaskView),
             "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
             "menu-edit" | "edit-menu" => without_argument(rest, Action::EditMenu),
@@ -872,6 +986,11 @@ impl fmt::Display for Action {
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
             Action::SnapLayouts => f.write_str("snap-layouts"),
+            Action::Keys => f.write_str("keys"),
+            Action::Clipboard => f.write_str("clipboard"),
+            Action::Welcome => f.write_str("welcome"),
+            Action::Quiet { op } => write!(f, "quiet {op}"),
+            Action::NightLight { op } => write!(f, "night-light {op}"),
             Action::TaskView => f.write_str("task-view"),
             Action::ToggleMenu => f.write_str("menu"),
             Action::EditMenu => f.write_str("menu-edit"),
@@ -915,6 +1034,32 @@ mod tests {
             Action::ToggleInfinite,
             Action::Launcher,
             Action::SnapLayouts,
+            Action::Keys,
+            Action::Clipboard,
+            Action::Welcome,
+            Action::Quiet {
+                op: QuietOp::Toggle,
+            },
+            Action::Quiet { op: QuietOp::On },
+            Action::Quiet { op: QuietOp::Off },
+            Action::Quiet {
+                op: QuietOp::For { minutes: 30 },
+            },
+            Action::Quiet {
+                op: QuietOp::For { minutes: 120 },
+            },
+            Action::NightLight {
+                op: NightLightOp::Toggle,
+            },
+            Action::NightLight {
+                op: NightLightOp::On,
+            },
+            Action::NightLight {
+                op: NightLightOp::Off,
+            },
+            Action::NightLight {
+                op: NightLightOp::Auto,
+            },
             Action::TaskView,
             Action::ToggleMenu,
             Action::Larry {
