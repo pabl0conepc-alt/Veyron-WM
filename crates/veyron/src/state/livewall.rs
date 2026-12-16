@@ -73,6 +73,10 @@ struct Shared {
 const PACK_WIDTH: i32 = 1024;
 
 /// The texture size that holds a `width` × `height` NV12 frame.
+/// Frames read ahead of the one on screen: about a third of a second at
+/// 24 fps, 12 MB at 1366×768.
+const AHEAD: usize = 8;
+
 fn packed_size((width, height): (i32, i32)) -> (i32, i32) {
     let bytes = width * height * 3 / 2;
     let row = PACK_WIDTH * 4;
@@ -164,7 +168,6 @@ impl Video {
         std::thread::Builder::new()
             .name("veyron-video".into())
             .spawn(move || {
-                let mut data = vec![0u8; texture_bytes];
                 let mut number = 0u64;
                 let (rate, every) = playback_rate(&path, fps);
                 for gpu in [true, false] {
@@ -186,6 +189,29 @@ impl Video {
                     else {
                         return;
                     };
+                    // A second thread reads a few frames ahead, so a stall
+                    // in ffmpeg (it reopens the file each time the video
+                    // loops, about 0.2 s on an HD 3000) does not freeze the
+                    // picture. Used buffers come back to be filled again.
+                    let (full_tx, full_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(AHEAD);
+                    let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+                    let reader = std::thread::Builder::new()
+                        .name("veyron-video-read".into())
+                        .spawn(move || loop {
+                            let mut buffer = free_rx
+                                .try_recv()
+                                .ok()
+                                .filter(|buffer| buffer.len() == texture_bytes)
+                                .unwrap_or_else(|| vec![0u8; texture_bytes]);
+                            if stdout.read_exact(&mut buffer[..frame_bytes]).is_err()
+                                || full_tx.send(buffer).is_err()
+                            {
+                                return;
+                            }
+                        });
+                    if reader.is_err() {
+                        return;
+                    }
                     *thread_child.lock().expect("child") = Some(process);
                     if thread_shared.stop.load(Ordering::Relaxed) {
                         return;
@@ -202,22 +228,21 @@ impl Video {
                             next = Instant::now();
                             continue;
                         }
-                        if stdout.read_exact(&mut data[..frame_bytes]).is_err() {
+                        let Ok(read) = full_rx.recv() else {
                             let mut message = String::new();
                             if let Some(stderr) = stderr.as_mut() {
                                 let _ = stderr.read_to_string(&mut message);
                             }
                             break message;
-                        }
+                        };
+                        let mut data = read;
                         number += 1;
                         {
                             let mut frame = thread_shared.frame.lock().expect("frame");
                             std::mem::swap(&mut frame.data, &mut data);
                             frame.number = number;
                         }
-                        if data.len() != texture_bytes {
-                            data = vec![0u8; texture_bytes];
-                        }
+                        let _ = free_tx.send(data);
                         next += every;
                         let now = Instant::now();
                         if next > now {
