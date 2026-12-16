@@ -539,8 +539,19 @@ impl LiveWall {
 
     /// Play `path` for this session (`wallpaper <video>`).
     pub fn play(&mut self, path: PathBuf) {
-        self.want = Want::Video(path);
-        self.restart();
+        let want = Want::Video(path);
+        if self.want != want {
+            self.want = want;
+            self.restart();
+        }
+    }
+
+    /// Back to the still picture: a picture was picked by hand.
+    pub fn stop(&mut self) {
+        if self.want != Want::None {
+            self.want = Want::None;
+            self.restart();
+        }
     }
 
     /// Whether `path` looks like a video file.

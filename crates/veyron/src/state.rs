@@ -2104,6 +2104,7 @@ impl Veyron {
                 // is written to the config when the deck closes (a write per
                 // key would reload the whole config each time).
                 if let Some(path) = self.wallpaper.step(step) {
+                    self.show_wallpaper(path.clone());
                     self.picker_pending = Some(path);
                 }
                 self.needs_redraw = true;
@@ -2416,6 +2417,7 @@ impl Veyron {
             if let Some(path) = self.wallpaper.release(self.pointer_location) {
                 // A click wins over where the arrows stopped.
                 self.picker_pending = None;
+                self.show_wallpaper(path.clone());
                 self.save_wallpaper(&path);
             }
             self.needs_redraw = true;
@@ -3372,6 +3374,17 @@ impl Veyron {
 
     /// Show a notification even with `behavior.notifications` off (the
     /// `notify` action asks for one explicitly).
+    /// Put `path` behind the windows now: a video plays, a picture stops
+    /// whatever was playing and fades in.
+    fn show_wallpaper(&mut self, path: std::path::PathBuf) {
+        if livewall::LiveWall::is_video(&path) {
+            self.livewall.play(path.clone());
+        } else {
+            self.livewall.stop();
+        }
+        self.wallpaper.select(path);
+    }
+
     /// Remember the picture picked in the wallpaper picker: written to
     /// `[wallpaper] image` in the config file, keeping everything else.
     #[cfg(feature = "wallpaper")]
@@ -3387,11 +3400,19 @@ impl Veyron {
         if !doc.contains_table("wallpaper") {
             doc["wallpaper"] = toml_edit::table();
         }
-        doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
-        // A picture picked by hand takes the place of a video or a shader.
-        if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
-            wallpaper.remove("video");
-            wallpaper.remove("shader");
+        if livewall::LiveWall::is_video(path) {
+            // A video plays over the picture, which stays as its fallback.
+            doc["wallpaper"]["video"] = toml_edit::value(path.display().to_string());
+            if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
+                wallpaper.remove("shader");
+            }
+        } else {
+            doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
+            // A picture picked by hand takes the place of a video or a shader.
+            if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
+                wallpaper.remove("video");
+                wallpaper.remove("shader");
+            }
         }
         if let Some(dir) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -3922,11 +3943,7 @@ impl Veyron {
             }
             .image_path();
             if let Some(path) = path {
-                if livewall::LiveWall::is_video(&path) {
-                    self.livewall.play(path);
-                } else {
-                    self.wallpaper.select(path);
-                }
+                self.show_wallpaper(path);
                 self.needs_redraw = true;
             }
         }

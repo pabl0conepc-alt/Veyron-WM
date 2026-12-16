@@ -821,9 +821,13 @@ window, and on battery. The shaders run on the GPU in the theme's colours
 (kept dark in either mode). A shader of your own is GLSL ES 1.00 with the
 uniforms `time`, `resolution`, `deep`, `base` and `accent` (vec3) and
 `pixel()` for the pixel from the top-left corner. `veyronctl wallpaper
-<video>` plays a video for the session; picking a picture in the picker
-clears `video` and `shader`. The glass panels frost the video's first
-frame.
+<video>` plays a video for the session. The picker (`super+w`) lists the
+videos in your wallpaper folders next to the pictures, each card showing a
+frame from the video and a ▶ (made once by `ffmpeg` and cached); a click
+plays it and writes `video` to the config, keeping `image` as the fallback.
+Its **+** card takes videos too (mp4, webm, mkv, mov, m4v) and copies them
+into the first folder. Picking a picture clears `video` and `shader`. The
+glass panels frost the video's first frame.
 
 The settings app has a **Wallpaper** page (`veyron-settings --page
 wallpaper`) for the picture and the folders the picker reads.

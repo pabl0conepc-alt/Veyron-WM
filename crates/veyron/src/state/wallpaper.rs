@@ -148,6 +148,9 @@ pub struct Wallpaper {
     folders: Vec<PathBuf>,
     /// The picture asked for (from the config or the picker).
     want: Option<PathBuf>,
+    /// The video playing behind everything (`[wallpaper] video` or picked
+    /// here): its card is the one marked in the picker.
+    video: Option<PathBuf>,
     current: Option<Picture>,
     incoming: Option<(Picture, Instant)>,
     loads: usize,
@@ -210,6 +213,7 @@ impl Default for Wallpaper {
             output: (1920, 1080),
             folders: WallpaperConfig::default().folder_paths(),
             want: None,
+            video: None,
             current: None,
             incoming: None,
             loads: 0,
@@ -265,6 +269,11 @@ impl Wallpaper {
         if folders != self.folders {
             self.folders = folders;
             self.scanned = false;
+        }
+        let video = config.video_path();
+        if video != self.video {
+            self.video = video;
+            self.panel_dirty = true;
         }
         let want = config.image_path();
         if !SUPPORTED {
@@ -338,9 +347,10 @@ impl Wallpaper {
 
     /// The picture in use, among the cards.
     fn selected(&self) -> Option<usize> {
+        let marked = self.video.as_ref().or(self.want.as_ref());
         self.entries
             .iter()
-            .position(|entry| Some(&entry.path) == self.want.as_ref())
+            .position(|entry| Some(&entry.path) == marked)
     }
 
     /// The arrows: use the picture `delta` cards away at once (the deck
@@ -366,8 +376,19 @@ impl Wallpaper {
         self.errors.pop()
     }
 
-    /// Use `path` now (the picker's choice).
+    /// Use `path` now (the picker's choice). A video is played by the
+    /// caller (`LiveWall`); here its card is only marked.
     pub fn select(&mut self, path: PathBuf) {
+        if is_video(&path) {
+            if self.video.as_ref() != Some(&path) {
+                self.video = Some(path);
+                self.panel_dirty = true;
+            }
+            return;
+        }
+        if self.video.take().is_some() {
+            self.panel_dirty = true;
+        }
         if !SUPPORTED || self.want.as_ref() == Some(&path) {
             return;
         }
@@ -1053,6 +1074,10 @@ fn shear(source: &Pixels, slant: i32) -> Pixels {
     }
 }
 
+/// What the + button's file chooser offers: pictures and videos.
+const PICKED_TYPES: &str = "*.png *.jpg *.jpeg *.webp *.mp4 *.webm *.mkv *.mov *.m4v \
+     *.PNG *.JPG *.JPEG *.WEBP *.MP4 *.WEBM *.MKV *.MOV *.M4V";
+
 /// Ask for pictures with the first file chooser installed. An empty list
 /// when nothing was picked.
 fn choose_pictures() -> Result<Vec<PathBuf>, String> {
@@ -1069,7 +1094,7 @@ fn choose_pictures() -> Result<Vec<PathBuf>, String> {
             .arg(title)
             .arg("--getopenfilename")
             .arg(&home)
-            .arg("*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP")
+            .arg(PICKED_TYPES)
             .args(["--multiple", "--separate-output"])
             .stdin(std::process::Stdio::null())
             .output()
@@ -1077,7 +1102,7 @@ fn choose_pictures() -> Result<Vec<PathBuf>, String> {
         super::child_command("zenity")
             .args(["--file-selection", "--multiple", "--separator=\n"])
             .arg(format!("--title={title}"))
-            .arg("--file-filter=*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP")
+            .arg(format!("--file-filter={PICKED_TYPES}"))
             .stdin(std::process::Stdio::null())
             .output()
     } else {
@@ -1101,7 +1126,7 @@ fn picked_paths(text: &str) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(PathBuf::from)
-        .filter(|path| is_picture(path))
+        .filter(|path| is_picture(path) || is_video(path))
         .collect()
 }
 
@@ -1326,6 +1351,11 @@ impl Colors {
     }
 }
 
+/// A file the live wallpaper plays (mp4, webm, mkv…).
+pub(super) fn is_video(path: &Path) -> bool {
+    super::livewall::LiveWall::is_video(path)
+}
+
 fn is_picture(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -1357,6 +1387,8 @@ pub fn scan_folders(folders: &[PathBuf], output: (i32, i32)) -> Vec<PathBuf> {
                 if depth < 3 {
                     stack.push((path, depth + 1));
                 }
+            } else if is_video(&path) {
+                plain.push(path);
             } else if is_picture(&path) {
                 match package_root(&path) {
                     Some(root) => packages.entry(root).or_default().push(path),
@@ -1430,7 +1462,11 @@ fn thumbnail(path: &Path, size: (i32, i32)) -> Option<Pixels> {
     {
         Some(data) => data,
         None => {
-            let pixels = decode_cover(path, size).ok()?;
+            let pixels = if is_video(path) {
+                video_frame(path, size)?
+            } else {
+                decode_cover(path, size).ok()?
+            };
             if let Some(file) = &cached {
                 if let Some(dir) = file.parent() {
                     let _ = std::fs::create_dir_all(dir);
@@ -1440,11 +1476,89 @@ fn thumbnail(path: &Path, size: (i32, i32)) -> Option<Pixels> {
             pixels.data
         }
     };
-    Some(Pixels {
+    let mut pixels = Pixels {
         width: size.0,
         height: size.1,
         data,
-    })
+    };
+    if is_video(path) {
+        play_badge(&mut pixels);
+    }
+    Some(pixels)
+}
+
+/// A frame from a second into `path` (the first, for shorter clips),
+/// scaled to cover `size` and cropped evenly, by ffmpeg.
+fn video_frame(path: &Path, (width, height): (i32, i32)) -> Option<Pixels> {
+    let expected = (width * height * 4) as usize;
+    let filter = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+    );
+    for seek in ["1", "0"] {
+        let output = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-ss", seek, "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", &filter])
+            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if output.status.success() && output.stdout.len() == expected {
+            return Some(Pixels {
+                width,
+                height,
+                data: output.stdout,
+            });
+        }
+    }
+    tracing::debug!(path = %path.display(), "no frame for the video's card (is ffmpeg installed?)");
+    None
+}
+
+/// A ▶ in a dark disc in the middle of a video's card.
+fn play_badge(pixels: &mut Pixels) {
+    let mut canvas = Canvas {
+        width: pixels.width,
+        height: pixels.height,
+        pixels: std::mem::take(&mut pixels.data),
+    };
+    let (cx, cy) = (pixels.width as f32 / 2.0, pixels.height as f32 / 2.0);
+    let radius = (pixels.height as f32 * 0.16).clamp(14.0, 30.0);
+    canvas.disc(cx, cy, radius, [0.0, 0.0, 0.0, 0.55]);
+    // The triangle, its weight a little right of centre as the eye wants.
+    let size = radius * 0.62;
+    let a = (cx - size * 0.45, cy - size * 0.75);
+    let b = (cx - size * 0.45, cy + size * 0.75);
+    let c = (cx + size * 0.85, cy);
+    let edge = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| {
+        (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
+    };
+    let (x0, x1) = (a.0.floor() as i32, c.0.ceil() as i32);
+    let (y0, y1) = (a.1.floor() as i32, b.1.ceil() as i32);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let mut inside = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let (px, py) = (
+                        x as f32 + (sx as f32 + 0.5) / 4.0,
+                        y as f32 + (sy as f32 + 0.5) / 4.0,
+                    );
+                    let (e0, e1, e2) = (edge(a, b, px, py), edge(b, c, px, py), edge(c, a, px, py));
+                    if (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)
+                        || (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0)
+                    {
+                        inside += 1;
+                    }
+                }
+            }
+            if inside > 0 {
+                canvas.blend(x, y, [1.0, 1.0, 1.0, 0.95], inside as f32 / 16.0);
+            }
+        }
+    }
+    pixels.data = canvas.pixels;
 }
 
 #[cfg(feature = "orb-shell")]
@@ -1733,6 +1847,129 @@ mod tests {
             "stops at the end"
         );
         assert_eq!(wallpaper.step(-2), Some(PathBuf::from("/w/0.png")));
+    }
+
+    #[test]
+    fn a_video_card_plays_the_video_and_keeps_the_picture_underneath() {
+        let mut wallpaper = Wallpaper::default();
+        wallpaper.set_output(1366, 768);
+        wallpaper.entries = ["/w/0.png", "/w/1.mp4", "/w/2.png"]
+            .iter()
+            .map(|path| Entry {
+                path: PathBuf::from(path),
+                thumb: None,
+            })
+            .collect();
+        wallpaper.open = true;
+        wallpaper.rise.set_position(100.0);
+        wallpaper.want = Some(PathBuf::from("/w/0.png"));
+        // A click on the video's card.
+        let (_, h, _) = wallpaper.card();
+        let point: Point<f64, Logical> = (
+            wallpaper.deck_left() + wallpaper.pitch() + 10.0,
+            wallpaper.deck_top() + f64::from(h) - 1.0,
+        )
+            .into();
+        assert!(wallpaper.press(point));
+        assert_eq!(wallpaper.release(point), Some(PathBuf::from("/w/1.mp4")));
+        assert_eq!(wallpaper.selected(), Some(1), "the video's card is marked");
+        assert_eq!(
+            wallpaper.want,
+            Some(PathBuf::from("/w/0.png")),
+            "the picture stays"
+        );
+        // The arrows walk on to a picture: the video lets go.
+        assert_eq!(wallpaper.step(1), Some(PathBuf::from("/w/2.png")));
+        assert_eq!(wallpaper.video, None);
+    }
+
+    #[test]
+    fn the_folders_list_videos_and_the_file_chooser_takes_them() {
+        let dir = std::env::temp_dir().join(format!("veyron-video-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        for name in ["a.png", "b.mp4", "c.webm", "d.txt"] {
+            std::fs::write(dir.join(name), b"").expect("a file");
+        }
+        let names: Vec<String> = scan_folders(std::slice::from_ref(&dir), (1366, 768))
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["a.png", "b.mp4", "c.webm"]);
+        assert_eq!(
+            picked_paths("/x/a.MP4\n/x/b.txt\n/x/c.jpg\n").len(),
+            2,
+            "videos and pictures, nothing else"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The card of a video: its frame from ffmpeg, with a ▶ in the middle.
+    /// Skipped where ffmpeg is not installed.
+    #[test]
+    fn a_video_card_shows_a_frame_and_a_play_sign() {
+        let dir = std::env::temp_dir().join(format!("veyron-video-card-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let video = dir.join("red.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=2",
+            ])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("ffmpeg missing: skipped");
+            return;
+        }
+        let pixels = video_frame(&video, (120, 200)).expect("a frame");
+        let mut card = Pixels {
+            width: pixels.width,
+            height: pixels.height,
+            data: pixels.data.clone(),
+        };
+        play_badge(&mut card);
+        let at = |pixels: &Pixels, x: i32, y: i32| {
+            let index = ((y * pixels.width + x) * 4) as usize;
+            [
+                pixels.data[index],
+                pixels.data[index + 1],
+                pixels.data[index + 2],
+            ]
+        };
+        let corner = at(&card, 3, 3);
+        assert!(
+            corner[2] > 200 && corner[1] < 60 && corner[0] < 60,
+            "red: {corner:?}"
+        );
+        let middle = at(&card, 60, 100);
+        assert!(middle.iter().all(|c| *c > 200), "white ▶: {middle:?}");
+        if let Some(dir) = std::env::var_os("VEYRON_PREVIEW") {
+            let rgba: Vec<u8> = card
+                .data
+                .chunks(4)
+                .flat_map(|p| [p[2], p[1], p[0], 255])
+                .collect();
+            image::save_buffer(
+                PathBuf::from(dir).join("video-card.png"),
+                &rgba,
+                card.width as u32,
+                card.height as u32,
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("save");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
