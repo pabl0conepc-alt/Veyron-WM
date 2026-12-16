@@ -38,7 +38,7 @@ use smithay::{
             },
             gles::{
                 element::PixelShaderElement, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer,
-                GlesTexProgram, Uniform, UniformName, UniformType,
+                Uniform, UniformName, UniformType,
             },
             utils::{CommitCounter, DamageSet, OpaqueRegions},
         },
@@ -57,6 +57,8 @@ const POWER_EVERY: Duration = Duration::from_secs(30);
 struct Frame {
     data: Vec<u8>,
     number: u64,
+    /// Width and height of `data`, four bytes a pixel.
+    size: (i32, i32),
 }
 
 /// What the reading thread and the compositor share.
@@ -68,38 +70,37 @@ struct Shared {
     error: Mutex<Option<String>>,
 }
 
-/// Texels per row of the texture the NV12 bytes are packed into (four
-/// bytes to a texel).
-const PACK_WIDTH: i32 = 1024;
-
-/// The texture size that holds a `width` × `height` NV12 frame.
 /// Frames read ahead of the one on screen: about a third of a second at
-/// 24 fps, 12 MB at 1366×768.
+/// 24 fps, 10 MB for a 736×414 clip.
 const AHEAD: usize = 8;
 
-fn packed_size((width, height): (i32, i32)) -> (i32, i32) {
-    let bytes = width * height * 3 / 2;
-    let row = PACK_WIDTH * 4;
-    (PACK_WIDTH, (bytes + row - 1) / row)
-}
-
 /// `ffmpeg`'s arguments: decoded and scaled on the GPU (VA-API), or all on
-/// the CPU when that fails. Both write NV12 frames that cover the screen.
+/// the CPU when that fails. Both write B G R X frames of `width` × `height`,
+/// a plain texture the GPU stretches over the screen.
 /// The rate frames are taken at: the video's own when it is at most `cap`
 /// (a 30 fps video at 24 drops one frame in five, a visible jolt six times
 /// a second), else `cap`. `ffprobe` gives the video's rate as a fraction.
-fn playback_rate(path: &std::path::Path, cap: u32) -> (String, Duration) {
-    let own = Command::new("ffprobe")
+/// Also the video's own size, when `ffprobe` can tell.
+fn playback_rate(path: &std::path::Path, cap: u32) -> (String, Duration, Option<(i32, i32)>) {
+    let text = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-        .args(["stream=avg_frame_rate", "-of", "csv=p=0"])
+        .args(["stream=width,height,avg_frame_rate", "-of", "csv=p=0"])
         .arg(path)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
         .and_then(|out| String::from_utf8(out.stdout).ok())
-        .and_then(|text| parse_rate(text.trim()).map(|fps| (text.trim().to_string(), fps)));
-    match own {
+        .unwrap_or_default();
+    let fields: Vec<&str> = text.trim().split(',').collect();
+    let size = match fields[..] {
+        [w, h, _] => w.parse().ok().zip(h.parse().ok()),
+        _ => None,
+    };
+    let own = fields
+        .last()
+        .and_then(|rate| parse_rate(rate).map(|fps| (rate.to_string(), fps)));
+    let (rate, every) = match own {
         Some((text, fps)) if fps <= f64::from(cap) + 0.5 => {
             (text, Duration::from_secs_f64(1.0 / fps))
         }
@@ -107,7 +108,30 @@ fn playback_rate(path: &std::path::Path, cap: u32) -> (String, Duration) {
             cap.to_string(),
             Duration::from_secs_f64(1.0 / f64::from(cap.max(1))),
         ),
-    }
+    };
+    (rate, every, size)
+}
+
+/// The size frames are decoded at: the video's own, or smaller when it is
+/// bigger than it needs to be to cover the screen. The GPU stretches it
+/// over the screen. Without the video's size, the screen's.
+fn frame_size(video: Option<(i32, i32)>, (screen_w, screen_h): (i32, i32)) -> (i32, i32) {
+    let Some((w, h)) = video.filter(|(w, h)| *w > 1 && *h > 1) else {
+        return (screen_w & !1, screen_h & !1);
+    };
+    let cover = (f64::from(screen_w) / f64::from(w)).max(f64::from(screen_h) / f64::from(h));
+    let scale = cover.min(1.0);
+    let even = |v: i32| ((f64::from(v) * scale).ceil() as i32 + 1) & !1;
+    (even(w).max(2), even(h).max(2))
+}
+
+/// The part of a `frame`-sized picture that covers a `screen` of another
+/// shape, centred: what is cut off is cut off evenly on both sides.
+fn cover_rect((fw, fh): (i32, i32), (sw, sh): (i32, i32)) -> Rectangle<f64, Logical> {
+    let (fw, fh, sw, sh) = (f64::from(fw), f64::from(fh), f64::from(sw), f64::from(sh));
+    let scale = (sw / fw).max(sh / fh);
+    let (w, h) = (sw / scale, sh / scale);
+    Rectangle::new(((fw - w) / 2.0, (fh - h) / 2.0).into(), (w, h).into())
 }
 
 /// `30`, `30000/1001` or `25/1` as frames a second (above 1).
@@ -129,18 +153,16 @@ fn ffmpeg_args(
     let filter = if gpu {
         args.extend(["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"].map(String::from));
         format!(
-            "fps={fps},scale_vaapi=w={width}:h={height}:force_original_aspect_ratio=increase:force_divisible_by=2:mode=fast:format=nv12:out_color_matrix=bt709:out_range=tv,hwdownload,format=nv12,crop={width}:{height}"
+            "fps={fps},scale_vaapi=w={width}:h={height}:mode=fast:format=nv12,hwdownload,format=nv12,format=bgr0"
         )
     } else {
-        format!(
-            "fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase:flags=fast_bilinear:out_color_matrix=bt709:out_range=tv,crop={width}:{height},format=nv12"
-        )
+        format!("fps={fps},scale={width}:{height}:flags=fast_bilinear,format=bgr0")
     };
     args.extend(["-stream_loop", "-1", "-i"].map(String::from));
     args.push(path.to_string_lossy().into_owned());
     args.extend(["-an", "-sn", "-vf"].map(String::from));
     args.push(filter);
-    args.extend(["-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"].map(String::from));
+    args.extend(["-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"].map(String::from));
     args
 }
 
@@ -148,28 +170,26 @@ fn ffmpeg_args(
 struct Video {
     shared: Arc<Shared>,
     child: Arc<Mutex<Option<Child>>>,
-    /// The frame's size (even, at most the screen's).
+    /// The frame's size, as the reading thread decided it.
     size: (i32, i32),
     buffer: Option<MemoryRenderBuffer>,
     shown: u64,
 }
 
 impl Video {
-    fn start(path: &std::path::Path, size: (i32, i32), fps: u32) -> Result<Self, String> {
-        let size = (size.0 & !1, size.1 & !1);
+    fn start(path: &std::path::Path, screen: (i32, i32), fps: u32) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
         let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let thread_shared = shared.clone();
         let thread_child = child.clone();
         let path = path.to_path_buf();
-        let frame_bytes = (size.0 * size.1 * 3 / 2) as usize;
-        let (pack_w, pack_h) = packed_size(size);
-        let texture_bytes = (pack_w * pack_h * 4) as usize;
         std::thread::Builder::new()
             .name("veyron-video".into())
             .spawn(move || {
                 let mut number = 0u64;
-                let (rate, every) = playback_rate(&path, fps);
+                let (rate, every, own) = playback_rate(&path, fps);
+                let size = frame_size(own, screen);
+                let frame_bytes = (size.0 * size.1 * 4) as usize;
                 for gpu in [true, false] {
                     let spawned = Command::new("ffmpeg")
                         .args(ffmpeg_args(&path, size, &rate, gpu))
@@ -201,8 +221,8 @@ impl Video {
                             let mut buffer = free_rx
                                 .try_recv()
                                 .ok()
-                                .filter(|buffer| buffer.len() == texture_bytes)
-                                .unwrap_or_else(|| vec![0u8; texture_bytes]);
+                                .filter(|buffer| buffer.len() == frame_bytes)
+                                .unwrap_or_else(|| vec![0u8; frame_bytes]);
                             if stdout.read_exact(&mut buffer[..frame_bytes]).is_err()
                                 || full_tx.send(buffer).is_err()
                             {
@@ -241,6 +261,7 @@ impl Video {
                             let mut frame = thread_shared.frame.lock().expect("frame");
                             std::mem::swap(&mut frame.data, &mut data);
                             frame.number = number;
+                            frame.size = size;
                         }
                         let _ = free_tx.send(data);
                         next += every;
@@ -280,7 +301,7 @@ impl Video {
         Ok(Self {
             shared,
             child,
-            size,
+            size: (0, 0),
             buffer: None,
             shown: 0,
         })
@@ -295,13 +316,17 @@ impl Video {
         }
         let first = self.shown == 0;
         self.shown = frame.number;
-        let packed = packed_size(self.size);
+        let size = frame.size;
+        if size != self.size {
+            self.size = size;
+            self.buffer = None;
+        }
         match &mut self.buffer {
             None => {
                 self.buffer = Some(MemoryRenderBuffer::from_slice(
                     &frame.data,
-                    Fourcc::Abgr8888,
-                    packed,
+                    Fourcc::Xrgb8888,
+                    size,
                     1,
                     Transform::Normal,
                     None,
@@ -312,7 +337,7 @@ impl Video {
                 let _ = context.draw(|memory| {
                     let n = memory.len().min(frame.data.len());
                     memory[..n].copy_from_slice(&frame.data[..n]);
-                    Ok::<_, ()>(vec![Rectangle::from_size(packed.into())])
+                    Ok::<_, ()>(vec![Rectangle::from_size(size.into())])
                 });
             }
         }
@@ -321,107 +346,36 @@ impl Video {
 
     /// The current frame as B G R A, for the frosted copy.
     #[cfg(feature = "orb-shell")]
-    fn frame_bgra(&self) -> Option<Vec<u8>> {
+    fn frame_bgra(&self, screen: (i32, i32)) -> Option<Vec<u8>> {
         let frame = self.shared.frame.lock().expect("frame");
-        (!frame.data.is_empty()).then(|| nv12_to_bgra(&frame.data, self.size))
+        (!frame.data.is_empty()).then(|| cover_bgra(&frame.data, frame.size, screen))
     }
 }
 
-/// NV12 to B G R A (BT.709, limited range), as the shader does.
+/// The frame stretched over the screen, `frame` × `screen` cut to cover, as
+/// B G R A with full alpha: for the frosted copy, done once per video.
 #[cfg(any(feature = "orb-shell", test))]
-fn nv12_to_bgra(data: &[u8], (width, height): (i32, i32)) -> Vec<u8> {
-    let (w, h) = (width as usize, height as usize);
-    let mut out = vec![255u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let luma = f32::from(data[y * w + x]) / 255.0;
-            let uv = w * h + (y / 2) * w + (x / 2) * 2;
-            let (u, v) = (
-                (f32::from(data[uv]) - 128.0) / 255.0,
-                (f32::from(data[uv + 1]) - 128.0) / 255.0,
-            );
-            let luma = (luma - 16.0 / 255.0) * 1.164;
-            let rgb = [
-                luma + 1.793 * v,
-                luma - 0.213 * u - 0.533 * v,
-                luma + 2.112 * u,
-            ];
-            let at = (y * w + x) * 4;
-            out[at] = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-            out[at + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-            out[at + 2] = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+fn cover_bgra(data: &[u8], frame: (i32, i32), (sw, sh): (i32, i32)) -> Vec<u8> {
+    let crop = cover_rect(frame, (sw, sh));
+    let mut out = vec![255u8; (sw * sh * 4) as usize];
+    for y in 0..sh {
+        let fy = (crop.loc.y + (f64::from(y) + 0.5) * crop.size.h / f64::from(sh)) as i32;
+        for x in 0..sw {
+            let fx = (crop.loc.x + (f64::from(x) + 0.5) * crop.size.w / f64::from(sw)) as i32;
+            let from =
+                ((fy.clamp(0, frame.1 - 1) * frame.0 + fx.clamp(0, frame.0 - 1)) * 4) as usize;
+            let to = ((y * sw + x) * 4) as usize;
+            out[to..to + 3].copy_from_slice(&data[from..from + 3]);
         }
     }
     out
 }
 
-/// Unpacks the NV12 bytes and turns them into colour, one screen pixel at
-/// a time (found from `gl_FragCoord`, which stays exact on Intel GPUs where
-/// interpolated coordinates do not).
-const NV12_SHADER: &str = r#"#version 100
-
-//_DEFINES_
-
-#if defined(EXTERNAL)
-#extension GL_OES_EGL_image_external : require
-#endif
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-#if defined(EXTERNAL)
-uniform samplerExternalOES tex;
-#else
-uniform sampler2D tex;
-#endif
-
-uniform float alpha;
-varying vec2 v_coords;
-
-#if defined(DEBUG_FLAGS)
-uniform float tint;
-#endif
-
-// The frame's width and height, then the packed texture's.
-uniform vec4 frame;
-uniform vec2 frag_map;
-
-float byte_at(float offset) {
-    float texel = floor(offset / 4.0);
-    float lane = offset - texel * 4.0;
-    float row = floor(texel / frame.z);
-    float column = texel - row * frame.z;
-    vec4 v = texture2D(tex, (vec2(column, row) + 0.5) / frame.zw);
-    return lane < 0.5 ? v.r : (lane < 1.5 ? v.g : (lane < 2.5 ? v.b : v.a));
-}
-
-void main() {
-    vec2 p = floor(vec2(gl_FragCoord.x, frag_map.x + frag_map.y * gl_FragCoord.y));
-    p = clamp(p, vec2(0.0), frame.xy - 1.0);
-    float luma = byte_at(p.y * frame.x + p.x);
-    float uv = frame.x * frame.y + floor(p.y / 2.0) * frame.x + floor(p.x / 2.0) * 2.0;
-    float u = byte_at(uv) - 128.0 / 255.0;
-    float v = byte_at(uv + 1.0) - 128.0 / 255.0;
-    float y = (luma - 16.0 / 255.0) * 1.164;
-    vec3 rgb = vec3(y + 1.793 * v, y - 0.213 * u - 0.533 * v, y + 2.112 * u);
-    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0) * alpha;
-#if defined(DEBUG_FLAGS)
-    if (tint == 1.0)
-        gl_FragColor = vec4(0.0, 0.2, 0.0, 0.2) + gl_FragColor * 0.8;
-#endif
-}
-"#;
-
-/// The packed video frame drawn through [`NV12_SHADER`]: opaque, so
-/// nothing under it is drawn.
+/// The video frame over the whole screen: opaque, so nothing under it is
+/// drawn.
 #[derive(Debug)]
 pub struct VideoElement {
     inner: MemoryRenderBufferRenderElement<GlesRenderer>,
-    program: GlesTexProgram,
-    uniforms: Vec<Uniform<'static>>,
 }
 
 impl Element for VideoElement {
@@ -479,17 +433,7 @@ impl RenderElement<GlesRenderer> for VideoElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
-        frame.override_default_tex_program(self.program.clone(), self.uniforms.clone());
-        let result = RenderElement::<GlesRenderer>::draw(
-            &self.inner,
-            frame,
-            src,
-            dst,
-            damage,
-            opaque_regions,
-        );
-        frame.clear_tex_program_override();
-        result
+        RenderElement::<GlesRenderer>::draw(&self.inner, frame, src, dst, damage, opaque_regions)
     }
 
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
@@ -537,8 +481,6 @@ pub struct LiveWall {
     /// The video being replaced, still on screen until the new one has
     /// its first frame (no flash of the still picture in between).
     previous: Option<Video>,
-    /// The NV12 shader, compiled once.
-    video_program: Option<GlesTexProgram>,
     shader: Option<Shader>,
     /// The theme colours the shader paints with: deep, base, accent.
     colors: [[f32; 3]; 3],
@@ -563,7 +505,6 @@ impl Default for LiveWall {
             pause_on_battery: true,
             video: None,
             previous: None,
-            video_program: None,
             shader: None,
             colors: [[0.07, 0.06, 0.12], [0.25, 0.18, 0.45], [0.62, 0.52, 1.0]],
             paused: false,
@@ -784,8 +725,8 @@ impl LiveWall {
             }
             #[cfg(feature = "orb-shell")]
             if first {
-                if let Some(data) = video.frame_bgra() {
-                    let (w, h) = video.size;
+                if let Some(data) = video.frame_bgra(self.output) {
+                    let (w, h) = self.output;
                     self.backdrop = Some(super::wallpaper::frost_bgra(w, h, &data));
                     self.backdrop_generation += 1;
                 }
@@ -866,44 +807,17 @@ impl LiveWall {
             let Some((video, Some(buffer))) = shown.map(|video| (video, &video.buffer)) else {
                 return elements;
             };
-            if self.video_program.is_none() {
-                match renderer.compile_custom_texture_shader(
-                    NV12_SHADER,
-                    &[
-                        UniformName::new("frame", UniformType::_4f),
-                        UniformName::new("frag_map", UniformType::_2f),
-                    ],
-                ) {
-                    Ok(program) => self.video_program = Some(program),
-                    Err(error) => {
-                        self.errors.push(format!("video shader: {error}"));
-                        self.video = None;
-                        self.previous = None;
-                        return elements;
-                    }
-                }
-            }
-            let (width, height) = video.size;
-            let (pack_w, pack_h) = packed_size(video.size);
             if let Ok(inner) = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
                 Point::<f64, Physical>::from((0.0, 0.0)),
                 buffer,
                 None,
-                None,
-                Some(Size::<i32, Logical>::from((width, height))),
+                Some(cover_rect(video.size, self.output)),
+                Some(Size::<i32, Logical>::from(self.output)),
                 Kind::Unspecified,
             ) {
                 elements.push(ZoomElement::from(SceneElement::from(VideoElement {
                     inner,
-                    program: self.video_program.clone().expect("compiled"),
-                    uniforms: vec![
-                        Uniform::new(
-                            "frame",
-                            [width as f32, height as f32, pack_w as f32, pack_h as f32],
-                        ),
-                        Uniform::new("frag_map", frag_map),
-                    ],
                 })));
             }
             return elements;
@@ -1101,7 +1015,8 @@ mod tests {
         assert!((parse_rate("30000/1001").expect("ntsc") - 29.97).abs() < 0.01);
         assert_eq!(parse_rate("0/0"), None);
         assert_eq!(parse_rate("25"), Some(25.0));
-        let (rate, every) = playback_rate(std::path::Path::new("/no/such.mp4"), 24);
+        let (rate, every, size) = playback_rate(std::path::Path::new("/no/such.mp4"), 24);
+        assert_eq!(size, None);
         assert_eq!(rate, "24");
         assert!((every.as_secs_f64() - 1.0 / 24.0).abs() < 1e-9);
     }
@@ -1109,27 +1024,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nv12_frames_fit_the_packed_texture() {
-        let (w, h) = packed_size((1366, 768));
-        assert_eq!(w, PACK_WIDTH);
-        assert!(w * h * 4 >= 1366 * 768 * 3 / 2);
-        assert!((w * (h - 1) * 4) < 1366 * 768 * 3 / 2);
-        // Video white and black, limited range.
-        let (width, height) = (2, 2);
-        let mut frame = vec![235u8, 16, 235, 16, 128, 128];
-        frame.resize(6, 128);
-        let bgra = nv12_to_bgra(&frame, (width, height));
-        assert_eq!(&bgra[0..4], &[255, 255, 255, 255]);
-        assert_eq!(&bgra[4..8], &[0, 0, 0, 255]);
+    fn a_small_video_is_stretched_by_the_gpu_and_a_big_one_shrunk_first() {
+        assert_eq!(frame_size(Some((736, 414)), (1366, 768)), (736, 414));
+        assert_eq!(frame_size(Some((3840, 2160)), (1366, 768)), (1366, 770));
+        assert_eq!(frame_size(None, (1366, 768)), (1366, 768));
+        // A tall video covers the screen: its middle shows.
+        let crop = cover_rect((414, 736), (1366, 768));
+        assert!((crop.size.w - 414.0).abs() < 1e-6);
+        assert!((crop.size.h - 414.0 * 768.0 / 1366.0).abs() < 1e-6);
+        assert!((crop.loc.y - (736.0 - crop.size.h) / 2.0).abs() < 1e-6);
+        // The frost copy is the screen's size, opaque, in the frame's colours.
+        let frame = [10u8, 20, 30, 0].repeat(4);
+        let bgra = cover_bgra(&frame, (2, 2), (4, 2));
+        assert_eq!(bgra.len(), 4 * 2 * 4);
+        assert_eq!(&bgra[0..4], &[10, 20, 30, 255]);
     }
 
     #[test]
     fn the_gpu_path_scales_on_the_gpu_and_the_cpu_path_does_not() {
         let gpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), "24", true).join(" ");
         assert!(gpu.contains("-hwaccel vaapi") && gpu.contains("scale_vaapi=w=1366:h=768"));
-        assert!(gpu.contains("crop=1366:768") && gpu.ends_with("-pix_fmt nv12 -f rawvideo pipe:1"));
+        assert!(gpu.ends_with("-pix_fmt bgr0 -f rawvideo pipe:1"));
         let cpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), "24", false).join(" ");
-        assert!(!cpu.contains("vaapi") && cpu.contains("format=nv12"));
+        assert!(!cpu.contains("vaapi") && cpu.contains("format=bgr0"));
     }
 
     #[test]
