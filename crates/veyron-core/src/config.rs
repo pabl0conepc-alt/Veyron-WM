@@ -842,6 +842,8 @@ pub struct DesktopWidget {
     pub text: String,
     /// How often a command widget runs its command, in seconds.
     pub every: u32,
+    /// How big the card is drawn, 0.5 to 3 (1 is its own size).
+    pub scale: f32,
 }
 
 impl Default for DesktopWidget {
@@ -853,6 +855,7 @@ impl Default for DesktopWidget {
             style: WidgetStyle::Glass,
             text: String::new(),
             every: 60,
+            scale: 1.0,
         }
     }
 }
@@ -860,6 +863,12 @@ impl Default for DesktopWidget {
 impl DesktopConfig {
     pub fn validate(&self) -> Result<(), String> {
         for (index, widget) in self.widgets.iter().enumerate() {
+            if !(0.5..=3.0).contains(&widget.scale) {
+                return Err(format!(
+                    "desktop.widgets[{index}].scale is 0.5 to 3, got {}",
+                    widget.scale
+                ));
+            }
             if widget.every == 0 {
                 return Err(format!(
                     "desktop.widgets[{index}].every is at least 1 second"
@@ -963,6 +972,7 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+z", "snap-layouts"),
     ("super+slash", "keys"),
     ("super+v", "clipboard"),
+    ("super+shift+w", "desktop-edit"),
     ("super+n", "quiet toggle"),
     ("super+shift+g", "group"),
     ("super+shift+n", "group next"),

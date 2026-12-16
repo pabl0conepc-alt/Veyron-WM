@@ -49,6 +49,19 @@ pub enum DesktopOutput {
     /// Card `index` was dragged; its new `x`/`y` as the configuration
     /// writes them (negative ones count from the right and bottom edges).
     Moved { index: usize, x: i32, y: i32 },
+    /// Edit mode: card `index` was removed.
+    Removed { index: usize },
+    /// Edit mode: a new card.
+    Added(DesktopWidget),
+    /// Edit mode: card `index` has a new background.
+    Styled { index: usize, style: WidgetStyle },
+    /// Edit mode: card `index` was resized.
+    Scaled { index: usize, scale: f32 },
+    /// Edit mode: the words of card `index` (a note or a command) are to be
+    /// edited, in the settings.
+    EditText { index: usize },
+    /// Edit mode is over.
+    Done,
 }
 
 /// A command widget's index and the lines its command printed.
@@ -66,6 +79,11 @@ struct Slot {
     output: Vec<String>,
     ran: Option<Instant>,
     running: bool,
+    /// Edit mode: the handles around the card, and the card size they
+    /// were drawn for.
+    chrome: MemoryRenderBuffer,
+    chrome_drawn: (i32, i32),
+    chrome_for: Option<(i32, i32)>,
 }
 
 impl Slot {
@@ -79,6 +97,9 @@ impl Slot {
             output: Vec::new(),
             ran: None,
             running: false,
+            chrome: empty_buffer(),
+            chrome_drawn: (0, 0),
+            chrome_for: None,
         }
     }
 }
@@ -104,6 +125,9 @@ struct Press {
     from: (i32, i32),
     control: Option<Control>,
     dragging: bool,
+    /// Edit mode: the card's scale and size when its corner was taken to
+    /// resize it.
+    resize: Option<(f32, (f32, f32))>,
 }
 
 pub struct Desktop {
@@ -122,6 +146,12 @@ pub struct Desktop {
     commands: (Sender<CommandOutput>, Receiver<CommandOutput>),
     press: Option<Press>,
     hidden: bool,
+    /// Edit mode: handles on the cards, a bar to add more, all over the
+    /// windows.
+    editing: bool,
+    bar: MemoryRenderBuffer,
+    bar_drawn: (i32, i32),
+    bar_dirty: bool,
 }
 
 impl Default for Desktop {
@@ -141,6 +171,10 @@ impl Default for Desktop {
             commands: channel(),
             press: None,
             hidden: false,
+            editing: false,
+            bar: empty_buffer(),
+            bar_drawn: (0, 0),
+            bar_dirty: true,
         }
     }
 }
@@ -227,8 +261,15 @@ impl Desktop {
         Ink::from_palette(self.palette.as_ref())
     }
 
-    /// The card's size, without the shadow's margin.
+    /// The card's size on screen, its scale applied.
     fn size(&self, index: usize) -> (f32, f32) {
+        let (w, h) = self.base_size(index);
+        let scale = self.slots[index].widget.scale.clamp(0.5, 3.0);
+        ((w * scale).round(), (h * scale).round())
+    }
+
+    /// The card's size as drawn, without the shadow's margin.
+    fn base_size(&self, index: usize) -> (f32, f32) {
         let slot = &self.slots[index];
         let Some(font) = font() else {
             return (240.0, 120.0);
@@ -493,7 +534,7 @@ impl Desktop {
 
     /// A left press where no window is. Returns whether a card took it.
     pub fn press(&mut self, point: Point<f64, Logical>) -> bool {
-        if self.hidden {
+        if self.hidden || self.editing {
             return false;
         }
         let Some(index) = self.under(point) else {
@@ -506,6 +547,7 @@ impl Desktop {
             from: (rect.x as i32, rect.y as i32),
             control: self.control_at(index, point),
             dragging: false,
+            resize: None,
         });
         true
     }
@@ -525,6 +567,13 @@ impl Desktop {
         }
         press.dragging = true;
         press.control = None;
+        if let Some((scale, (w, h))) = press.resize {
+            let grow = ((f64::from(w) + dx) / f64::from(w)).max((f64::from(h) + dy) / f64::from(h));
+            let index = press.index;
+            let scale = ((f64::from(scale) * grow) as f32).clamp(0.5, 3.0);
+            self.slots[index].widget.scale = (scale * 20.0).round() / 20.0;
+            return true;
+        }
         let (index, from) = (press.index, press.from);
         let (w, h) = self.size(index);
         let (screen_w, screen_h) = self.output;
@@ -541,6 +590,12 @@ impl Desktop {
     /// button presses it.
     pub fn release(&mut self, point: Point<f64, Logical>) -> Option<DesktopOutput> {
         let press = self.press.take()?;
+        if press.resize.is_some() {
+            return press.dragging.then(|| DesktopOutput::Scaled {
+                index: press.index,
+                scale: self.slots[press.index].widget.scale,
+            });
+        }
         if press.dragging {
             let (x, y) = self.slots[press.index].moved?;
             let widget = &self.slots[press.index].widget;
@@ -575,7 +630,7 @@ impl Desktop {
             return false;
         }
         let ink = self.ink();
-        let mut changed = false;
+        let mut changed = self.prepare_edit(&ink);
         for index in 0..self.slots.len() {
             if !self.slots[index].dirty {
                 continue;
@@ -592,6 +647,8 @@ impl Desktop {
     /// Card `index` with its shadow's margin around it.
     fn draw(&self, index: usize, ink: &Ink) -> Canvas {
         let rect = self.rect(index);
+        let (w, h) = self.base_size(index);
+        let rect = Rect::new(rect.x, rect.y, w, h);
         let mut canvas = Canvas::new(
             (rect.w + 2.0 * MARGIN) as i32,
             (rect.h + 2.0 * MARGIN) as i32,
@@ -1008,12 +1065,33 @@ impl Desktop {
     /// The cards, front first, for the renderer to draw under the windows.
     pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
         let mut elements = Vec::new();
-        if self.hidden {
+        if self.hidden || self.editing {
             return elements;
         }
+        self.push_cards(&mut elements, renderer);
+        elements
+    }
+
+    /// Every card, the front one first.
+    fn push_cards(&self, elements: &mut Vec<ZoomElement>, renderer: &mut GlesRenderer) {
         for index in (0..self.slots.len()).rev() {
+            if self.editing {
+                let rect = self.rect(index);
+                let at = Point::from((f64::from(rect.x - CHROME), f64::from(rect.y - CHROME)));
+                push(
+                    elements,
+                    renderer,
+                    &self.slots[index].chrome,
+                    at,
+                    1.0,
+                    at,
+                    (1.0, 1.0),
+                );
+            }
             let rect = self.rect(index);
-            let location = Point::from((f64::from(rect.x - MARGIN), f64::from(rect.y - MARGIN)));
+            let scale = f64::from(self.slots[index].widget.scale.clamp(0.5, 3.0));
+            let margin = f64::from(MARGIN) * scale;
+            let location = Point::from((f64::from(rect.x) - margin, f64::from(rect.y) - margin));
             let alpha = if self
                 .press
                 .as_ref()
@@ -1024,16 +1102,15 @@ impl Desktop {
                 1.0
             };
             push(
-                &mut elements,
+                elements,
                 renderer,
                 &self.slots[index].buffer,
                 location,
                 alpha,
                 location,
-                (1.0, 1.0),
+                (scale, scale),
             );
         }
-        elements
     }
 }
 
@@ -1422,6 +1499,173 @@ mod tests {
     }
 
     #[test]
+    fn edit_mode_removes_restyles_resizes_and_adds() {
+        let mut desktop = desktop(&[widget(WidgetKind::AnalogClock, 300, 200)]);
+        let pt = |x: f32, y: f32| Point::from((f64::from(x), f64::from(y)));
+        // Not editing: the handles are not there.
+        assert_eq!(desktop.edit_press(pt(500.0, 200.0)), None);
+        desktop.set_editing(true);
+        let rect = desktop.rect(0);
+        assert_eq!(
+            desktop.edit_press(pt(rect.right(), rect.y)),
+            Some(DesktopOutput::Removed { index: 0 })
+        );
+        assert_eq!(
+            desktop.edit_press(pt(rect.x, rect.y)),
+            Some(DesktopOutput::Styled {
+                index: 0,
+                style: WidgetStyle::Solid
+            })
+        );
+        // The corner handle resizes: twice as wide, twice as big.
+        assert_eq!(desktop.edit_press(pt(rect.right(), rect.bottom())), None);
+        assert!(desktop.pointer_moved(pt(rect.right() + rect.w, rect.bottom() + 10.0)));
+        assert_eq!(
+            desktop.release(pt(rect.right() + rect.w, rect.bottom() + 10.0)),
+            Some(DesktopOutput::Scaled {
+                index: 0,
+                scale: 2.0
+            })
+        );
+        assert_eq!(desktop.rect(0).w, rect.w * 2.0);
+        // The middle of the card moves it.
+        assert_eq!(desktop.edit_press(pt(rect.x + 100.0, rect.y + 100.0)), None);
+        assert!(desktop.pointer_moved(pt(rect.x + 150.0, rect.y + 100.0)));
+        assert!(matches!(
+            desktop.release(pt(rect.x + 150.0, rect.y + 100.0)),
+            Some(DesktopOutput::Moved {
+                index: 0,
+                x: 350,
+                y: 200
+            })
+        ));
+        // The bar adds cards and ends edit mode.
+        let (_, buttons) = desktop.bar_layout();
+        let (_, note, _) = buttons
+            .iter()
+            .find(|(item, _, _)| *item == BarItem::Add(WidgetKind::Note))
+            .expect("note button");
+        let (cx, cy) = note.center();
+        assert!(matches!(
+            desktop.edit_press(pt(cx, cy)),
+            Some(DesktopOutput::Added(DesktopWidget {
+                kind: WidgetKind::Note,
+                ..
+            }))
+        ));
+        let (_, done, _) = buttons.last().expect("done");
+        let (cx, cy) = done.center();
+        assert_eq!(desktop.edit_press(pt(cx, cy)), Some(DesktopOutput::Done));
+        assert!(buttons.iter().all(|(_, rect, _)| rect.right() <= 1366.0));
+    }
+
+    /// `VEYRON_PREVIEW=dir`: edit mode drawn over a wallpaper, in
+    /// `dir/widgets-edit.png`.
+    #[test]
+    fn edit_preview() {
+        let Some(dir) = std::env::var_os("VEYRON_PREVIEW") else {
+            return;
+        };
+        let (width, height) = (1366, 768);
+        let palette = veyron_core::ThemeConfig {
+            seed: "#7c5cff".into(),
+            mode: veyron_core::ThemeMode::Dark,
+            ..veyron_core::ThemeConfig::default()
+        }
+        .palette();
+        let mut desktop = Desktop {
+            pt: true,
+            ..Desktop::default()
+        };
+        desktop.set_output(width, height);
+        desktop.restyle(&palette);
+        let note = DesktopWidget {
+            kind: WidgetKind::Note,
+            text: "Hoje:\nTestar o vídeo".into(),
+            x: 720,
+            y: 140,
+            style: WidgetStyle::Solid,
+            ..DesktopWidget::default()
+        };
+        desktop.configure(&[
+            widget(WidgetKind::Clock, 56, 64),
+            widget(WidgetKind::AnalogClock, 300, 300),
+            note,
+        ]);
+        desktop.data.clock = "14:32".into();
+        desktop.data.month = Some(Month::of(2026, 12, 16));
+        desktop.set_editing(true);
+        let ink = desktop.ink();
+        desktop.prepare_edit(&ink);
+        let mut screen = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let t = x as f32 / width as f32;
+                let index = ((y * width + x) * 4) as usize;
+                screen[index] = (120.0 + 60.0 * t) as u8;
+                screen[index + 1] = (40.0 + 30.0 * (y as f32 / height as f32)) as u8;
+                screen[index + 2] = (40.0 + 70.0 * t) as u8;
+                screen[index + 3] = 255;
+            }
+        }
+        let blit = |screen: &mut Vec<u8>, canvas: &Canvas, ox: i32, oy: i32| {
+            for cy in 0..canvas.height {
+                for cx in 0..canvas.width {
+                    let (sx, sy) = (ox + cx, oy + cy);
+                    if sx < 0 || sy < 0 || sx >= width || sy >= height {
+                        continue;
+                    }
+                    let source = ((cy * canvas.width + cx) * 4) as usize;
+                    let target = ((sy * width + sx) * 4) as usize;
+                    let alpha = f32::from(canvas.pixels[source + 3]) / 255.0;
+                    for channel in 0..3 {
+                        let over = f32::from(canvas.pixels[source + channel]);
+                        let under = f32::from(screen[target + channel]);
+                        screen[target + channel] = (over + under * (1.0 - alpha)).round() as u8;
+                    }
+                }
+            }
+        };
+        for index in 0..desktop.slots.len() {
+            let rect = desktop.rect(index);
+            let card = desktop.draw(index, &ink);
+            blit(
+                &mut screen,
+                &card,
+                (rect.x - MARGIN) as i32,
+                (rect.y - MARGIN) as i32,
+            );
+            let chrome = desktop.draw_chrome(index, &ink);
+            blit(
+                &mut screen,
+                &chrome,
+                (rect.x - CHROME) as i32,
+                (rect.y - CHROME) as i32,
+            );
+        }
+        let (bar, _) = desktop.bar_layout();
+        let canvas = desktop.draw_bar(&ink);
+        blit(
+            &mut screen,
+            &canvas,
+            (bar.x - MARGIN) as i32,
+            (bar.y - MARGIN) as i32,
+        );
+        let rgba: Vec<u8> = screen
+            .chunks(4)
+            .flat_map(|p| [p[2], p[1], p[0], 255])
+            .collect();
+        image::save_buffer(
+            std::path::PathBuf::from(dir).join("widgets-edit.png"),
+            &rgba,
+            width as u32,
+            height as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("save");
+    }
+
+    #[test]
     fn negative_corners_count_from_the_right_and_the_bottom() {
         let desktop = desktop(&[widget(WidgetKind::AnalogClock, -40, -60)]);
         let rect = desktop.rect(0);
@@ -1664,5 +1908,351 @@ mod tests {
             image::ExtendedColorType::Rgba8,
         )
         .expect("write preview");
+    }
+}
+
+/// Edit mode: room around a card for its handles.
+const CHROME: f32 = 20.0;
+/// Edit mode: a handle's diameter.
+const HANDLE: f32 = 30.0;
+/// Edit mode: the bar's height and its buttons'.
+const BAR_H: f32 = 60.0;
+const BAR_BUTTON: f32 = 40.0;
+
+/// The cards the edit bar adds, with their names in English and Portuguese.
+const KINDS: [(WidgetKind, &str, &str); 9] = [
+    (WidgetKind::Clock, "Clock", "Relógio"),
+    (WidgetKind::AnalogClock, "Clock face", "Analógico"),
+    (WidgetKind::Calendar, "Calendar", "Calendário"),
+    (WidgetKind::System, "System", "Sistema"),
+    (WidgetKind::Battery, "Battery", "Bateria"),
+    (WidgetKind::Weather, "Weather", "Clima"),
+    (WidgetKind::Media, "Music", "Música"),
+    (WidgetKind::Note, "Note", "Nota"),
+    (WidgetKind::Command, "Command", "Comando"),
+];
+
+/// A handle on a card in edit mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Handle {
+    Remove,
+    Style,
+    Text,
+    Resize,
+}
+
+/// A button on the edit bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BarItem {
+    Add(WidgetKind),
+    Done,
+}
+
+impl Desktop {
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+
+    /// Start or end edit mode.
+    pub fn set_editing(&mut self, editing: bool) {
+        self.editing = editing;
+        self.press = None;
+        self.bar_dirty = true;
+        for slot in &mut self.slots {
+            slot.chrome_for = None;
+        }
+    }
+
+    /// Where the handles of card `index` are, on screen.
+    fn handles(&self, index: usize) -> Vec<(Handle, (f32, f32))> {
+        let rect = self.rect(index);
+        let mut handles = vec![
+            (Handle::Remove, (rect.right(), rect.y)),
+            (Handle::Style, (rect.x, rect.y)),
+            (Handle::Resize, (rect.right(), rect.bottom())),
+        ];
+        if matches!(
+            self.slots[index].widget.kind,
+            WidgetKind::Note | WidgetKind::Command
+        ) {
+            handles.push((Handle::Text, (rect.x + rect.w / 2.0, rect.y)));
+        }
+        handles
+    }
+
+    /// The edit bar and its buttons, on screen.
+    fn bar_layout(&self) -> (Rect, Vec<(BarItem, Rect, String)>) {
+        let face_width = |text: &str| {
+            font().map_or(text.len() as f32 * 8.0, |font| {
+                font.label().measure(text) as f32
+            })
+        };
+        let mut items: Vec<(BarItem, String)> = KINDS
+            .iter()
+            .map(|(kind, en, pt)| {
+                (
+                    BarItem::Add(*kind),
+                    format!("+ {}", if self.pt { pt } else { en }),
+                )
+            })
+            .collect();
+        items.push((
+            BarItem::Done,
+            (if self.pt { "Pronto" } else { "Done" }).to_string(),
+        ));
+        let gap = 8.0;
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|(_, label)| face_width(label) + 28.0)
+            .collect();
+        let total = widths.iter().sum::<f32>() + gap * (items.len() - 1) as f32 + 2.0 * 12.0;
+        let (screen_w, screen_h) = (self.output.0 as f32, self.output.1 as f32);
+        let bar = Rect::new(
+            ((screen_w - total) / 2.0).max(0.0).round(),
+            (screen_h - BAR_H - 28.0).round(),
+            total.round(),
+            BAR_H,
+        );
+        let mut x = bar.x + 12.0;
+        let y = bar.y + (BAR_H - BAR_BUTTON) / 2.0;
+        let buttons = items
+            .into_iter()
+            .zip(widths)
+            .map(|((item, label), w)| {
+                let rect = Rect::new(x, y, w, BAR_BUTTON);
+                x += w + gap;
+                (item, rect, label)
+            })
+            .collect();
+        (bar, buttons)
+    }
+
+    /// A left press in edit mode. Every press is taken; some answer at
+    /// once (remove, restyle, add, done), others start a drag (move, resize).
+    pub fn edit_press(&mut self, point: Point<f64, Logical>) -> Option<DesktopOutput> {
+        if !self.editing {
+            return None;
+        }
+        let (px, py) = (point.x as f32, point.y as f32);
+        let (bar, buttons) = self.bar_layout();
+        if bar.contains(px, py) {
+            let item = buttons
+                .iter()
+                .find(|(_, rect, _)| rect.contains(px, py))
+                .map(|(item, _, _)| *item)?;
+            return Some(match item {
+                BarItem::Done => DesktopOutput::Done,
+                BarItem::Add(kind) => DesktopOutput::Added(self.new_widget(kind)),
+            });
+        }
+        for index in (0..self.slots.len()).rev() {
+            let hit = self
+                .handles(index)
+                .into_iter()
+                .find(|(_, (cx, cy))| (cx - px).hypot(cy - py) <= HANDLE / 2.0 + 4.0);
+            match hit {
+                Some((Handle::Remove, _)) => return Some(DesktopOutput::Removed { index }),
+                Some((Handle::Text, _)) => return Some(DesktopOutput::EditText { index }),
+                Some((Handle::Style, _)) => {
+                    let style = match self.slots[index].widget.style {
+                        WidgetStyle::Glass => WidgetStyle::Solid,
+                        WidgetStyle::Solid => WidgetStyle::None,
+                        WidgetStyle::None => WidgetStyle::Glass,
+                    };
+                    return Some(DesktopOutput::Styled { index, style });
+                }
+                Some((Handle::Resize, _)) => {
+                    let rect = self.rect(index);
+                    self.press = Some(Press {
+                        index,
+                        at: point,
+                        from: (rect.x as i32, rect.y as i32),
+                        control: None,
+                        dragging: false,
+                        resize: Some((self.slots[index].widget.scale, (rect.w, rect.h))),
+                    });
+                    return None;
+                }
+                None => {}
+            }
+        }
+        if let Some(index) = self.under(point) {
+            let rect = self.rect(index);
+            self.press = Some(Press {
+                index,
+                at: point,
+                from: (rect.x as i32, rect.y as i32),
+                control: None,
+                dragging: false,
+                resize: None,
+            });
+        }
+        None
+    }
+
+    /// A new card of `kind`, near the middle of the screen.
+    fn new_widget(&self, kind: WidgetKind) -> DesktopWidget {
+        let shift = 24 * (self.slots.len() as i32 % 6);
+        let mut widget = DesktopWidget {
+            kind,
+            x: (self.output.0 / 2 - 160 + shift).max(0),
+            y: (self.output.1 / 3 + shift).max(0),
+            ..DesktopWidget::default()
+        };
+        match kind {
+            WidgetKind::Note => widget.text = (if self.pt { "Nota" } else { "Note" }).into(),
+            WidgetKind::Command => widget.text = "uptime -p".into(),
+            _ => {}
+        }
+        widget
+    }
+
+    /// Draw the handles and the bar when they changed.
+    fn prepare_edit(&mut self, ink: &Ink) -> bool {
+        if !self.editing {
+            return false;
+        }
+        let mut changed = false;
+        for index in 0..self.slots.len() {
+            let rect = self.rect(index);
+            let key = (rect.w as i32, rect.h as i32);
+            if self.slots[index].chrome_for == Some(key) {
+                continue;
+            }
+            let canvas = self.draw_chrome(index, ink);
+            let slot = &mut self.slots[index];
+            slot.chrome_for = Some(key);
+            upload(&mut slot.chrome, &mut slot.chrome_drawn, &canvas);
+            changed = true;
+        }
+        if self.bar_dirty {
+            self.bar_dirty = false;
+            let canvas = self.draw_bar(ink);
+            upload(&mut self.bar, &mut self.bar_drawn, &canvas);
+            changed = true;
+        }
+        changed
+    }
+
+    fn draw_chrome(&self, index: usize, ink: &Ink) -> Canvas {
+        let rect = self.rect(index);
+        let mut canvas = Canvas::new(
+            (rect.w + 2.0 * CHROME) as i32,
+            (rect.h + 2.0 * CHROME) as i32,
+        );
+        let (ox, oy) = (rect.x - CHROME, rect.y - CHROME);
+        let card = Rect::new(CHROME, CHROME, rect.w, rect.h);
+        stroke_rounded(&mut canvas, card, CORNER, 2.0, ink.accent);
+        let r = HANDLE / 2.0;
+        for (handle, (cx, cy)) in self.handles(index) {
+            let (cx, cy) = (cx - ox, cy - oy);
+            let (fill, mark) = match handle {
+                Handle::Remove => (ink.danger, ink.on_danger),
+                Handle::Resize => (ink.accent, ink.on_accent),
+                Handle::Style | Handle::Text => (ink.raised, ink.text),
+            };
+            canvas.disc(cx, cy + 1.5, r + 1.0, with_alpha(ink.shadow, 0.25));
+            canvas.disc(cx, cy, r, fill);
+            match handle {
+                Handle::Remove => {
+                    line(
+                        &mut canvas,
+                        (cx - 5.5, cy - 5.5),
+                        (cx + 5.5, cy + 5.5),
+                        2.4,
+                        mark,
+                    );
+                    line(
+                        &mut canvas,
+                        (cx - 5.5, cy + 5.5),
+                        (cx + 5.5, cy - 5.5),
+                        2.4,
+                        mark,
+                    );
+                }
+                Handle::Resize => {
+                    line(
+                        &mut canvas,
+                        (cx - 6.0, cy - 6.0),
+                        (cx + 6.0, cy + 6.0),
+                        2.2,
+                        mark,
+                    );
+                    line(&mut canvas, (cx + 6.0, cy + 6.0), (cx + 6.0, cy), 2.2, mark);
+                    line(&mut canvas, (cx + 6.0, cy + 6.0), (cx, cy + 6.0), 2.2, mark);
+                    line(&mut canvas, (cx - 6.0, cy - 6.0), (cx - 6.0, cy), 2.2, mark);
+                    line(&mut canvas, (cx - 6.0, cy - 6.0), (cx, cy - 6.0), 2.2, mark);
+                }
+                Handle::Style => {
+                    let square = Rect::new(cx - 7.0, cy - 7.0, 14.0, 14.0);
+                    fill_rounded(
+                        &mut canvas,
+                        Rect::new(cx - 7.0, cy - 7.0, 7.0, 14.0),
+                        2.0,
+                        mark,
+                    );
+                    stroke_rounded(&mut canvas, square, 3.0, 1.8, mark);
+                }
+                Handle::Text => {
+                    line(
+                        &mut canvas,
+                        (cx - 5.0, cy + 5.0),
+                        (cx + 5.0, cy - 5.0),
+                        3.0,
+                        mark,
+                    );
+                    line(
+                        &mut canvas,
+                        (cx - 6.5, cy + 6.5),
+                        (cx - 5.0, cy + 5.0),
+                        1.6,
+                        mark,
+                    );
+                }
+            }
+        }
+        canvas
+    }
+
+    fn draw_bar(&self, ink: &Ink) -> Canvas {
+        let (bar, buttons) = self.bar_layout();
+        let mut canvas = Canvas::new((bar.w + 2.0 * MARGIN) as i32, (bar.h + 2.0 * MARGIN) as i32);
+        let Some(font) = font() else {
+            return canvas;
+        };
+        let (ox, oy) = (bar.x - MARGIN, bar.y - MARGIN);
+        let local = Rect::new(MARGIN, MARGIN, bar.w, bar.h);
+        kit::shadow(&mut canvas, local, BAR_H / 2.0, Elevation::Overlay, ink);
+        fill_rounded(&mut canvas, local, BAR_H / 2.0, ink.surface);
+        stroke_rounded(
+            &mut canvas,
+            local,
+            BAR_H / 2.0,
+            1.0,
+            with_alpha(ink.text, 0.10),
+        );
+        for (item, rect, label) in buttons {
+            let rect = Rect::new(rect.x - ox, rect.y - oy, rect.w, rect.h);
+            let (fill, text) = match item {
+                BarItem::Done => (ink.accent, ink.on_accent),
+                BarItem::Add(_) => (ink.raised, ink.text),
+            };
+            fill_rounded(&mut canvas, rect, BAR_BUTTON / 2.0, fill);
+            text_centered(&mut canvas, font, font.label(), &label, rect, text);
+        }
+        canvas
+    }
+
+    /// Edit mode: the bar, the handles and the cards, over the windows.
+    pub fn edit_elements(&self, renderer: &mut GlesRenderer) -> Vec<ZoomElement> {
+        let mut elements = Vec::new();
+        if !self.editing || self.hidden {
+            return elements;
+        }
+        let (bar, _) = self.bar_layout();
+        let at = Point::from((f64::from(bar.x - MARGIN), f64::from(bar.y - MARGIN)));
+        push(&mut elements, renderer, &self.bar, at, 1.0, at, (1.0, 1.0));
+        self.push_cards(&mut elements, renderer);
+        elements
     }
 }

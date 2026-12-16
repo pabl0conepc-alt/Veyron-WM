@@ -230,6 +230,8 @@ pub struct Effects {
     pub keys: bool,
     /// Open or close the clipboard history.
     pub clipboard: bool,
+    /// Start or end editing the desktop widgets.
+    pub desktop_edit: bool,
     /// Show the welcome screen.
     pub welcome: bool,
     /// Change do not disturb.
@@ -1354,6 +1356,7 @@ impl Wm {
             Action::SnapLayouts => effects.snap_layouts = true,
             Action::Keys => effects.keys = true,
             Action::Clipboard => effects.clipboard = true,
+            Action::DesktopEdit => effects.desktop_edit = true,
             Action::Welcome => effects.welcome = true,
             Action::Quiet { op } => effects.quiet = Some(op),
             Action::NightLight { op } => effects.night_light = Some(op),

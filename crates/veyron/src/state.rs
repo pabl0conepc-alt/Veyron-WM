@@ -129,6 +129,7 @@ macro_rules! shell_elements {
             let renderer: &mut GlesRenderer = &mut *$renderer;
             // The shortcut sheet over everything.
             let mut elements: Vec<ZoomElement> = $state.keys.elements(renderer);
+            elements.extend($state.desktop.edit_elements(renderer));
             elements.extend($state.clipboard.elements(renderer));
             #[cfg(feature = "rice")]
             elements.extend($state.welcome.elements(renderer));
@@ -376,6 +377,9 @@ enum KeyAction {
     /// A key for the open clipboard history.
     #[cfg(feature = "orb-shell")]
     Clipboard(keys::SheetKey),
+    /// Escape while editing the desktop widgets.
+    #[cfg(feature = "orb-shell")]
+    DesktopDone,
     /// A key for the open welcome screen.
     #[cfg(all(feature = "orb-shell", feature = "rice"))]
     Welcome(keys::SheetKey),
@@ -1934,6 +1938,12 @@ impl Veyron {
                         return FilterResult::Intercept(KeyAction::Picker(step));
                     }
                 }
+                // Escape ends editing the desktop widgets.
+                #[cfg(feature = "orb-shell")]
+                if data.desktop.editing() && keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape
+                {
+                    return FilterResult::Intercept(KeyAction::DesktopDone);
+                }
                 // An open sheet (the shortcuts) takes every key but chords
                 // with super, ctrl or alt, which still reach the bindings.
                 #[cfg(feature = "orb-shell")]
@@ -2061,6 +2071,11 @@ impl Veyron {
             }
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Consumed) => {}
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::DesktopDone) => {
+                self.desktop.set_editing(false);
+                self.needs_redraw = true;
+            }
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Sheet(key)) => {
                 self.keys.key(key);
@@ -2341,6 +2356,24 @@ impl Veyron {
             pointer.frame(self);
             return;
         }
+        // Editing the desktop widgets takes every button: the left one
+        // moves, resizes, restyles, removes and adds cards.
+        #[cfg(feature = "orb-shell")]
+        if self.desktop.editing() {
+            if state == ButtonState::Released && self.desktop_button == Some(button) {
+                self.desktop_button = None;
+                if let Some(output) = self.desktop.release(self.pointer_location) {
+                    self.desktop_output(output);
+                }
+            } else if state == ButtonState::Pressed && button == BTN_LEFT {
+                self.desktop_button = Some(button);
+                if let Some(output) = self.desktop.edit_press(self.pointer_location) {
+                    self.desktop_output(output);
+                }
+            }
+            self.needs_redraw = true;
+            return;
+        }
         // An open sheet takes every press (one outside closes it) and the
         // release of that button.
         #[cfg(feature = "orb-shell")]
@@ -2548,10 +2581,8 @@ impl Veyron {
         #[cfg(feature = "orb-shell")]
         if state == ButtonState::Released && self.desktop_button == Some(button) {
             self.desktop_button = None;
-            if let Some(desktop::DesktopOutput::Moved { index, x, y }) =
-                self.desktop.release(self.pointer_location)
-            {
-                self.save_widget_place(index, x, y);
+            if let Some(output) = self.desktop.release(self.pointer_location) {
+                self.desktop_output(output);
             }
             self.needs_redraw = true;
             return;
@@ -3630,6 +3661,107 @@ impl Veyron {
         }
     }
 
+    /// Do what the desktop widgets asked: most edits are written into
+    /// `[[desktop.widgets]]`, and the reload that follows shows them.
+    #[cfg(feature = "orb-shell")]
+    fn desktop_output(&mut self, output: desktop::DesktopOutput) {
+        use desktop::DesktopOutput;
+        match output {
+            DesktopOutput::Moved { index, x, y } => self.save_widget_place(index, x, y),
+            DesktopOutput::Done => self.desktop.set_editing(false),
+            DesktopOutput::EditText { .. } => {
+                spawn("veyron-settings --page desktop");
+            }
+            DesktopOutput::Removed { index } => self.edit_widgets(|widgets| {
+                (index < widgets.len())
+                    .then(|| widgets.remove(index))
+                    .is_some()
+            }),
+            DesktopOutput::Styled { index, style } => {
+                let style = toml::Value::try_from(style)
+                    .ok()
+                    .and_then(|value| value.as_str().map(String::from))
+                    .unwrap_or_default();
+                self.edit_widgets(|widgets| match widgets.get_mut(index) {
+                    Some(widget) => {
+                        widget["style"] = toml_edit::value(style);
+                        true
+                    }
+                    None => false,
+                });
+            }
+            DesktopOutput::Scaled { index, scale } => {
+                let scale = (f64::from(scale) * 100.0).round() / 100.0;
+                self.edit_widgets(|widgets| match widgets.get_mut(index) {
+                    Some(widget) => {
+                        widget["scale"] = toml_edit::value(scale);
+                        true
+                    }
+                    None => false,
+                });
+            }
+            DesktopOutput::Added(widget) => {
+                let kind = toml::Value::try_from(widget.kind)
+                    .ok()
+                    .and_then(|value| value.as_str().map(String::from))
+                    .unwrap_or_default();
+                self.edit_widgets(|widgets| {
+                    let mut table = toml_edit::Table::new();
+                    table["kind"] = toml_edit::value(kind);
+                    table["x"] = toml_edit::value(i64::from(widget.x));
+                    table["y"] = toml_edit::value(i64::from(widget.y));
+                    if !widget.text.is_empty() {
+                        table["text"] = toml_edit::value(widget.text);
+                    }
+                    widgets.push(table);
+                    true
+                });
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Change `[[desktop.widgets]]` in the main configuration file and
+    /// apply it at once.
+    #[cfg(feature = "orb-shell")]
+    fn edit_widgets(&mut self, change: impl FnOnce(&mut toml_edit::ArrayOfTables) -> bool) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "widgets not changed: the config does not parse");
+                return;
+            }
+        };
+        let desktop = doc
+            .entry("desktop")
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        let Some(desktop) = desktop.as_table_like_mut() else {
+            return;
+        };
+        let widgets = desktop
+            .entry("widgets")
+            .or_insert(toml_edit::Item::ArrayOfTables(
+                toml_edit::ArrayOfTables::new(),
+            ));
+        let Some(widgets) = widgets.as_array_of_tables_mut() else {
+            tracing::warn!("widgets not changed: desktop.widgets is not a list of tables");
+            return;
+        };
+        if !change(widgets) {
+            return;
+        }
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => {
+                self.own_write = true;
+                self.reload_config();
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "widgets not saved");
+            }
+        }
+    }
+
     /// Write where a desktop widget was dragged to into the configuration
     /// (`[[desktop.widgets]]`, the `index`th entry of this file).
     #[cfg(feature = "orb-shell")]
@@ -3921,6 +4053,16 @@ impl Veyron {
             }
             #[cfg(not(feature = "orb-shell"))]
             tracing::debug!("the clipboard history belongs to the full edition");
+        }
+        if effects.desktop_edit {
+            #[cfg(feature = "orb-shell")]
+            {
+                let editing = !self.desktop.editing();
+                self.keys.close();
+                self.clipboard.close();
+                self.desktop.set_editing(editing);
+                self.needs_redraw = true;
+            }
         }
         if effects.keys {
             #[cfg(feature = "orb-shell")]

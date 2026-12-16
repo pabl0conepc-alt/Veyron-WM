@@ -520,6 +520,9 @@ pub enum Action {
     Keys,
     /// Open or close the clipboard history (by default super+v).
     Clipboard,
+    /// Edit the desktop widgets: add, move, resize, restyle, remove (by
+    /// default super+shift+w).
+    DesktopEdit,
     /// Show the welcome screen again.
     Welcome,
     /// Do not disturb: on, off, toggle or for a while.
@@ -839,6 +842,9 @@ impl Action {
                 without_argument(rest, Action::Keys)
             }
             "clipboard" | "clipboard-history" => without_argument(rest, Action::Clipboard),
+            "desktop-edit" | "widgets" | "edit-widgets" => {
+                without_argument(rest, Action::DesktopEdit)
+            }
             "welcome" => without_argument(rest, Action::Welcome),
             "quiet" | "dnd" | "do-not-disturb" => Ok(Action::Quiet {
                 op: QuietOp::parse(rest)?,
@@ -988,6 +994,7 @@ impl fmt::Display for Action {
             Action::SnapLayouts => f.write_str("snap-layouts"),
             Action::Keys => f.write_str("keys"),
             Action::Clipboard => f.write_str("clipboard"),
+            Action::DesktopEdit => f.write_str("desktop-edit"),
             Action::Welcome => f.write_str("welcome"),
             Action::Quiet { op } => write!(f, "quiet {op}"),
             Action::NightLight { op } => write!(f, "night-light {op}"),
@@ -1036,6 +1043,7 @@ mod tests {
             Action::SnapLayouts,
             Action::Keys,
             Action::Clipboard,
+            Action::DesktopEdit,
             Action::Welcome,
             Action::Quiet {
                 op: QuietOp::Toggle,

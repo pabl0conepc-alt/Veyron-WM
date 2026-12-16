@@ -149,6 +149,10 @@ pub fn describe(action: &str, pt: bool) -> String {
         "keys" | "shortcuts" | "cheatsheet" | "cheat-sheet" => {
             say("Show the shortcuts", "Mostrar os atalhos")
         }
+        "desktop-edit" | "widgets" | "edit-widgets" => say(
+            "Edit the desktop widgets",
+            "Editar os widgets da área de trabalho",
+        ),
         "clipboard" | "clipboard-history" => {
             say("Clipboard history", "Histórico da área de transferência")
         }
