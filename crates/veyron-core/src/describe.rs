@@ -129,7 +129,12 @@ pub fn describe(action: &str, pt: bool) -> String {
             say("Infinite canvas", "Desktop infinito")
         }
         "canvas" | "canvas-pan" => with("Pan the canvas", "Mover o desktop infinito"),
-        "zoom" => with("Zoom", "Zoom"),
+        "zoom" => match arg.as_str() {
+            "in" => say("Zoom in", "Aproximar a tela"),
+            "out" => say("Zoom out", "Afastar a tela"),
+            "reset" => say("Reset the zoom", "Tirar o zoom"),
+            _ => with("Zoom", "Zoom"),
+        },
         "launcher" | "app-launcher" | "apps" => {
             say("Open the app launcher", "Abrir o lançador de apps")
         }
