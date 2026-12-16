@@ -477,6 +477,9 @@ pub struct LiveWall {
     fps: u32,
     pause_on_battery: bool,
     video: Option<Video>,
+    /// The video being replaced, still on screen until the new one has
+    /// its first frame (no flash of the still picture in between).
+    previous: Option<Video>,
     /// The NV12 shader, compiled once.
     video_program: Option<GlesTexProgram>,
     shader: Option<Shader>,
@@ -502,6 +505,7 @@ impl Default for LiveWall {
             fps: 24,
             pause_on_battery: true,
             video: None,
+            previous: None,
             video_program: None,
             shader: None,
             colors: [[0.07, 0.06, 0.12], [0.25, 0.18, 0.45], [0.62, 0.52, 1.0]],
@@ -607,10 +611,22 @@ impl LiveWall {
     }
 
     fn restart(&mut self) {
-        self.video = None;
+        // Video to video: the old one stays up, frozen, until the new one
+        // shows its first frame.
+        let keep = matches!(self.want, Want::Video(_))
+            && self
+                .video
+                .as_ref()
+                .is_some_and(|video| video.buffer.is_some());
+        let old = self.video.take();
+        self.previous = if keep {
+            old.inspect(|video| video.shared.paused.store(true, Ordering::Relaxed))
+        } else {
+            None
+        };
         self.shader = None;
         #[cfg(feature = "orb-shell")]
-        {
+        if self.previous.is_none() {
             self.backdrop = None;
             self.backdrop_generation += 1;
         }
@@ -706,6 +722,9 @@ impl LiveWall {
         if let Some(video) = &mut self.video {
             let (new, first) = video.take_frame();
             changed |= new;
+            if first {
+                self.previous = None;
+            }
             #[cfg(feature = "orb-shell")]
             if first {
                 if let Some(data) = video.frame_bgra() {
@@ -778,8 +797,13 @@ impl LiveWall {
         frag_map: [f32; 2],
     ) -> Vec<ZoomElement> {
         let mut elements = Vec::new();
-        if let Some(video) = &self.video {
-            let Some(buffer) = &video.buffer else {
+        if self.video.is_some() {
+            let shown = self
+                .video
+                .as_ref()
+                .filter(|video| video.buffer.is_some())
+                .or(self.previous.as_ref());
+            let Some((video, Some(buffer))) = shown.map(|video| (video, &video.buffer)) else {
                 return elements;
             };
             if self.video_program.is_none() {
@@ -794,6 +818,7 @@ impl LiveWall {
                     Err(error) => {
                         self.errors.push(format!("video shader: {error}"));
                         self.video = None;
+                        self.previous = None;
                         return elements;
                     }
                 }
