@@ -129,6 +129,9 @@ macro_rules! shell_elements {
             let renderer: &mut GlesRenderer = &mut *$renderer;
             // The shortcut sheet over everything.
             let mut elements: Vec<ZoomElement> = $state.keys.elements(renderer);
+            elements.extend($state.clipboard.elements(renderer));
+            #[cfg(feature = "rice")]
+            elements.extend($state.welcome.elements(renderer));
             elements.extend(
                 $state
                     .osd
@@ -162,6 +165,8 @@ macro_rules! shell_elements {
     }};
 }
 
+#[cfg(feature = "orb-shell")]
+mod clipboard;
 #[cfg(feature = "ipc")]
 mod control;
 #[cfg(feature = "orb-shell")]
@@ -183,6 +188,8 @@ mod osd;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
+#[cfg(all(feature = "orb-shell", feature = "rice"))]
+mod welcome;
 
 /// A volume key held down: the change repeats like a typed key.
 #[derive(Debug, Clone, Copy)]
@@ -366,6 +373,12 @@ enum KeyAction {
     /// A key for an open sheet (the shortcuts).
     #[cfg(feature = "orb-shell")]
     Sheet(keys::SheetKey),
+    /// A key for the open clipboard history.
+    #[cfg(feature = "orb-shell")]
+    Clipboard(keys::SheetKey),
+    /// A key for the open welcome screen.
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    Welcome(keys::SheetKey),
     /// The wallpaper deck: move by this many cards (0: close it).
     Picker(i32),
     /// A key for the Larry sidebar's text field.
@@ -658,6 +671,16 @@ pub struct Veyron {
     /// The shortcut sheet (super+slash).
     #[cfg(feature = "orb-shell")]
     keys: keys::KeySheet,
+    /// The clipboard history (super+v), in memory only.
+    #[cfg(feature = "orb-shell")]
+    clipboard: clipboard::ClipboardHistory,
+    /// The welcome screen (first login, `veyronctl welcome`).
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    welcome: welcome::Welcome,
+    /// An app copied text; it is read on the next tick (the seat records
+    /// the copy only after telling us).
+    #[cfg(feature = "orb-shell")]
+    clipboard_changed: bool,
     /// The button pressed while a sheet was open: its release is the sheet's.
     #[cfg(feature = "orb-shell")]
     sheet_button: Option<u32>,
@@ -1024,6 +1047,12 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             sheet_button: None,
             #[cfg(feature = "orb-shell")]
+            clipboard: clipboard::ClipboardHistory::default(),
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            welcome: welcome::Welcome::default(),
+            #[cfg(feature = "orb-shell")]
+            clipboard_changed: false,
+            #[cfg(feature = "orb-shell")]
             quiet: false,
             night_kelvin: 6500.0,
             night_override: None,
@@ -1097,6 +1126,10 @@ impl Veyron {
         state.desktop.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.keys.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.clipboard.restyle(&state.palette);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        state.welcome.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
@@ -1111,6 +1144,17 @@ impl Veyron {
         state.desktop.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
         state.keys.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.clipboard.set_output(size.w, size.h);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        state.welcome.set_output(size.w, size.h);
+        // The first login on a real screen: say hello.
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        if !state.backend.is_headless() && welcome::first_login() {
+            let config = state.wm.config();
+            let (bindings, tap) = (config.bindings.clone(), config.behavior.super_tap_action());
+            state.welcome.show(&bindings, tap.as_ref());
+        }
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
         state.livewall.set_output(size.w, size.h);
@@ -1272,6 +1316,27 @@ impl Veyron {
             if self.keys.prepare() || moved {
                 self.needs_redraw = true;
             }
+            if self.lock.is_locked() {
+                self.clipboard.close();
+            }
+            // A new copy: read it now that the seat holds it.
+            if std::mem::take(&mut self.clipboard_changed) {
+                self.read_clipboard();
+            }
+            let moved = self.clipboard.tick(now);
+            if self.clipboard.prepare() || moved {
+                self.needs_redraw = true;
+            }
+        }
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        {
+            if self.lock.is_locked() {
+                self.welcome.close();
+            }
+            let moved = self.welcome.tick(now);
+            if self.welcome.prepare() || moved {
+                self.needs_redraw = true;
+            }
         }
         // The Larry sidebar hides behind the lock screen and under a
         // fullscreen window.
@@ -1429,6 +1494,16 @@ impl Veyron {
         ) {
             (Some(wait), Some(quiet)) => Some(wait.min(quiet)),
             (wait, quiet) => wait.or(quiet),
+        };
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        let idle_wait = match (idle_wait, self.welcome.next_wake()) {
+            (Some(wait), Some(welcome)) => Some(wait.min(welcome)),
+            (wait, welcome) => wait.or(welcome),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.clipboard.next_wake()) {
+            (Some(wait), Some(clipboard)) => Some(wait.min(clipboard)),
+            (wait, clipboard) => wait.or(clipboard),
         };
         #[cfg(feature = "orb-shell")]
         let idle_wait = match (idle_wait, self.keys.next_wake()) {
@@ -1863,10 +1938,30 @@ impl Veyron {
                 // with super, ctrl or alt, which still reach the bindings.
                 #[cfg(feature = "orb-shell")]
                 if data.keys.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
-                    return FilterResult::Intercept(match keys::sheet_key(keysym.modified_sym()) {
-                        Some(key) => KeyAction::Sheet(key),
-                        None => KeyAction::Consumed,
-                    });
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Sheet(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
+                }
+                #[cfg(feature = "orb-shell")]
+                if data.clipboard.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Clipboard(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
+                }
+                #[cfg(all(feature = "orb-shell", feature = "rice"))]
+                if data.welcome.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Welcome(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
                 }
                 // The glass shell's app grid takes typing while it is open;
                 // chords with super, ctrl or alt still reach the bindings.
@@ -1969,6 +2064,20 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             Some(KeyAction::Sheet(key)) => {
                 self.keys.key(key);
+                self.needs_redraw = true;
+            }
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Clipboard(key)) => {
+                if let Some(text) = self.clipboard.key(key) {
+                    self.copy_text(text);
+                }
+                self.needs_redraw = true;
+            }
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            Some(KeyAction::Welcome(key)) => {
+                if let Some(output) = self.welcome.key(key) {
+                    self.welcome_output(output);
+                }
                 self.needs_redraw = true;
             }
             #[cfg(feature = "orb-shell")]
@@ -2127,6 +2236,16 @@ impl Veyron {
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
+        if self.clipboard.open {
+            self.clipboard.pointer_moved(location);
+            self.needs_redraw = true;
+        }
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        if self.welcome.open {
+            self.welcome.pointer_moved(location);
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
         if self.desktop.holding() && self.desktop.pointer_moved(location) {
             self.needs_redraw = true;
         }
@@ -2233,6 +2352,27 @@ impl Veyron {
                 self.sheet_button = Some(button);
                 self.needs_redraw = true;
                 return;
+            }
+            #[cfg(feature = "rice")]
+            if state == ButtonState::Pressed {
+                if let Some(picked) = self.welcome.press(self.pointer_location) {
+                    if let Some(output) = picked {
+                        self.welcome_output(output);
+                    }
+                    self.sheet_button = Some(button);
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
+            if state == ButtonState::Pressed {
+                if let Some(picked) = self.clipboard.press(self.pointer_location) {
+                    if let Some(text) = picked {
+                        self.copy_text(text);
+                    }
+                    self.sheet_button = Some(button);
+                    self.needs_redraw = true;
+                    return;
+                }
             }
         }
         // The Larry sidebar sits on the right edge: a press there is its own,
@@ -2788,6 +2928,19 @@ impl Veyron {
                 };
                 self.keys.wheel(dy);
                 self.needs_redraw = true;
+                return;
+            }
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            if self.welcome.open {
+                return;
+            }
+            #[cfg(feature = "orb-shell")]
+            if self.clipboard.open {
+                let dy = if notches != 0.0 { notches } else { pixels };
+                if dy != 0.0 {
+                    self.clipboard.wheel(dy > 0.0);
+                    self.needs_redraw = true;
+                }
                 return;
             }
             #[cfg(feature = "larry")]
@@ -3725,10 +3878,34 @@ impl Veyron {
             #[cfg(not(feature = "orb-shell"))]
             tracing::debug!(%op, "do not disturb belongs to the full edition");
         }
+        if effects.welcome {
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            {
+                let config = self.wm.config();
+                let (bindings, tap) = (config.bindings.clone(), config.behavior.super_tap_action());
+                self.keys.close();
+                self.clipboard.close();
+                self.welcome.show(&bindings, tap.as_ref());
+                self.needs_redraw = true;
+            }
+            #[cfg(not(all(feature = "orb-shell", feature = "rice")))]
+            tracing::debug!("the welcome screen belongs to the full edition");
+        }
+        if effects.clipboard {
+            #[cfg(feature = "orb-shell")]
+            {
+                self.keys.close();
+                self.clipboard.open_or_close();
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("the clipboard history belongs to the full edition");
+        }
         if effects.keys {
             #[cfg(feature = "orb-shell")]
             {
                 let bindings = self.wm.config().bindings.clone();
+                self.clipboard.close();
                 self.keys.toggle(&bindings);
                 self.needs_redraw = true;
             }
@@ -3903,6 +4080,10 @@ impl Veyron {
         self.desktop.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.keys.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.clipboard.restyle(&self.palette);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        self.welcome.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
         self.livewall.restyle(&self.palette);
         self.needs_redraw = true;
@@ -4037,6 +4218,10 @@ impl Veyron {
         self.desktop.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.keys.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.clipboard.set_output(mode.size.w, mode.size.h);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        self.welcome.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
         self.livewall.set_output(mode.size.w, mode.size.h);
         self.output
@@ -4342,6 +4527,56 @@ impl Veyron {
         }
 
         self.needs_redraw = true;
+    }
+
+    /// What the welcome screen asked for: a rice, or the settings app.
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    fn welcome_output(&mut self, output: welcome::WelcomeOutput) {
+        match output {
+            welcome::WelcomeOutput::Rice(slug) => {
+                self.run_rice(veyron_core::RiceOp::Apply { name: slug });
+                if let Some(current) = veyron_core::rice::current() {
+                    self.welcome.applied(&current);
+                }
+            }
+            welcome::WelcomeOutput::Settings => {
+                spawn("veyron-settings");
+            }
+        }
+    }
+
+    /// Read the copy an app just made into the clipboard history.
+    #[cfg(feature = "orb-shell")]
+    fn read_clipboard(&mut self) {
+        use smithay::reexports::rustix::pipe::{pipe_with, PipeFlags};
+        use smithay::wayland::selection::data_device::{
+            request_data_device_client_selection, SelectionRequestError,
+        };
+        for mime in clipboard::TEXT_TYPES {
+            let Ok((reader, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
+                return;
+            };
+            match request_data_device_client_selection(&self._seat, mime.to_string(), writer) {
+                Ok(()) => return self.clipboard.read(reader),
+                Err(SelectionRequestError::InvalidMimetype) => continue,
+                Err(error) => {
+                    tracing::debug!(?error, "clipboard history: the copy could not be read");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Make `text` the clipboard, served by Veyron itself, so it stays
+    /// after the app that copied it closes.
+    #[cfg(feature = "orb-shell")]
+    fn copy_text(&mut self, text: std::sync::Arc<str>) {
+        use smithay::wayland::selection::data_device::set_data_device_selection;
+        let types: Vec<String> = clipboard::TEXT_TYPES
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        set_data_device_selection(&self.display_handle, &self._seat, types, text);
     }
 
     /// The surface under the screen point `location` and the location the
@@ -5771,7 +6006,47 @@ impl ShmHandler for Veyron {
 }
 
 impl SelectionHandler for Veyron {
-    type SelectionUserData = ();
+    /// The text Veyron put on the clipboard (from the history).
+    type SelectionUserData = std::sync::Arc<str>;
+
+    fn new_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        source: Option<smithay::wayland::selection::SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        #[cfg(feature = "orb-shell")]
+        if ty == smithay::wayland::selection::SelectionTarget::Clipboard
+            && source.is_some_and(|source| clipboard::worth_keeping(&source.mime_types()))
+        {
+            self.clipboard_changed = true;
+        }
+        #[cfg(not(feature = "orb-shell"))]
+        let _ = (ty, source);
+    }
+
+    /// An app pastes what Veyron put on the clipboard: written on a thread,
+    /// so a slow reader never holds up the compositor.
+    fn send_selection(
+        &mut self,
+        _ty: smithay::wayland::selection::SelectionTarget,
+        _mime_type: String,
+        fd: std::os::unix::io::OwnedFd,
+        _seat: Seat<Self>,
+        text: &Self::SelectionUserData,
+    ) {
+        let text = text.clone();
+        let spawned = std::thread::Builder::new()
+            .name("veyron-paste".into())
+            .spawn(move || {
+                use std::io::Write;
+                let mut file = std::fs::File::from(fd);
+                let _ = file.write_all(text.as_bytes());
+            });
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "no thread to hand over the clipboard");
+        }
+    }
 }
 
 impl DataDeviceHandler for Veyron {

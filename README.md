@@ -520,6 +520,41 @@ notification_timeout = 4     # seconds (1-60); +2 s for cards with a description
 A broken configuration file no longer keeps the session from starting:
 Veyron starts with the defaults and shows the error.
 
+### Utilities
+
+Small things the full edition does on its own, with no extra program:
+
+| Keys | Action | What it does |
+|---|---|---|
+| `super+/` | `keys` | Every shortcut of your `[bindings]`, grouped and described in your language. Type to search; Escape clears the search, then closes. |
+| `super+v` | `clipboard` | The last 50 texts copied in any app. Type to search, Enter or a click copies (ctrl+v pastes it), Delete forgets one, shift+Delete all. |
+| `super+n` | `quiet toggle` | Do not disturb: notifications wait in the centre until it ends. `quiet 30m`, `quiet 2h`, `quiet on`, `quiet off`. |
+| | `night-light toggle` | Warmer colours. `on` and `off` override the schedule until `night-light auto`. |
+| | `welcome` | The welcome screen shown on the first login: pick a rice with one click and see the shortcuts for day one. |
+
+The clipboard history is kept in memory only, never written to disk, and is
+gone when Veyron exits. Copies a password manager marks as secret (KeePassXC
+and others set `x-kde-passwordManagerHint`) are not kept. A text picked from
+the history is served by Veyron itself, so it can still be pasted after the
+app that copied it has closed.
+
+The night light changes the screen's gamma table: it costs the GPU nothing,
+turns gradually (a second or two) and gives the console its colours back
+when Veyron exits. It works in a standalone session (started from a TTY),
+not nested inside another desktop.
+
+```toml
+[night_light]
+enabled = true          # follow the schedule below
+temperature = 4500      # kelvin: 6500 is neutral, 4500 gentle, 3000 strong
+start = "20:00"
+end = "06:30"           # earlier than start: the next morning
+```
+
+The welcome screen comes once, on the first login in a real session; a
+file in `~/.local/state/veyron/welcomed` remembers it. `veyronctl welcome`
+opens it again.
+
 ### Launching apps
 
 Tap `super` on its own (press and release it without typing, clicking or

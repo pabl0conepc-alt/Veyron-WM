@@ -1151,7 +1151,7 @@ mod tests {
             save(name, &sheet, height * 2);
         }
         // A card picture for every built-in rice, in its own colours
-        // (crates/veyron-settings/assets/rices/).
+        // (crates/veyron-core/assets/rices/).
         #[cfg(feature = "rice")]
         for (slug, text) in veyron_core::rice::BUILTIN {
             let (merged, _) = veyron_core::rice::overlay("", text, None).expect("rice");

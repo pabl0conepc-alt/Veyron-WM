@@ -164,6 +164,29 @@ fn info_from(slug: &str, text: &str, builtin: bool, dir: Option<PathBuf>) -> Ric
 
 /// Every rice: the built-in ones, then those in the rices folder (one there
 /// with a built-in's slug takes its place).
+/// The card picture of a built-in rice (320×180 JPEG, drawn by the
+/// compositor's shader in the rice's colours).
+pub fn builtin_picture(slug: &str) -> Option<&'static [u8]> {
+    const PICTURES: [(&str, &[u8]); 6] = [
+        (
+            "veyron-noir",
+            include_bytes!("../assets/rices/veyron-noir.jpg"),
+        ),
+        ("glass-dia", include_bytes!("../assets/rices/glass-dia.jpg")),
+        (
+            "fluent-noite",
+            include_bytes!("../assets/rices/fluent-noite.jpg"),
+        ),
+        ("neon", include_bytes!("../assets/rices/neon.jpg")),
+        ("gruvbox", include_bytes!("../assets/rices/gruvbox.jpg")),
+        ("rose-pine", include_bytes!("../assets/rices/rose-pine.jpg")),
+    ];
+    PICTURES
+        .iter()
+        .find(|(name, _)| *name == slug)
+        .map(|(_, bytes)| *bytes)
+}
+
 pub fn list() -> Vec<RiceInfo> {
     let mut rices: Vec<RiceInfo> = BUILTIN
         .iter()
@@ -654,6 +677,13 @@ fn has_links(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_rice_has_a_picture() {
+        for (slug, _) in BUILTIN {
+            assert!(builtin_picture(slug).is_some(), "{slug}");
+        }
+    }
 
     #[test]
     fn every_built_in_rice_lays_over_a_default_configuration() {

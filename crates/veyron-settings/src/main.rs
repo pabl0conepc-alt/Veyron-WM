@@ -358,29 +358,13 @@ fn rice_cards(store: &Store, lang: Lang) -> Vec<PresetCard> {
 /// the compositor's shader at the rice's colours); one on disk shows its
 /// `preview.png` or `preview.jpg`, else its wallpaper picture. Decoded once.
 fn rice_picture(rice: &veyron_core::rice::RiceInfo, trial: &Store) -> Option<slint::Image> {
-    const BUILT_IN: [(&str, &[u8]); 6] = [
-        (
-            "veyron-noir",
-            include_bytes!("../assets/rices/veyron-noir.jpg"),
-        ),
-        ("glass-dia", include_bytes!("../assets/rices/glass-dia.jpg")),
-        (
-            "fluent-noite",
-            include_bytes!("../assets/rices/fluent-noite.jpg"),
-        ),
-        ("neon", include_bytes!("../assets/rices/neon.jpg")),
-        ("gruvbox", include_bytes!("../assets/rices/gruvbox.jpg")),
-        ("rose-pine", include_bytes!("../assets/rices/rose-pine.jpg")),
-    ];
     thread_local! {
         static PICTURES: RefCell<std::collections::HashMap<String, Option<slint::Image>>> =
             RefCell::default();
     }
     let source: Option<(String, Vec<u8>)> = match &rice.dir {
-        None => BUILT_IN
-            .iter()
-            .find(|(slug, _)| *slug == rice.slug)
-            .map(|(slug, bytes)| (format!("builtin:{slug}"), bytes.to_vec())),
+        None => veyron_core::rice::builtin_picture(&rice.slug)
+            .map(|bytes| (format!("builtin:{}", rice.slug), bytes.to_vec())),
         Some(dir) => {
             let wallpaper = match trial.get(&["wallpaper", "image"]) {
                 Some(Setting::Text(path)) if !path.is_empty() => Some(PathBuf::from(path)),

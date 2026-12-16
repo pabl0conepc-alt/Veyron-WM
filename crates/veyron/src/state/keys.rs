@@ -46,6 +46,12 @@ pub enum SheetKey {
     Down,
     PageUp,
     PageDown,
+    Left,
+    Right,
+    Tab,
+    Delete,
+    /// shift+Delete.
+    DeleteAll,
     Char(char),
 }
 
@@ -144,6 +150,42 @@ fn modifier_labels(binding: &Binding) -> Vec<String> {
 
 fn pt() -> bool {
     crate::notify::portuguese()
+}
+
+/// The keys of `binding` as keycap labels: `Super`, `Shift`, `←`.
+#[cfg(feature = "rice")]
+pub(super) fn chord_caps(binding: &Binding) -> Vec<String> {
+    let mut caps = modifier_labels(binding);
+    caps.push(key_label(&binding.key));
+    caps
+}
+
+/// Draw `keys` as keycaps from `x`, centred on `cy`; where the last ends.
+pub(super) fn keycaps(
+    canvas: &mut Canvas,
+    font: &crate::ui::Font,
+    keys: &[String],
+    x: f32,
+    cy: f32,
+    ink: &Ink,
+) -> f32 {
+    let label = font.label();
+    let mut cap_x = x;
+    for key in keys {
+        let w = label.measure(key) as f32 + 2.0 * CAP_PAD;
+        let cap = Rect::new(cap_x, cy - CAP_H / 2.0, w, CAP_H);
+        fill_rounded(canvas, cap, radius::SMALL, ink.raised);
+        kit::stroke_rounded(
+            canvas,
+            cap,
+            radius::SMALL,
+            1.0,
+            with_alpha(ink.outline, 0.9),
+        );
+        kit::text_centered(canvas, font, label, key, cap, ink.text);
+        cap_x += w + CAP_GAP;
+    }
+    cap_x - CAP_GAP
 }
 
 /// Verbs whose argument says what they do (`volume mute`, `theme toggle`):
@@ -507,7 +549,12 @@ impl KeySheet {
                     self.dirty = true;
                 }
             }
-            SheetKey::Enter => {}
+            SheetKey::Enter
+            | SheetKey::Delete
+            | SheetKey::DeleteAll
+            | SheetKey::Left
+            | SheetKey::Right
+            | SheetKey::Tab => {}
             SheetKey::Backspace => {
                 if self.query.pop().is_some() {
                     self.scroll = 0;
@@ -712,21 +759,8 @@ impl KeySheet {
                     }
                     Line::Row(row) => {
                         let row = &self.rows[row];
-                        let mut cap_x = x;
-                        for key in &row.keys {
-                            let w = label.measure(key) as f32 + 2.0 * CAP_PAD;
-                            let cap = Rect::new(cap_x, y + (LINE - CAP_H) / 2.0, w, CAP_H);
-                            fill_rounded(&mut canvas, cap, radius::SMALL, ink.raised);
-                            kit::stroke_rounded(
-                                &mut canvas,
-                                cap,
-                                radius::SMALL,
-                                1.0,
-                                with_alpha(ink.outline, 0.9),
-                            );
-                            kit::text_centered(&mut canvas, font, label, key, cap, ink.text);
-                            cap_x += w + CAP_GAP;
-                        }
+                        let cap_x =
+                            keycaps(&mut canvas, font, &row.keys, x, y + LINE / 2.0, ink) + CAP_GAP;
                         // Long chords push their words right, never lose a key.
                         let about_x = (x + keys_w).max(cap_x - CAP_GAP) + 12.0;
                         let about = ellipsize(label, &row.about, (x + column_w - about_x) as i32);
@@ -781,8 +815,8 @@ impl KeySheet {
     }
 }
 
-/// The key an open sheet takes for `sym`, if any.
-pub fn sheet_key(sym: smithay::input::keyboard::Keysym) -> Option<SheetKey> {
+/// The key an open sheet (the shortcuts, the clipboard) takes for `sym`.
+pub fn sheet_key(sym: smithay::input::keyboard::Keysym, shift: bool) -> Option<SheetKey> {
     use smithay::input::keyboard::xkb::keysyms;
     Some(match sym.raw() {
         keysyms::KEY_Escape => SheetKey::Escape,
@@ -790,8 +824,13 @@ pub fn sheet_key(sym: smithay::input::keyboard::Keysym) -> Option<SheetKey> {
         keysyms::KEY_BackSpace => SheetKey::Backspace,
         keysyms::KEY_Up => SheetKey::Up,
         keysyms::KEY_Down => SheetKey::Down,
+        keysyms::KEY_Left => SheetKey::Left,
+        keysyms::KEY_Right => SheetKey::Right,
+        keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => SheetKey::Tab,
         keysyms::KEY_Page_Up => SheetKey::PageUp,
         keysyms::KEY_Page_Down => SheetKey::PageDown,
+        keysyms::KEY_Delete | keysyms::KEY_KP_Delete if shift => SheetKey::DeleteAll,
+        keysyms::KEY_Delete | keysyms::KEY_KP_Delete => SheetKey::Delete,
         _ => SheetKey::Char(sym.key_char().filter(|c| !c.is_control())?),
     })
 }

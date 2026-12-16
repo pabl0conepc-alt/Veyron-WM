@@ -280,6 +280,12 @@ struct ClientState {
     /// Mime types of the current clipboard selection, as `wl_data_device`
     /// last announced it (`None`: no selection was announced yet).
     selection: Option<Vec<String>>,
+    /// The offer behind `selection`, to read it.
+    selection_offer: Option<WlDataOffer>,
+    /// What this client's data source hands over when asked, and how many
+    /// times it was asked.
+    copied_text: String,
+    sends: usize,
     /// Taskbar view (`wlr-foreign-toplevel-management`): handle, title,
     /// activated, closed.
     bar: Vec<BarEntry>,
@@ -925,6 +931,7 @@ impl Dispatch<WlDataDevice, ()> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         if let wl_data_device::Event::Selection { id } = event {
+            state.selection_offer = id.clone();
             state.selection = Some(
                 id.and_then(|offer| state.offer_mimes.get(&offer.id()).cloned())
                     .unwrap_or_default(),
@@ -958,13 +965,18 @@ impl Dispatch<WlDataOffer, ()> for ClientState {
 
 impl Dispatch<WlDataSource, ()> for ClientState {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &WlDataSource,
-        _event: wl_data_source::Event,
+        event: wl_data_source::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if let wl_data_source::Event::Send { fd, .. } = event {
+            use std::io::Write;
+            state.sends += 1;
+            let _ = File::from(fd).write_all(state.copied_text.as_bytes());
+        }
     }
 }
 
@@ -1890,6 +1902,72 @@ fn the_clipboard_reaches_the_next_focused_client() {
             .as_ref()
             .is_some_and(|mimes| mimes.iter().any(|mime| mime == "text/plain;charset=utf-8"))
     });
+
+    harness.shutdown();
+}
+
+/// A copy lands in the clipboard history (super+v); picking it there makes
+/// it the clipboard again, served by Veyron after the app that copied it
+/// has gone.
+#[cfg(feature = "orb-shell")]
+#[test]
+fn the_clipboard_history_keeps_a_copy_after_its_app_is_gone() {
+    let mut harness = Harness::start_with_env(
+        "clipboard-history",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n",
+        &[("VEYRON_DEBUG_INPUT", std::ffi::OsStr::new("1"))],
+    );
+    {
+        let mut copier = Client::connect(&harness.wayland_socket);
+        let _keyboard = copier.keyboard();
+        let window = copier.create_toplevel("copier");
+        copier.wait_for("keyboard focus on the copying window", |state| {
+            state.keyboard_focus.as_ref() == Some(&window.surface.id())
+        });
+        let manager = copier.data_device_manager.clone();
+        let device = manager.get_data_device(&copier.seat, &copier.qh, ());
+        let source = manager.create_data_source(&copier.qh, ());
+        source.offer("text/plain;charset=utf-8".to_string());
+        copier.state.copied_text = "pão de queijo".to_string();
+        let serial = copier.state.keyboard_serial.expect("an enter serial");
+        device.set_selection(Some(&source), serial);
+        copier.wait_for("Veyron to read the copy", |state| state.sends > 0);
+        // Let the reading thread finish before the app goes.
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The history: open it and click its first item.
+    harness.action("clipboard");
+    std::thread::sleep(Duration::from_millis(100));
+    let panel_h = 116 + 6 * 60 + 5 * 6 + 34 + 20;
+    let first_item_y = (800 - panel_h) / 2 + 116 + 30;
+    harness.action(&format!("debug-pointer move 640 {first_item_y}"));
+    harness.action("debug-pointer click");
+
+    let mut paster = Client::connect(&harness.wayland_socket);
+    let _keyboard = paster.keyboard();
+    let manager = paster.data_device_manager.clone();
+    let _device = manager.get_data_device(&paster.seat, &paster.qh, ());
+    let window = paster.create_toplevel("paster");
+    paster.wait_for("keyboard focus on the pasting window", |state| {
+        state.keyboard_focus.as_ref() == Some(&window.surface.id())
+    });
+    paster.wait_for("Veyron's copy to be offered", |state| {
+        state
+            .selection
+            .as_ref()
+            .is_some_and(|mimes| mimes.iter().any(|mime| mime == "text/plain;charset=utf-8"))
+    });
+    let offer = paster.state.selection_offer.clone().expect("an offer");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe");
+    offer.receive("text/plain;charset=utf-8".to_string(), writer.as_fd());
+    drop(writer);
+    paster.roundtrip();
+    let mut pasted = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut pasted).expect("read the paste");
+    assert_eq!(pasted, "pão de queijo");
 
     harness.shutdown();
 }
