@@ -804,7 +804,7 @@ folders = []
 [wallpaper]
 video = "~/Vídeos/chuva.mp4"   # looped, no sound; wins over shader and image
 shader = "aurora"              # aurora, flow, waves, or a .frag file
-fps = 24                       # 1–60, for both
+fps = 30                       # 1–60: the most, a slower video keeps its own
 pause_on_battery = true
 ```
 

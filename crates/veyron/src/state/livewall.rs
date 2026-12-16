@@ -81,10 +81,42 @@ fn packed_size((width, height): (i32, i32)) -> (i32, i32) {
 
 /// `ffmpeg`'s arguments: decoded and scaled on the GPU (VA-API), or all on
 /// the CPU when that fails. Both write NV12 frames that cover the screen.
+/// The rate frames are taken at: the video's own when it is at most `cap`
+/// (a 30 fps video at 24 drops one frame in five, a visible jolt six times
+/// a second), else `cap`. `ffprobe` gives the video's rate as a fraction.
+fn playback_rate(path: &std::path::Path, cap: u32) -> (String, Duration) {
+    let own = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["stream=avg_frame_rate", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| parse_rate(text.trim()).map(|fps| (text.trim().to_string(), fps)));
+    match own {
+        Some((text, fps)) if fps <= f64::from(cap) + 0.5 => {
+            (text, Duration::from_secs_f64(1.0 / fps))
+        }
+        _ => (
+            cap.to_string(),
+            Duration::from_secs_f64(1.0 / f64::from(cap.max(1))),
+        ),
+    }
+}
+
+/// `30`, `30000/1001` or `25/1` as frames a second (above 1).
+fn parse_rate(text: &str) -> Option<f64> {
+    let (top, bottom) = text.split_once('/').unwrap_or((text, "1"));
+    let fps = top.parse::<f64>().ok()? / bottom.parse::<f64>().ok()?;
+    (fps.is_finite() && fps >= 1.0).then_some(fps)
+}
+
 fn ffmpeg_args(
     path: &std::path::Path,
     (width, height): (i32, i32),
-    fps: u32,
+    fps: &str,
     gpu: bool,
 ) -> Vec<String> {
     let mut args: Vec<String> = ["-nostdin", "-loglevel", "error"]
@@ -126,7 +158,6 @@ impl Video {
         let thread_shared = shared.clone();
         let thread_child = child.clone();
         let path = path.to_path_buf();
-        let every = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
         let frame_bytes = (size.0 * size.1 * 3 / 2) as usize;
         let (pack_w, pack_h) = packed_size(size);
         let texture_bytes = (pack_w * pack_h * 4) as usize;
@@ -135,9 +166,10 @@ impl Video {
             .spawn(move || {
                 let mut data = vec![0u8; texture_bytes];
                 let mut number = 0u64;
+                let (rate, every) = playback_rate(&path, fps);
                 for gpu in [true, false] {
                     let spawned = Command::new("ffmpeg")
-                        .args(ffmpeg_args(&path, size, fps, gpu))
+                        .args(ffmpeg_args(&path, size, &rate, gpu))
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped())
@@ -502,7 +534,7 @@ impl Default for LiveWall {
         Self {
             output: (0, 0),
             want: Want::None,
-            fps: 24,
+            fps: 30,
             pause_on_battery: true,
             video: None,
             previous: None,
@@ -763,8 +795,11 @@ impl LiveWall {
             if video.buffer.is_none() {
                 return Some(Duration::from_millis(40));
             }
-            // The reading thread keeps the beat; one look per frame.
-            return (!self.paused).then_some(every);
+            // The reading thread keeps the beat. Looking only once per
+            // frame drifts against it (a frame shown twice, the next one
+            // skipped), so look four times as often: a frame shows within
+            // a few milliseconds of arriving.
+            return (!self.paused).then_some(every / 4);
         }
         let shader = self.shader.as_ref()?;
         if shader.failed {
@@ -1035,6 +1070,17 @@ void main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_keeps_its_own_rate_up_to_the_cap() {
+        assert_eq!(parse_rate("30/1"), Some(30.0));
+        assert!((parse_rate("30000/1001").expect("ntsc") - 29.97).abs() < 0.01);
+        assert_eq!(parse_rate("0/0"), None);
+        assert_eq!(parse_rate("25"), Some(25.0));
+        let (rate, every) = playback_rate(std::path::Path::new("/no/such.mp4"), 24);
+        assert_eq!(rate, "24");
+        assert!((every.as_secs_f64() - 1.0 / 24.0).abs() < 1e-9);
+    }
+
     use super::*;
 
     #[test]
@@ -1054,10 +1100,10 @@ mod tests {
 
     #[test]
     fn the_gpu_path_scales_on_the_gpu_and_the_cpu_path_does_not() {
-        let gpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), 24, true).join(" ");
+        let gpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), "24", true).join(" ");
         assert!(gpu.contains("-hwaccel vaapi") && gpu.contains("scale_vaapi=w=1366:h=768"));
         assert!(gpu.contains("crop=1366:768") && gpu.ends_with("-pix_fmt nv12 -f rawvideo pipe:1"));
-        let cpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), 24, false).join(" ");
+        let cpu = ffmpeg_args(std::path::Path::new("/v.mp4"), (1366, 768), "24", false).join(" ");
         assert!(!cpu.contains("vaapi") && cpu.contains("format=nv12"));
     }
 

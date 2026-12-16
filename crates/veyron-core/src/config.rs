@@ -451,7 +451,7 @@ impl Default for WallpaperConfig {
             folders: Vec::new(),
             video: String::new(),
             shader: String::new(),
-            fps: 24,
+            fps: 30,
             pause_on_battery: true,
         }
     }
@@ -2530,7 +2530,7 @@ mod tests {
         assert_eq!(wallpaper.shader_source().as_deref(), Some("aurora"));
         assert_eq!(wallpaper.fps, 30);
         assert!(wallpaper.pause_on_battery);
-        assert_eq!(Config::default().wallpaper.fps, 24);
+        assert_eq!(Config::default().wallpaper.fps, 30);
         assert!(Config::from_toml_str("[wallpaper]\nfps = 0\n").is_err());
         assert!(Config::from_toml_str("[wallpaper]\nfps = 90\n").is_err());
     }
