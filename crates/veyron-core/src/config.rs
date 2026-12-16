@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     path::PathBuf,
 };
 
@@ -275,6 +276,11 @@ pub struct MenuConfig {
     pub mode: MenuMode,
     /// The open bars float up and down a little.
     pub float: bool,
+    /// Full edition: in the expanded state the pieces along the top edge
+    /// slide away while a window touches them, and come back while the
+    /// pointer is at the top edge. In the compact state they are always
+    /// hidden that way.
+    pub autohide: bool,
     /// Widgets of your own (`[[menu.widgets]]`): a command whose output the
     /// menu shows. The edit mode places them in bars.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -289,10 +295,29 @@ impl Default for MenuConfig {
         Self {
             mode: MenuMode::Compact,
             float: true,
+            autohide: true,
             widgets: Vec::new(),
             orb: OrbConfig::default(),
         }
     }
+}
+
+/// How the sphere in the top-left corner looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SphereStyle {
+    /// Veyron's mark: a dark glass orb with ribbons of coloured light
+    /// inside, like a voice assistant's.
+    #[default]
+    Siri,
+    /// Glass: the colour inside, a bright rim and a soft highlight.
+    Pearl,
+    /// A flat disc in the accent colour with a soft halo.
+    Flat,
+    /// A glossy drop flowing through three colours of the theme.
+    Liquid,
+    /// The shaded ball of earlier versions.
+    Classic,
 }
 
 /// `[menu.orb]`: the sphere in the top-left corner (full edition), the
@@ -302,6 +327,8 @@ impl Default for MenuConfig {
 pub struct OrbConfig {
     /// Radius of the sphere at rest, in pixels (8–40).
     pub radius: f64,
+    /// Its look: `siri` (default), `liquid`, `pearl`, `flat` or `classic`.
+    pub style: SphereStyle,
     /// The sphere sways and breathes gently.
     pub sway: bool,
     /// The dashboard's cards: the time, the rings (processor, memory,
@@ -309,6 +336,11 @@ pub struct OrbConfig {
     pub clock_card: bool,
     pub meters_card: bool,
     pub system_card: bool,
+    /// The second row: the music playing (MPRIS), the month, the weather
+    /// (wttr.in, fetched every 30 minutes while the dashboard opens).
+    pub media_card: bool,
+    pub calendar_card: bool,
+    pub weather_card: bool,
     /// The second menu (a click on the sphere, or a super+shift tap):
     /// `[[menu.orb.items]]` with a label and an action.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -319,10 +351,14 @@ impl Default for OrbConfig {
     fn default() -> Self {
         Self {
             radius: 16.0,
+            style: SphereStyle::default(),
             sway: true,
             clock_card: true,
             meters_card: true,
             system_card: true,
+            media_card: true,
+            calendar_card: true,
+            weather_card: true,
             items: Vec::new(),
         }
     }
@@ -385,7 +421,7 @@ fn default_widget_every() -> u64 {
 
 /// `[wallpaper]`: the picture Veyron draws behind the windows, and where the
 /// wallpaper picker looks for pictures.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WallpaperConfig {
     /// The picture (PNG, JPEG or WebP; `~/` is the home directory). Empty:
@@ -396,12 +432,62 @@ pub struct WallpaperConfig {
     /// `/usr/share/backgrounds` and `/usr/share/wallpapers`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// A video played in a loop, without sound, in place of the picture
+    /// (decoded by `ffmpeg`, on the GPU when it can). Wins over `shader`.
+    pub video: String,
+    /// An animated wallpaper drawn on the GPU: `aurora`, `flow`, `waves`,
+    /// or the path of a GLSL ES fragment shader. Wins over the picture.
+    pub shader: String,
+    /// Frames per second for the video and the shader (1–60).
+    pub fps: u32,
+    /// Hold the video and the shader still while on battery.
+    pub pause_on_battery: bool,
 }
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            folders: Vec::new(),
+            video: String::new(),
+            shader: String::new(),
+            fps: 24,
+            pause_on_battery: true,
+        }
+    }
+}
+
+/// The animated wallpapers built in, for `[wallpaper] shader`.
+pub const WALLPAPER_SHADERS: [&str; 3] = ["aurora", "flow", "waves"];
 
 impl WallpaperConfig {
     /// The picture's path with `~/` expanded, if one is set.
     pub fn image_path(&self) -> Option<PathBuf> {
         (!self.image.trim().is_empty()).then(|| expand_home(self.image.trim()))
+    }
+
+    /// The video's path with `~/` expanded, if one is set.
+    pub fn video_path(&self) -> Option<PathBuf> {
+        (!self.video.trim().is_empty()).then(|| expand_home(self.video.trim()))
+    }
+
+    /// The shader: a built-in name as it is, a file with `~/` expanded.
+    pub fn shader_source(&self) -> Option<String> {
+        let shader = self.shader.trim();
+        if shader.is_empty() {
+            None
+        } else if WALLPAPER_SHADERS.contains(&shader) {
+            Some(shader.to_string())
+        } else {
+            Some(expand_home(shader).to_string_lossy().into_owned())
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=60).contains(&self.fps) {
+            return Err(format!("wallpaper.fps is 1 to 60, got {}", self.fps));
+        }
+        Ok(())
     }
 
     /// The folders the picker lists, with `~/` expanded.
@@ -433,6 +519,357 @@ impl WallpaperConfig {
     }
 }
 
+/// How the volume shows on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OsdStyle {
+    /// A thin bar hanging from the top edge of the screen.
+    #[default]
+    Compact,
+    /// A square with a speaker and a row of segments, low in the middle of
+    /// the screen.
+    Expanded,
+}
+
+/// Which sound server the volume keys talk to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioBackend {
+    /// PipeWire (`wpctl`) when installed, PulseAudio (`pactl`) otherwise.
+    #[default]
+    Auto,
+    Pipewire,
+    Pulseaudio,
+}
+
+/// `[osd]`: the volume shown on screen by the `volume` actions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsdConfig {
+    pub style: OsdStyle,
+    pub backend: AudioBackend,
+    /// Percent per key press (1–25).
+    pub step: u32,
+    /// Highest volume in percent (100–500). Above 100 the bar turns red.
+    pub max: u32,
+    /// Seconds the volume stays on screen after the last change (0.3–10).
+    pub timeout: f64,
+}
+
+impl Default for OsdConfig {
+    fn default() -> Self {
+        Self {
+            style: OsdStyle::Compact,
+            backend: AudioBackend::Auto,
+            step: 5,
+            max: 150,
+            timeout: 1.5,
+        }
+    }
+}
+
+impl OsdConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=25).contains(&self.step) {
+            return Err(format!("osd.step is 1 to 25 percent, got {}", self.step));
+        }
+        if !(100..=500).contains(&self.max) {
+            return Err(format!("osd.max is 100 to 500 percent, got {}", self.max));
+        }
+        if !(0.3..=10.0).contains(&self.timeout) {
+            return Err(format!(
+                "osd.timeout is 0.3 to 10 seconds, got {}",
+                self.timeout
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Which desktop shell the full edition shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellStyle {
+    /// The sphere and the pieces hanging from the top edge.
+    #[default]
+    Veyron,
+    /// A menu bar along the top, a dock along the bottom, a control centre
+    /// and an app grid, all in translucent glass.
+    Glass,
+    /// A taskbar along the bottom with a start menu, quick settings and the
+    /// clock, over a tint of the wallpaper.
+    Fluent,
+}
+
+/// Where the Fluent taskbar puts the start button and the apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarAlign {
+    #[default]
+    Center,
+    Left,
+}
+
+/// `[shell]`: the full edition's desktop shell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShellConfig {
+    pub style: ShellStyle,
+    /// Glass: the apps kept in the dock, by desktop file name or name
+    /// (`firefox`, `org.kde.dolphin`). Running apps join them.
+    pub dock: Vec<String>,
+    /// Glass: the dock's icon size in pixels (32–96).
+    pub dock_size: u32,
+    /// Glass: icons grow under the pointer.
+    pub magnify: bool,
+    /// Glass: the dock slides away and comes back at the bottom edge.
+    pub dock_autohide: bool,
+    /// Glass and Fluent: a title bar over each window, with close, minimize
+    /// and maximize buttons (on the left in Glass, on the right in Fluent).
+    pub titlebars: bool,
+    /// Fluent: the start button and the apps in the middle of the taskbar
+    /// or at its left end.
+    pub taskbar_align: TaskbarAlign,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            style: ShellStyle::Veyron,
+            dock: ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
+                .map(String::from)
+                .to_vec(),
+            dock_size: 46,
+            magnify: true,
+            dock_autohide: false,
+            titlebars: true,
+            taskbar_align: TaskbarAlign::Center,
+        }
+    }
+}
+
+impl ShellConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(32..=96).contains(&self.dock_size) {
+            return Err(format!(
+                "shell.dock_size is 32 to 96 pixels, got {}",
+                self.dock_size
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `[desktop]`: widgets on the desktop, between the wallpaper and the
+/// windows (full edition).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopConfig {
+    /// `[[desktop.widgets]]`, drawn in this order (later ones on top).
+    pub widgets: Vec<DesktopWidget>,
+}
+
+/// `[night_light]`: warmer colours in the evening, through the screen's
+/// gamma table (no GPU work). Standalone sessions only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NightLightConfig {
+    /// Follow the schedule below (the `night-light` action overrides it
+    /// until `night-light auto`).
+    pub enabled: bool,
+    /// Colour temperature at night, in kelvin (1500–6500; 6500 is neutral).
+    pub temperature: u32,
+    /// When it starts and ends, `HH:MM` local time; it may cross midnight.
+    pub start: String,
+    pub end: String,
+}
+
+impl Default for NightLightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature: 4500,
+            start: "20:00".to_string(),
+            end: "06:30".to_string(),
+        }
+    }
+}
+
+/// `HH:MM` as minutes after midnight.
+pub fn parse_clock(text: &str) -> Option<u32> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+impl NightLightConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !(1500..=6500).contains(&self.temperature) {
+            return Err(format!(
+                "night_light.temperature must be 1500–6500 kelvin, got {}",
+                self.temperature
+            ));
+        }
+        for (key, value) in [("start", &self.start), ("end", &self.end)] {
+            if parse_clock(value).is_none() {
+                return Err(format!("night_light.{key} must be HH:MM, got {value:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `minute` (after midnight) falls in the night.
+    pub fn is_night(&self, minute: u32) -> bool {
+        let (Some(start), Some(end)) = (parse_clock(&self.start), parse_clock(&self.end)) else {
+            return false;
+        };
+        if start <= end {
+            (start..end).contains(&minute)
+        } else {
+            minute >= start || minute < end
+        }
+    }
+}
+
+/// The white of a light at `kelvin` (1000–6500), as red, green and blue
+/// multipliers, 6500 K being plain white. Tanner Helland's fit of the
+/// blackbody curve, scaled so 6500 K is exactly (1, 1, 1).
+pub fn kelvin_to_rgb(kelvin: f32) -> [f32; 3] {
+    fn raw(kelvin: f32) -> [f32; 3] {
+        let t = kelvin.clamp(1000.0, 40000.0) / 100.0;
+        let red = if t <= 66.0 {
+            255.0
+        } else {
+            329.698_73 * (t - 60.0).powf(-0.133_204_76)
+        };
+        let green = if t <= 66.0 {
+            99.470_8 * t.ln() - 161.119_57
+        } else {
+            288.122_17 * (t - 60.0).powf(-0.075_514_85)
+        };
+        let blue = if t >= 66.0 {
+            255.0
+        } else if t <= 19.0 {
+            0.0
+        } else {
+            138.517_73 * (t - 10.0).ln() - 305.044_8
+        };
+        [red, green, blue].map(|channel| (channel / 255.0).clamp(0.0, 1.0))
+    }
+    let white = raw(6500.0);
+    let light = raw(kelvin.min(6500.0));
+    [0, 1, 2].map(|channel| (light[channel] / white[channel]).clamp(0.0, 1.0))
+}
+
+/// What a desktop widget shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WidgetKind {
+    /// The time in big digits and the date.
+    #[default]
+    Clock,
+    /// A clock face with hands.
+    AnalogClock,
+    /// This month, today marked.
+    Calendar,
+    /// Processor and memory, with their recent history.
+    System,
+    /// The battery's charge.
+    Battery,
+    /// The weather where you are (wttr.in).
+    Weather,
+    /// The music playing (MPRIS), with its buttons.
+    Media,
+    /// A sticky note with `text`.
+    Note,
+    /// The output of the command in `text`, run every `every` seconds.
+    Command,
+}
+
+impl WidgetKind {
+    pub const ALL: [WidgetKind; 9] = [
+        WidgetKind::Clock,
+        WidgetKind::AnalogClock,
+        WidgetKind::Calendar,
+        WidgetKind::System,
+        WidgetKind::Battery,
+        WidgetKind::Weather,
+        WidgetKind::Media,
+        WidgetKind::Note,
+        WidgetKind::Command,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WidgetKind::Clock => "clock",
+            WidgetKind::AnalogClock => "analog-clock",
+            WidgetKind::Calendar => "calendar",
+            WidgetKind::System => "system",
+            WidgetKind::Battery => "battery",
+            WidgetKind::Weather => "weather",
+            WidgetKind::Media => "media",
+            WidgetKind::Note => "note",
+            WidgetKind::Command => "command",
+        }
+    }
+}
+
+/// How a desktop widget's card looks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WidgetStyle {
+    /// Frosted glass over the wallpaper.
+    #[default]
+    Glass,
+    /// An opaque card in the theme's colours.
+    Solid,
+    /// No card: the content alone, with a soft shadow under the text.
+    None,
+}
+
+/// One `[[desktop.widgets]]` entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopWidget {
+    pub kind: WidgetKind,
+    /// The card's left edge from the screen's left (negative: its right
+    /// edge from the screen's right).
+    pub x: i32,
+    /// Its top from the screen's top (negative: its bottom from the bottom).
+    pub y: i32,
+    pub style: WidgetStyle,
+    /// A note's words, or the command a command widget runs.
+    pub text: String,
+    /// How often a command widget runs its command, in seconds.
+    pub every: u32,
+}
+
+impl Default for DesktopWidget {
+    fn default() -> Self {
+        Self {
+            kind: WidgetKind::Clock,
+            x: 48,
+            y: 64,
+            style: WidgetStyle::Glass,
+            text: String::new(),
+            every: 60,
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (index, widget) in self.widgets.iter().enumerate() {
+            if widget.every == 0 {
+                return Err(format!(
+                    "desktop.widgets[{index}].every is at least 1 second"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `~/` is the home directory.
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
@@ -456,6 +893,12 @@ pub struct Config {
     pub input: InputConfig,
     pub menu: MenuConfig,
     pub wallpaper: WallpaperConfig,
+    /// The volume on screen and the sound server behind it.
+    pub osd: OsdConfig,
+    /// The desktop shell of the full edition.
+    pub shell: ShellConfig,
+    pub desktop: DesktopConfig,
+    pub night_light: NightLightConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -516,7 +959,11 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+alt+shift+right", "move-floating right 32"),
     ("super+alt+shift+up", "move-floating up 32"),
     ("super+alt+shift+down", "move-floating down 32"),
-    ("super+tab", "focus previous"),
+    ("super+tab", "task-view"),
+    ("super+z", "snap-layouts"),
+    ("super+slash", "keys"),
+    ("super+v", "clipboard"),
+    ("super+n", "quiet toggle"),
     ("super+shift+g", "group"),
     ("super+shift+n", "group next"),
     ("super+shift+p", "pip"),
@@ -566,6 +1013,10 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+m", "maximize"),
     // The wallpaper picker opens only with this shortcut.
     ("super+w", "wallpaper-picker"),
+    // Media keys: the volume of the default output, shown on screen.
+    ("xf86audioraisevolume", "volume up"),
+    ("xf86audiolowervolume", "volume down"),
+    ("xf86audiomute", "volume mute"),
     // The menu: compact (only the dot or sphere) or expanded.
     ("super+shift+m", "menu"),
     ("super+o", "pin"),
@@ -588,6 +1039,10 @@ impl Default for Config {
             input: InputConfig::default(),
             menu: MenuConfig::default(),
             wallpaper: WallpaperConfig::default(),
+            osd: OsdConfig::default(),
+            shell: ShellConfig::default(),
+            desktop: DesktopConfig::default(),
+            night_light: NightLightConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -715,6 +1170,16 @@ impl Config {
         let hot_corners = raw.hot_corners.unwrap_or_default().validate()?;
         let input = raw.input.unwrap_or_default();
         input.validate().map_err(ConfigError::Invalid)?;
+        let osd = raw.osd.unwrap_or_default();
+        osd.validate().map_err(ConfigError::Invalid)?;
+        let shell = raw.shell.unwrap_or_default();
+        shell.validate().map_err(ConfigError::Invalid)?;
+        let wallpaper = raw.wallpaper.unwrap_or_default();
+        wallpaper.validate().map_err(ConfigError::Invalid)?;
+        let desktop = raw.desktop.unwrap_or_default();
+        desktop.validate().map_err(ConfigError::Invalid)?;
+        let night_light = raw.night_light.unwrap_or_default();
+        night_light.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -724,7 +1189,11 @@ impl Config {
             behavior,
             input,
             menu,
-            wallpaper: raw.wallpaper.unwrap_or_default(),
+            wallpaper,
+            osd,
+            shell,
+            desktop,
+            night_light,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -767,6 +1236,88 @@ impl Config {
         }
     }
 
+    /// Parse TOML text, keeping every part that is valid.
+    ///
+    /// A key or table that fails validation is left out, so its default
+    /// applies, and is named in the returned warnings; its neighbours stay.
+    /// Only a syntax error fails the whole text.
+    pub fn from_toml_str_tolerant(text: &str) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let table: toml::Table = toml::from_str(text)?;
+        if table.contains_key("include") || table.contains_key("include_optional") {
+            return Err(ConfigError::Invalid(
+                "`include` works only in a configuration file, where paths have a base directory"
+                    .to_string(),
+            ));
+        }
+        Ok(Config::from_table_tolerant(table))
+    }
+
+    /// [`Config::load`] that keeps every valid part of the files, as
+    /// [`Config::from_toml_str_tolerant`] does. Unreadable files, syntax
+    /// errors and broken includes still fail.
+    pub fn load_tolerant(
+        path: &std::path::Path,
+    ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let mut sources = Vec::new();
+        let table = load_table(path, &mut Vec::new(), &mut sources)?;
+        let (mut config, warnings) = Config::from_table_tolerant(table);
+        config.sources = sources;
+        Ok((config, warnings))
+    }
+
+    /// [`Config::load_tolerant`], with the defaults when the file is absent.
+    pub fn load_or_default_tolerant(
+        path: &std::path::Path,
+    ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        match Config::load_tolerant(path) {
+            Ok(loaded) => Ok(loaded),
+            Err(ConfigError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok((Config::default(), Vec::new()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn from_table_tolerant(table: toml::Table) -> (Config, Vec<ConfigWarning>) {
+        if let Ok(config) = build_from_table(&table) {
+            return (config, Vec::new());
+        }
+        // Sections that others refer to come first: `default_profile` needs
+        // `profiles`. Unknown sections come last and are reported.
+        let mut keys: Vec<String> = TOLERANT_ORDER
+            .iter()
+            .filter(|key| table.contains_key(**key))
+            .map(|key| key.to_string())
+            .collect();
+        let mut rest: Vec<String> = table
+            .keys()
+            .filter(|key| !TOLERANT_ORDER.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        rest.sort();
+        keys.extend(rest);
+
+        let mut table = table;
+        let mut accepted = toml::Table::new();
+        let mut warnings = Vec::new();
+        for key in keys {
+            let value = table.remove(&key).expect("key listed from the table");
+            keep_valid(&mut accepted, &mut vec![key], value, &mut warnings);
+        }
+        let config = build_from_table(&accepted).unwrap_or_else(|error| {
+            // Every part was checked on its own; this only guards against a
+            // rule spanning parts that no single part breaks.
+            warnings.push(ConfigWarning {
+                key: String::new(),
+                message: short_message(&error),
+            });
+            Config::default()
+        });
+        (config, warnings)
+    }
+
     /// `$XDG_CONFIG_HOME/veyron/veyron.toml`, or the home-directory equivalent.
     pub fn default_path() -> PathBuf {
         if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -798,6 +1349,10 @@ impl Config {
             input: &'a InputConfig,
             menu: &'a MenuConfig,
             wallpaper: &'a WallpaperConfig,
+            osd: &'a OsdConfig,
+            shell: &'a ShellConfig,
+            desktop: &'a DesktopConfig,
+            night_light: &'a NightLightConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -815,6 +1370,10 @@ impl Config {
             input: &self.input,
             menu: &self.menu,
             wallpaper: &self.wallpaper,
+            osd: &self.osd,
+            shell: &self.shell,
+            desktop: &self.desktop,
+            night_light: &self.night_light,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -852,6 +1411,10 @@ struct RawConfig {
     input: Option<InputConfig>,
     menu: Option<MenuConfig>,
     wallpaper: Option<WallpaperConfig>,
+    osd: Option<OsdConfig>,
+    shell: Option<ShellConfig>,
+    desktop: Option<DesktopConfig>,
+    night_light: Option<NightLightConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -862,6 +1425,178 @@ struct RawConfig {
     /// Files merged under this one; resolved by [`Config::load`].
     include: Option<Vec<String>>,
     include_optional: Option<Vec<String>>,
+}
+
+/// A part of the configuration that was left out because it is invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// Where it is: `shell.dock_size`, `bindings.super+x`, `rules[2]`.
+    /// Empty when no single part could be blamed.
+    pub key: String,
+    /// Why it was left out.
+    pub message: String,
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.key.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.key, self.message)
+        }
+    }
+}
+
+/// The order [`Config::from_toml_str_tolerant`] accepts sections in.
+const TOLERANT_ORDER: &[&str] = &[
+    "layout",
+    "appearance",
+    "theme",
+    "motion",
+    "behavior",
+    "input",
+    "menu",
+    "wallpaper",
+    "osd",
+    "shell",
+    "desktop",
+    "night_light",
+    "rules",
+    "bindings",
+    "startup",
+    "profiles",
+    "default_profile",
+    "workspaces",
+    "hot_corners",
+];
+
+/// An error as one line, without the "invalid configuration" prefix and
+/// the TOML library's trailing "in `key`" (the warning names the key).
+fn short_message(error: &ConfigError) -> String {
+    let text = error.to_string();
+    let text = text
+        .strip_prefix("invalid configuration: ")
+        .unwrap_or(&text);
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn build_from_table(table: &toml::Table) -> Result<Config, ConfigError> {
+    let raw: RawConfig = toml::Value::Table(table.clone()).try_into()?;
+    Config::from_raw(raw)
+}
+
+/// The value at `path` (a chain of table keys) inside `root`.
+fn value_at<'a>(root: &'a mut toml::Table, path: &[String]) -> Option<&'a mut toml::Value> {
+    let (first, rest) = path.split_first()?;
+    let mut value = root.get_mut(first)?;
+    for key in rest {
+        value = value.as_table_mut()?.get_mut(key)?;
+    }
+    Some(value)
+}
+
+/// Set `value` at `path`, creating no tables: the parent must exist.
+fn set_at(root: &mut toml::Table, path: &[String], value: toml::Value) {
+    let (last, parent) = path.split_last().expect("a path names a key");
+    let table = if parent.is_empty() {
+        root
+    } else {
+        match value_at(root, parent).and_then(toml::Value::as_table_mut) {
+            Some(table) => table,
+            None => return,
+        }
+    };
+    table.insert(last.clone(), value);
+}
+
+fn remove_at(root: &mut toml::Table, path: &[String]) {
+    let (last, parent) = path.split_last().expect("a path names a key");
+    if parent.is_empty() {
+        root.remove(last);
+    } else if let Some(table) = value_at(root, parent).and_then(toml::Value::as_table_mut) {
+        table.remove(last);
+    }
+}
+
+/// Would the configuration build with `value` at `path`?
+fn builds_with(
+    root: &toml::Table,
+    path: &[String],
+    value: &toml::Value,
+) -> Result<(), ConfigError> {
+    let mut candidate = root.clone();
+    set_at(&mut candidate, path, value.clone());
+    build_from_table(&candidate).map(|_| ())
+}
+
+/// Put as much of `value` at `path` in `root` as keeps the configuration
+/// valid. A table that fails is tried key by key, an array item by item;
+/// whatever still fails is left out and named in `warnings`.
+fn keep_valid(
+    root: &mut toml::Table,
+    path: &mut Vec<String>,
+    value: toml::Value,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let error = match builds_with(root, path, &value) {
+        Ok(()) => {
+            set_at(root, path, value);
+            return;
+        }
+        Err(error) => error,
+    };
+    let name = path.join(".");
+    match value {
+        toml::Value::Table(table) if !table.is_empty() => {
+            let empty = toml::Value::Table(toml::Table::new());
+            if builds_with(root, path, &empty).is_err() {
+                warnings.push(ConfigWarning {
+                    key: name,
+                    message: short_message(&error),
+                });
+                return;
+            }
+            set_at(root, path, empty);
+            for (key, inner) in table {
+                path.push(key);
+                keep_valid(root, path, inner, warnings);
+                path.pop();
+            }
+        }
+        toml::Value::Array(items) if !items.is_empty() => {
+            let mut kept = Vec::new();
+            for (index, item) in items.into_iter().enumerate() {
+                let mut candidate = kept.clone();
+                candidate.push(item);
+                let candidate = toml::Value::Array(candidate);
+                match builds_with(root, path, &candidate) {
+                    Ok(()) => {
+                        let toml::Value::Array(items) = candidate else {
+                            unreachable!()
+                        };
+                        kept = items;
+                    }
+                    Err(error) => warnings.push(ConfigWarning {
+                        key: format!("{name}[{index}]"),
+                        message: short_message(&error),
+                    }),
+                }
+            }
+            if kept.is_empty() {
+                remove_at(root, path);
+            } else {
+                set_at(root, path, toml::Value::Array(kept));
+            }
+        }
+        _ => warnings.push(ConfigWarning {
+            key: name,
+            message: short_message(&error),
+        }),
+    }
 }
 
 /// How deep `include` may nest before it is treated as a mistake.
@@ -1046,6 +1781,63 @@ mod tests {
         let config = Config::from_toml_str("").expect("empty config is valid");
         assert_eq!(config.bindings.len(), Config::default().bindings.len());
         assert_eq!(config.layout.gap, 8);
+    }
+
+    #[test]
+    fn the_shell_section_parses_validates_and_round_trips() {
+        assert_eq!(Config::default().shell.style, ShellStyle::Veyron);
+        let config = Config::from_toml_str(
+            "[shell]\nstyle = \"glass\"\ndock = [\"kitty\"]\ndock_size = 64\n",
+        )
+        .expect("valid shell section");
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+        assert_eq!(config.shell.dock, vec!["kitty".to_string()]);
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.shell, config.shell);
+        assert!(Config::from_toml_str("[shell]\ndock_size = 10\n").is_err());
+        assert!(Config::from_toml_str("[shell]\nstyle = \"aqua\"\n").is_err());
+        let fluent =
+            Config::from_toml_str("[shell]\nstyle = \"fluent\"\ntaskbar_align = \"left\"\n")
+                .expect("fluent parses");
+        assert_eq!(fluent.shell.style, ShellStyle::Fluent);
+        assert_eq!(fluent.shell.taskbar_align, TaskbarAlign::Left);
+    }
+
+    #[test]
+    fn the_osd_section_parses_validates_and_round_trips() {
+        assert_eq!(Config::default().osd, OsdConfig::default());
+        let config = Config::from_toml_str(
+            "[osd]\nstyle = \"expanded\"\nbackend = \"pulseaudio\"\nstep = 10\nmax = 120\n",
+        )
+        .expect("valid osd section");
+        assert_eq!(config.osd.style, OsdStyle::Expanded);
+        assert_eq!(config.osd.backend, AudioBackend::Pulseaudio);
+        assert_eq!((config.osd.step, config.osd.max), (10, 120));
+        let reparsed = Config::from_toml_str(&config.to_toml_string().expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed.osd, config.osd);
+        for bad in [
+            "step = 0",
+            "step = 30",
+            "max = 99",
+            "max = 501",
+            "timeout = 0.1",
+        ] {
+            assert!(
+                Config::from_toml_str(&format!("[osd]\n{bad}\n")).is_err(),
+                "should reject {bad}"
+            );
+        }
+        let volume = Config::default()
+            .lookup(Modifiers::default(), "xf86audioraisevolume")
+            .cloned();
+        assert_eq!(
+            volume,
+            Some(Action::Volume {
+                op: crate::action::VolumeOp::Up
+            })
+        );
     }
 
     #[test]
@@ -1572,5 +2364,174 @@ mod tests {
     #[test]
     fn includes_need_a_file_to_be_relative_to() {
         assert!(Config::from_toml_str("include = [\"keys.toml\"]\n").is_err());
+    }
+
+    #[test]
+    fn tolerant_valid_file_has_no_warnings() {
+        let (config, warnings) =
+            Config::from_toml_str_tolerant("[shell]\nstyle = \"glass\"\n").expect("parses");
+        assert!(warnings.is_empty());
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+    }
+
+    #[test]
+    fn tolerant_bad_binding_drops_only_that_binding() {
+        let text =
+            "[bindings]\n\"super+return\" = \"terminal\"\n\"super+x\" = \"no-such-action\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "bindings.super+x");
+        assert_eq!(config.bindings.len(), 1);
+        assert_eq!(config.bindings[0].key, "return");
+    }
+
+    #[test]
+    fn tolerant_bad_nested_key_keeps_its_neighbours() {
+        let text = "[menu]\nfloat = false\n[menu.orb]\nstyle = \"aqua\"\nradius = 20.0\n[shell]\nstyle = \"glass\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "menu.orb.style");
+        assert!(!config.menu.float);
+        assert_eq!(config.menu.orb.radius, 20.0);
+        assert_eq!(config.menu.orb.style, SphereStyle::default());
+        assert_eq!(config.shell.style, ShellStyle::Glass);
+    }
+
+    #[test]
+    fn tolerant_unknown_section_and_key_are_reported() {
+        let text = "[nonsense]\na = 1\n[shell]\nbogus = 1\ndock_size = 64\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        let keys: Vec<_> = warnings
+            .iter()
+            .map(|warning| warning.key.as_str())
+            .collect();
+        assert!(keys.contains(&"nonsense"), "{keys:?}");
+        assert!(keys.contains(&"shell.bogus"), "{keys:?}");
+        assert_eq!(config.shell.dock_size, 64);
+    }
+
+    #[test]
+    fn tolerant_out_of_range_value_falls_back_for_that_key() {
+        let text = "[shell]\ndock_size = 500\nmagnify = false\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "shell.dock_size");
+        assert_eq!(config.shell.dock_size, ShellConfig::default().dock_size);
+        assert!(!config.shell.magnify);
+    }
+
+    #[test]
+    fn tolerant_bad_array_entry_drops_only_that_entry() {
+        let text =
+            "[[menu.widgets]]\nname = \"a\"\ncommand = \"date\"\n[[menu.widgets]]\nname = \"b\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "menu.widgets[1]");
+        assert_eq!(config.menu.widgets.len(), 1);
+    }
+
+    #[test]
+    fn tolerant_default_profile_sees_profiles() {
+        let text = "default_profile = \"calm\"\n[[profiles]]\nname = \"calm\"\n";
+        let (config, warnings) = Config::from_toml_str_tolerant(text).expect("parses");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.default_profile.as_deref(), Some("calm"));
+    }
+
+    #[test]
+    fn tolerant_syntax_error_is_still_an_error() {
+        assert!(Config::from_toml_str_tolerant("[shell\n").is_err());
+    }
+
+    #[test]
+    fn tolerant_load_reads_includes_and_skips_bad_keys() {
+        let dir = std::env::temp_dir().join(format!("veyron-tolerant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("veyron.toml");
+        std::fs::write(&path, "[osd]\nstep = 99\nmax = 120\n").expect("write");
+        let (config, warnings) = Config::load_or_default_tolerant(&path).expect("loads");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].key, "osd.step");
+        assert_eq!(config.osd.max, 120);
+        assert_eq!(config.sources, vec![path.clone()]);
+        let (_, none) =
+            Config::load_or_default_tolerant(&dir.join("absent.toml")).expect("default");
+        assert!(none.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn night_light_parses_and_knows_the_night_across_midnight() {
+        let config = Config::from_toml_str(
+            "[night_light]\nenabled = true\ntemperature = 3800\nstart = \"21:30\"\nend = \"06:00\"\n",
+        )
+        .expect("parses");
+        let night = &config.night_light;
+        assert!(night.enabled);
+        assert!(night.is_night(22 * 60));
+        assert!(night.is_night(5 * 60 + 59));
+        assert!(!night.is_night(6 * 60));
+        assert!(!night.is_night(12 * 60));
+        let day = NightLightConfig {
+            start: "13:00".into(),
+            end: "14:00".into(),
+            ..NightLightConfig::default()
+        };
+        assert!(day.is_night(13 * 60 + 30) && !day.is_night(14 * 60));
+        assert!(Config::from_toml_str("[night_light]\ntemperature = 900\n").is_err());
+        assert!(Config::from_toml_str("[night_light]\nstart = \"25:00\"\n").is_err());
+    }
+
+    #[test]
+    fn warm_light_keeps_red_and_drops_blue_first() {
+        assert_eq!(kelvin_to_rgb(6500.0), [1.0, 1.0, 1.0]);
+        let [red, green, blue] = kelvin_to_rgb(3500.0);
+        assert_eq!(red, 1.0);
+        assert!(blue < green && green < 1.0, "{green} {blue}");
+        let warmer = kelvin_to_rgb(2000.0);
+        assert!(warmer[2] < blue);
+    }
+
+    #[test]
+    fn desktop_widgets_parse_with_defaults_and_negative_corners() {
+        let config = Config::from_toml_str(
+            "[[desktop.widgets]]\nkind = \"analog-clock\"\nx = -40\ny = -80\n\n\
+             [[desktop.widgets]]\nkind = \"note\"\ntext = \"comprar pão\"\nstyle = \"solid\"\n",
+        )
+        .expect("parses");
+        let widgets = &config.desktop.widgets;
+        assert_eq!(widgets.len(), 2);
+        assert_eq!(widgets[0].kind, WidgetKind::AnalogClock);
+        assert_eq!((widgets[0].x, widgets[0].y), (-40, -80));
+        assert_eq!(widgets[0].style, WidgetStyle::Glass);
+        assert_eq!(widgets[1].text, "comprar pão");
+        assert_eq!(widgets[1].every, 60);
+        assert!(
+            Config::from_toml_str("[[desktop.widgets]]\nkind = \"command\"\nevery = 0\n").is_err()
+        );
+        let (config, warnings) = Config::from_toml_str_tolerant(
+            "[[desktop.widgets]]\nkind = \"clock\"\n\n[[desktop.widgets]]\nkind = \"nope\"\n",
+        )
+        .expect("parses");
+        assert_eq!(config.desktop.widgets.len(), 1);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn live_wallpapers_parse_and_check_their_rate() {
+        let config = Config::from_toml_str(
+            "[wallpaper]\nvideo = \"~/Vídeos/mar.mp4\"\nshader = \"aurora\"\nfps = 30\n",
+        )
+        .expect("parses");
+        let wallpaper = &config.wallpaper;
+        assert!(wallpaper
+            .video_path()
+            .is_some_and(|path| path.ends_with("Vídeos/mar.mp4")));
+        assert_eq!(wallpaper.shader_source().as_deref(), Some("aurora"));
+        assert_eq!(wallpaper.fps, 30);
+        assert!(wallpaper.pause_on_battery);
+        assert_eq!(Config::default().wallpaper.fps, 24);
+        assert!(Config::from_toml_str("[wallpaper]\nfps = 0\n").is_err());
+        assert!(Config::from_toml_str("[wallpaper]\nfps = 90\n").is_err());
     }
 }

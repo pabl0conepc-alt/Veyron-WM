@@ -224,6 +224,22 @@ pub struct Effects {
     pub spawn_terminal: bool,
     /// Open the app launcher, or close it when it is open.
     pub toggle_launcher: bool,
+    /// Open or close the snap layouts.
+    pub snap_layouts: bool,
+    /// Open or close the shortcut sheet.
+    pub keys: bool,
+    /// Open or close the clipboard history.
+    pub clipboard: bool,
+    /// Show the welcome screen.
+    pub welcome: bool,
+    /// Change do not disturb.
+    pub quiet: Option<crate::action::QuietOp>,
+    /// Change the night light.
+    pub night_light: Option<crate::action::NightLightOp>,
+    /// Open or close the task view.
+    pub task_view: bool,
+    /// Open, close or switch the Larry sidebar.
+    pub larry: Option<crate::action::LarryOp>,
     /// Open or fold Veyron's menu.
     pub toggle_menu: bool,
     /// Enter or leave the menu's edit mode.
@@ -234,10 +250,14 @@ pub struct Effects {
     pub wallpaper_picker: bool,
     /// Show this picture as the wallpaper.
     pub wallpaper: Option<String>,
+    /// Apply, cycle, undo or save a rice; the compositor owns the file.
+    pub rice: Option<crate::action::RiceOp>,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
     /// Show a notification: title and optional description.
     pub notify: Option<(String, Option<String>)>,
+    /// Change the output volume; the compositor talks to the sound server.
+    pub volume: Option<crate::action::VolumeOp>,
 }
 
 impl Effects {
@@ -336,6 +356,8 @@ pub struct Wm {
     next_id: u64,
     /// Windows parked in the scratchpad layer.
     scratchpad: Vec<WindowId>,
+    /// Minimized windows: out of every workspace until focused again.
+    minimized: Vec<WindowId>,
     /// Last floating geometry per app id, used by window memory.
     remembered: HashMap<String, Rect>,
     /// Window groups.
@@ -382,6 +404,7 @@ impl Wm {
             active_output: 0,
             next_id: 0,
             scratchpad: Vec::new(),
+            minimized: Vec::new(),
             remembered: HashMap::new(),
             groups: GroupSet::new(),
             focus_history: Vec::new(),
@@ -998,6 +1021,7 @@ impl Wm {
             return false;
         }
         self.scratchpad.retain(|window| *window != id);
+        self.minimized.retain(|window| *window != id);
         self.pip.remove(&id);
         self.sticky.retain(|window| *window != id);
         self.marks.retain(|_, window| *window != id);
@@ -1265,11 +1289,13 @@ impl Wm {
         if !self.windows.contains_key(&id) {
             return false;
         }
+        let previous = self.focused_window();
+        // A minimized window comes back first, on the workspace in view.
+        let restored = self.restore_minimized(id);
         let Some((output_index, workspace_index, floating)) = self.locate(id) else {
             return false;
         };
 
-        let previous = self.focused_window();
         self.active_output = output_index;
         self.outputs[output_index].active = workspace_index;
 
@@ -1283,7 +1309,7 @@ impl Wm {
             workspace.layout.focus_window(id);
         }
 
-        let changed = previous != self.focused_window();
+        let changed = restored || previous != self.focused_window();
         self.note_focus();
         self.note_affinity(id);
         changed
@@ -1322,13 +1348,23 @@ impl Wm {
             Action::ReloadConfig => effects.reload_config = true,
             Action::Spawn { command } => effects.spawn.push(command),
             Action::Notify { title, body } => effects.notify = Some((title, body)),
+            Action::Volume { op } => effects.volume = Some(op),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
+            Action::SnapLayouts => effects.snap_layouts = true,
+            Action::Keys => effects.keys = true,
+            Action::Clipboard => effects.clipboard = true,
+            Action::Welcome => effects.welcome = true,
+            Action::Quiet { op } => effects.quiet = Some(op),
+            Action::NightLight { op } => effects.night_light = Some(op),
+            Action::TaskView => effects.task_view = true,
+            Action::Larry { op } => effects.larry = Some(op),
             Action::ToggleMenu => effects.toggle_menu = true,
             Action::EditMenu => effects.edit_menu = true,
             Action::OrbMenu => effects.orb_menu = true,
             Action::WallpaperPicker => effects.wallpaper_picker = true,
             Action::SetWallpaper { path } => effects.wallpaper = Some(path),
+            Action::Rice { op } => effects.rice = Some(op),
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();
                 workspace.focused_floating = None;
@@ -1363,6 +1399,12 @@ impl Wm {
             Action::ToggleScratchpad => {
                 effects.layout_changed = self.toggle_scratchpad();
                 effects.focus_changed = effects.layout_changed;
+            }
+            Action::Minimize => {
+                if let Some(id) = self.focused_window() {
+                    effects.layout_changed = self.minimize_window(id);
+                    effects.focus_changed = effects.layout_changed;
+                }
             }
             Action::Resize { axis, delta } => {
                 effects.layout_changed = self.resize_focused_floating(axis, delta)
@@ -1938,6 +1980,52 @@ impl Wm {
             window.set_floating(true);
         }
         self.refresh_tiled_rects();
+    }
+
+    /// Minimize a window: it leaves its workspace (the dock still lists it)
+    /// until it is focused again. Returns whether it was on screen.
+    pub fn minimize_window(&mut self, id: WindowId) -> bool {
+        if self.minimized.contains(&id) || self.locate(id).is_none() {
+            return false;
+        }
+        self.maximized.remove(&id);
+        self.detach_window(id);
+        self.minimized.push(id);
+        self.refresh_tiled_rects();
+        self.note_focus();
+        true
+    }
+
+    /// Whether a window is minimized.
+    pub fn is_minimized(&self, id: WindowId) -> bool {
+        self.minimized.contains(&id)
+    }
+
+    /// Put a minimized window back on the active workspace, where a new
+    /// window of its kind would go.
+    fn restore_minimized(&mut self, id: WindowId) -> bool {
+        if !self.minimized.contains(&id) {
+            return false;
+        }
+        self.minimized.retain(|window| *window != id);
+        let floats = self.windows.get(&id).is_some_and(Window::is_floating);
+        let output_index = self.active_output;
+        let viewport = self.viewport_of(output_index);
+        let gap = self.config.layout.gap;
+        let workspace = self.active_workspace_mut();
+        if floats {
+            workspace.floating.push(id);
+            workspace.focused_floating = Some(id);
+        } else {
+            workspace.focused_floating = None;
+            let previous = workspace.layout.focused_window();
+            workspace.layout.insert_window(id);
+            if workspace.layout_mode == LayoutKind::Tree {
+                workspace.tree.insert(id, None, previous, viewport, gap);
+            }
+        }
+        self.refresh_tiled_rects();
+        true
     }
 
     /// Put a window in the floating layer with an explicit geometry, clamped to
@@ -2689,9 +2777,12 @@ impl Wm {
 
     /// Focus the next (`delta > 0`) or previous visible window of the active
     /// workspace in draw order, wrapping around (alt-tab).
-    fn cycle_focus(&mut self, delta: i32) -> bool {
+    /// The windows of the active workspace in the order alt-tab steps
+    /// through them: every tiled window (the ones monocle and deck hide
+    /// too), then the floating layer.
+    pub fn cycle_order(&self) -> Vec<WindowId> {
         let workspace = self.active_output().active_workspace();
-        let order: Vec<WindowId> = if workspace.fullscreen.is_some() {
+        if workspace.fullscreen.is_some() {
             self.snapshot().windows().collect()
         } else {
             // Every tiled window, including the ones monocle and deck hide,
@@ -2708,7 +2799,11 @@ impl Wm {
                         .filter(|id| self.windows.contains_key(id)),
                 )
                 .collect()
-        };
+        }
+    }
+
+    fn cycle_focus(&mut self, delta: i32) -> bool {
+        let order = self.cycle_order();
         if order.len() < 2 || delta == 0 {
             return false;
         }
@@ -3144,7 +3239,8 @@ impl Wm {
         self.toggle_fullscreen()
     }
 
-    fn is_window_fullscreen(&self, id: WindowId) -> bool {
+    /// Whether `id` fills its output (without building a snapshot).
+    pub fn is_window_fullscreen(&self, id: WindowId) -> bool {
         self.locate(id)
             .map(|(output, workspace, _)| {
                 self.outputs[output].workspaces[workspace].fullscreen == Some(id)
@@ -3297,6 +3393,7 @@ impl Wm {
     /// Each window is clamped to the viewport of the output it belongs to,
     /// including the untiled windows of floating workspaces.
     fn clamp_floating_windows(&mut self) {
+        let gap = smart_gap(&self.config.layout, 1).max(0);
         for index in 0..self.outputs.len() {
             let viewport = self.viewport_of(index);
             for workspace in &self.outputs[index].workspaces {
@@ -3304,8 +3401,14 @@ impl Wm {
                 // explicitly floating ones are kept on screen.
                 for id in &workspace.floating {
                     if let Some(window) = self.windows.get_mut(id) {
-                        let rect = window.floating_rect();
-                        window.set_floating_rect(clamp_into(rect, viewport));
+                        // A maximized window follows the usable area as it
+                        // grows or shrinks (a bar or dock coming or going).
+                        let rect = if self.maximized.contains_key(id) {
+                            SnapZone::Maximize.rect(viewport, gap)
+                        } else {
+                            clamp_into(window.floating_rect(), viewport)
+                        };
+                        window.set_floating_rect(rect);
                     }
                 }
             }
@@ -4818,6 +4921,29 @@ mod tests {
     }
 
     #[test]
+    fn a_minimized_window_leaves_the_screen_until_focused_again() {
+        let mut wm = wm();
+        let ids = open(&mut wm, 2);
+        assert_eq!(wm.snapshot().focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        assert!(wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 1, "only the other window shows");
+        assert_eq!(snapshot.focused, Some(ids[0]));
+
+        assert!(wm.focus_window(ids[1]));
+        assert!(!wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 2);
+        assert_eq!(snapshot.focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        wm.remove_window(ids[1]);
+        assert!(!wm.is_minimized(ids[1]));
+    }
+
+    #[test]
     fn scratchpad_rules_park_windows_out_of_the_workspace() {
         let mut wm = wm_with_rules(vec![WindowRule {
             scratchpad: Some(true),
@@ -5254,6 +5380,22 @@ mod tests {
         // The `maximize` binding still maximizes a tiled window on purpose.
         assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
         assert!(wm.is_maximized(second));
+    }
+
+    #[test]
+    fn a_maximized_window_follows_the_usable_area() {
+        let mut wm = wm();
+        let id = wm.create_window(NewWindow::default());
+        assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
+        let output = wm.active_output_index();
+        // A dock keeps 80 px at the bottom, then gives them up.
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 690)));
+        let short = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(short.y + short.h <= 720, "{short:?}");
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 770)));
+        let tall = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(tall.h > short.h + 70, "{short:?} {tall:?}");
+        assert!(tall.y + tall.h <= 800);
     }
 
     #[test]

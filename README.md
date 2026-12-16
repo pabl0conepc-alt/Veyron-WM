@@ -455,10 +455,23 @@ keyboard_variant = "abnt2"
 ### Settings app
 
 `veyron-settings` (`super+s`, or "Veyron Settings" in the launcher) edits
-`veyron.toml` from a window: appearance and theme,
-window arrangement and gaps, behaviour (launcher, super tap, focus, gestures,
-XWayland) and keyboard, mouse and touchpad. It speaks Portuguese or English
-from your locale and wears Veyron's own Material You colours.
+`veyron.toml` from a window, every setting of it: ready-made themes (Liquid
+Glass, Breeze, Adwaita, Nord, Catppuccin, Dracula, Material You; one click
+writes the colours, window style, sphere and volume look), appearance and theme (with
+a live look at the scheme and the window style), windows, layout, motion,
+behaviour, keyboard and mouse, the bars and the sphere with its menu, the
+dashboard and its widgets, volume, wallpaper folders, shortcuts, hot
+corners, workspaces, window rules, profiles and startup commands. The search
+at the top finds any setting on any page. Every shortcut shows what it does in words, and the
+filter finds it by that too ("open terminal"); the **Shortcuts** row of the
+sphere's power panel opens this page with the cursor in the filter
+(`veyron-settings --page shortcuts --search`). A shortcut is recorded by clicking
+it and pressing the keys (a chord Veyron already uses never reaches the app:
+type it instead); a chord taken by another shortcut is refused. Lists of
+entries (rules, profiles, workspaces, menu items, widgets) add, edit,
+reorder and remove entries field by field. Tiled beside another window, the
+sidebar keeps only its icons. It speaks Portuguese or English from your
+locale, wears Veyron's own Material You colours and embeds Inter (OFL).
 
 Every change is checked with the compositor's own parser and saved at once,
 keeping your comments; Veyron applies it in a moment (`super+r` in the lite
@@ -507,6 +520,41 @@ notification_timeout = 4     # seconds (1-60); +2 s for cards with a description
 A broken configuration file no longer keeps the session from starting:
 Veyron starts with the defaults and shows the error.
 
+### Utilities
+
+Small things the full edition does on its own, with no extra program:
+
+| Keys | Action | What it does |
+|---|---|---|
+| `super+/` | `keys` | Every shortcut of your `[bindings]`, grouped and described in your language. Type to search; Escape clears the search, then closes. |
+| `super+v` | `clipboard` | The last 50 texts copied in any app. Type to search, Enter or a click copies (ctrl+v pastes it), Delete forgets one, shift+Delete all. |
+| `super+n` | `quiet toggle` | Do not disturb: notifications wait in the centre until it ends. `quiet 30m`, `quiet 2h`, `quiet on`, `quiet off`. |
+| | `night-light toggle` | Warmer colours. `on` and `off` override the schedule until `night-light auto`. |
+| | `welcome` | The welcome screen shown on the first login: pick a rice with one click and see the shortcuts for day one. |
+
+The clipboard history is kept in memory only, never written to disk, and is
+gone when Veyron exits. Copies a password manager marks as secret (KeePassXC
+and others set `x-kde-passwordManagerHint`) are not kept. A text picked from
+the history is served by Veyron itself, so it can still be pasted after the
+app that copied it has closed.
+
+The night light changes the screen's gamma table: it costs the GPU nothing,
+turns gradually (a second or two) and gives the console its colours back
+when Veyron exits. It works in a standalone session (started from a TTY),
+not nested inside another desktop.
+
+```toml
+[night_light]
+enabled = true          # follow the schedule below
+temperature = 4500      # kelvin: 6500 is neutral, 4500 gentle, 3000 strong
+start = "20:00"
+end = "06:30"           # earlier than start: the next morning
+```
+
+The welcome screen comes once, on the first login in a real session; a
+file in `~/.local/state/veyron/welcomed` remembers it. `veyronctl welcome`
+opens it again.
+
 ### Launching apps
 
 Tap `super` on its own (press and release it without typing, clicking or
@@ -553,14 +601,31 @@ The full edition replaces the dot with a bigger sphere that sways and
 breathes gently in the top-left corner (it holds still while a window is in
 fullscreen). The lite edition keeps the dot described above.
 
-- **Compact** (`mode = "compact"`): only the sphere.
+- **The sphere's look** (`[menu.orb] style`): `siri` (Veyron's mark: a
+  dark glass orb with ribbons of coloured light inside, the default),
+  `liquid` (a glossy drop in three colours of the theme), `pearl` (glass),
+  `flat` (a Material You disc with a soft halo) or `classic`.
+- **Compact** (`mode = "compact"`): only the sphere; the pieces below come
+  down from the top edge on demand (see hiding).
 - **Expanded** (`mode = "normal"`, or the `menu` action to switch): three
   pieces hang from the top edge, fused to it with concave corners: the
   sphere's own on the left, the date in the centre and the clock on the
-  right. Hover the centre and the dashboard (the bars above, edit mode
-  included) comes down; move away and it folds back. Hover the clock and the
-  power panel unrolls from it: shut down, restart, hibernate and lock.
+  right. Hover the centre and the dashboard comes down; move away and it
+  folds back. Its first row has the time, rings for processor, memory and
+  battery, and the system with the latest notifications; the second the
+  music playing (any MPRIS player, read with `busctl`; previous, play/pause
+  and next buttons), the month with today marked and the weather (wttr.in
+  through `curl`, fetched at most every 30 minutes and only while the
+  dashboard opens). Each card can be turned off in `[menu.orb]`
+  (`clock_card`, `meters_card`, `system_card`, `media_card`,
+  `calendar_card`, `weather_card`). Hover the clock and the power panel
+  unrolls from it: shut down, restart, hibernate, lock and Shortcuts.
   Restarting, shutting down and hibernating ask for a second click.
+- **Hiding** (`[menu] autohide = true`, the default): expanded, the pieces
+  slide up out of the way while a window touches them; compact, they are
+  hidden all the time. Push the pointer against the top edge over one of
+  them and they come down; 0.4 s after the pointer leaves them (and any
+  panel they opened) they go again. Windows keep the whole screen.
 - **Click the sphere** (or tap `super+shift`: press both and release them
   without typing anything else) for the second menu. It grows out of the
   sphere and holds the entries you list; none are preset.
@@ -569,10 +634,10 @@ fullscreen). The lite edition keeps the dot described above.
 - **Tap `super`** (with no `behavior.launcher` of your own), or rest the
   pointer on the sphere's corner in the expanded state, and the app launcher
   unrolls out of the sphere like a magic lamp: a tall panel down the left
-  side with the installed apps as icons (from your icon theme, PNG or SVG;
-  the initial when an app has none). Icons near the pointer grow and rise
-  out of the panel like a dock; the name shows beside the one under it. The
-  wheel scrolls the list. Click an app: its icon recoils, the panel rolls
+  side with the installed apps, one per row: the icon (from your icon theme,
+  PNG or SVG; the initial when an app has none) and the name beside it. A
+  highlight glides behind the row under the pointer and its icon grows a
+  little. The wheel scrolls the list. Click an app: its icon recoils, the panel rolls
   back into the sphere and the app starts. A click elsewhere, or another
   tap, closes it.
 
@@ -618,14 +683,111 @@ command = "df -h / | tail -1 | awk '{print $3 \" de \" $2}'"
 every = 10   # seconds between runs (default 30)
 ```
 
+#### The glass shell (full edition)
+
+`[shell] style = "glass"` swaps the sphere and its bars for a desktop shell
+of frosted glass: a menu bar along the top, a dock along the bottom, a
+control centre and an app grid. The **Liquid Glass** theme in the settings
+app turns it on. It is drawn from scratch: no third-party artwork, icons,
+fonts or names.
+
+- **Menu bar.** On the left: the shell's mark (system menu: settings,
+  shortcuts, wallpaper, reload, lock, suspend, hibernate, reboot, power off,
+  log out; the last ones ask for a second click), the focused app (full
+  screen, maximize, float, centre, picture in picture, pin, close), View
+  (launcher, terminal, zoom, special workspace, scratchpad), Layout (every
+  layout, the current one ticked), Spaces (each workspace) and Profiles.
+  Each item shows its key binding. On the right: battery, the control
+  centre's button and the clock. Windows keep clear of the bar.
+- **Dock.** Pinned apps, then running ones (a dot under each), then the
+  apps tile. Icons grow under the pointer, and the name shows above the
+  hovered one. A click starts an app, or brings its windows forward one by
+  one. It hides in full screen, and while a window is maximized (the green
+  button): the window takes its place and the dock comes up at the bottom
+  edge. `dock_autohide` hides it that way all the time.
+- **Control centre.** Wi-Fi (`nmcli`), Bluetooth (`rfkill`, when there is
+  an adapter), do not disturb (holds back notifications), dark mode,
+  brightness (through logind, no root needed), volume (the `[osd]` backend),
+  what is playing (MPRIS) and buttons for the next layout, the wallpaper
+  picker, locking and settings.
+- **App grid.** Super, or the dock's apps tile, opens every installed app
+  over the blurred wallpaper. Typing filters by name (accents and case
+  ignored); the arrows and Enter pick one; the wheel or the dots turn the
+  page; Escape clears the search, then closes.
+- **Title bars.** Each window gets a bar with its title and three buttons
+  on the left: close, minimize, maximize (the symbols show under the
+  pointer). Dragging the bar moves a floating window; a double click
+  maximizes. A minimized window leaves the screen and comes back from its
+  dock icon. A right click on a dock icon offers a new window, keeping or
+  removing it from the dock, and quitting; in the app grid, a right click
+  adds any app to the dock.
+- **Glass.** Every panel shows a blurred, slightly more saturated copy of
+  the wallpaper through its tint. The copy is made once per wallpaper, on
+  the wallpaper's worker thread; nothing is blurred per frame.
+
+```toml
+[shell]
+style = "glass"        # "veyron" (the sphere, default) or "glass"
+dock = ["firefox", "kitty", "org.kde.dolphin", "veyron-settings"]
+dock_size = 46         # 32–96 pixels
+magnify = true         # icons grow under the pointer
+dock_autohide = false
+titlebars = true       # close, minimize and maximize over each window
+```
+
+A launcher of your own (`[behavior] launcher`) still wins over the app grid.
+The lite edition reads these keys and ignores them.
+
+### Desktop widgets
+
+Cards on the desktop, between the wallpaper and the windows, in any shell
+(full edition). Each `[[desktop.widgets]]` entry is one card:
+
+```toml
+[[desktop.widgets]]
+kind = "clock"         # clock, analog-clock, calendar, system, battery,
+x = 48                 # weather, media, note or command
+y = 64                 # negative x/y count from the right/bottom edge
+
+[[desktop.widgets]]
+kind = "system"        # processor and memory with two minutes of history
+x = -40
+y = -40
+style = "solid"        # glass (frosted wallpaper, the default), solid or none
+
+[[desktop.widgets]]
+kind = "note"
+text = "Ligar pro João\nComprar pão"
+
+[[desktop.widgets]]
+kind = "command"
+text = "uptime"        # its first 8 lines of output
+every = 60             # seconds between runs
+```
+
+Drag a card with the left button wherever no window covers it; where you
+let go is written back to its `x` and `y`, keeping a card counted from the
+right or bottom counted from there. The music card's buttons work, and the
+weather comes from wttr.in. A card is drawn again only when what it shows
+changes (the clock once a minute, the system every two seconds). The
+settings app lists them on its **Desktop widgets** page (`veyron-settings
+--page desktop`).
+
 ### Wallpaper
 
 Veyron draws the wallpaper itself (PNG, JPEG or WebP), scaled to cover the
-screen. While the menu is open, a picker sits at the bottom centre: a row of
-thumbnails that scrolls sideways with the wheel or by dragging. Click one and
+screen. The picker (the `wallpaper-picker` action) is a deck of tall,
+slanted cards across the screen, after
+[hyprquickpaper](https://github.com/iamsurjog/hyprquickpaper), over a
+darkened screen: at the bottom, or in the middle with the glass shell (its
+dock stays clear). It opens on the picture in use; the wheel or a drag
+scrolls it. Click a card, or walk the deck with the arrows (or `h`/`l`), and
 the new picture sweeps in as a wave from the top-right corner to the
-bottom-left one. The choice is written to `[wallpaper] image` in the config
-file, keeping everything else in it.
+bottom-left one; Enter, space or Escape put the deck away. The choice is
+written to `[wallpaper] image` in the config file, keeping everything else
+in it. The **+** card at the end opens a file chooser (`kdialog`, or
+`zenity`) and copies the pictures you pick into the first folder, so they
+join the deck.
 
 ```toml
 [wallpaper]
@@ -636,13 +798,65 @@ image = "~/Imagens/Wallpapers/mar.jpg"
 folders = []
 ```
 
-The settings app has a **Menu and wallpaper** page (`veyron-settings --page
-menu`) for the menu mode, the floating bars and the picture.
+#### Video and animated wallpapers
+
+```toml
+[wallpaper]
+video = "~/Vídeos/chuva.mp4"   # looped, no sound; wins over shader and image
+shader = "aurora"              # aurora, flow, waves, or a .frag file
+fps = 24                       # 1–60, for both
+pause_on_battery = true
+```
+
+The video is decoded and scaled to cover the screen by `ffmpeg` in its own
+process: on the GPU through VA-API when the codec allows (H.264 on older
+Intel graphics), on the processor otherwise. Frames come as NV12 (1.5 bytes
+a pixel) and a shader turns them into colour (BT.709). A 1080p H.264 video
+at 24 fps on 1366×768 takes about a quarter of one core of an i3-2370M
+(Intel HD 3000), `ffmpeg` and Veyron together. A worker thread reads one
+frame per tick; a video that is not read waits on its pipe, so a paused one
+costs nothing:
+it holds still behind the lock screen, under a fullscreen or maximized
+window, and on battery. The shaders run on the GPU in the theme's colours
+(kept dark in either mode). A shader of your own is GLSL ES 1.00 with the
+uniforms `time`, `resolution`, `deep`, `base` and `accent` (vec3) and
+`pixel()` for the pixel from the top-left corner. `veyronctl wallpaper
+<video>` plays a video for the session. The picker (`super+w`) lists the
+videos in your wallpaper folders next to the pictures, each card showing a
+frame from the video and a ▶ (made once by `ffmpeg` and cached); a click
+plays it and writes `video` to the config, keeping `image` as the fallback.
+Its **+** card takes videos too (mp4, webm, mkv, mov, m4v) and copies them
+into the first folder. Picking a picture clears `video` and `shader`. The
+glass panels frost the video's first frame.
+
+The settings app has a **Wallpaper** page (`veyron-settings --page
+wallpaper`) for the picture and the folders the picker reads.
 `veyronctl wallpaper <file>` (or a binding to `wallpaper <file>`) changes it
 for the session. Pictures are decoded on worker threads; thumbnails are cached
 in `~/.cache/veyron/thumbs`. A `swaybg` or other layer-shell wallpaper still
 draws above Veyron's. The lite edition has no wallpaper support and keeps the
 plain `appearance.background` colour.
+
+### Volume
+
+The media keys (`XF86AudioRaiseVolume`, `XF86AudioLowerVolume`,
+`XF86AudioMute`) run the `volume up`, `volume down` and `volume mute`
+actions: Veyron changes the default output through PipeWire (`wpctl`) or
+PulseAudio (`pactl`) and shows the level. Holding a key repeats at the
+keyboard's rate. Above 100 % the bar grows out of its place and turns red,
+up to `max`.
+
+```toml
+[osd]
+style = "compact"   # a bar hanging from the top edge; "expanded": a square low on the screen
+backend = "auto"    # "pipewire", "pulseaudio"; auto picks wpctl, then pactl
+step = 5            # percent per press (1-25)
+max = 150           # ceiling in percent (100-500)
+timeout = 1.5       # seconds on screen after the last change
+```
+
+A `[bindings]` table of your own replaces the defaults: add the three keys to
+it to keep them.
 
 ### Arranging windows
 
@@ -1056,6 +1270,8 @@ whenever it changes, at startup, on `reload` and on every `theme` action:
 | `waybar.css` | a complete Material 3 waybar style using those colours |
 | `colors.scss` | Sass variables (`$primary: #…;`) for eww widgets |
 | `colors.json` | every role for scripts and other tools |
+| `kitty.conf` | kitty's window colours (`include` it); the 16 terminal colours stay yours |
+| `fuzzel.ini` | fuzzel's colours (`include=` it at the top of `fuzzel.ini`) |
 
 For waybar, point `style.css` at the generated file and enable
 `"reload_style_on_change": true` so bars recolour live:
@@ -1066,6 +1282,67 @@ For waybar, point `style.css` at the generated file and enable
 
 `veyronctl theme [--json]` prints the active scheme. Only files whose contents
 changed are rewritten, atomically, so file watchers do not reload needlessly.
+
+### Rices
+
+A rice is a whole look in one go: colours, window style, shell, wallpaper
+(picture, video or animated) and desktop widgets. Six come built in, each
+with its own animated wallpaper:
+
+| Rice | Look |
+|---|---|
+| `veyron-noir` | the sphere over a purple aurora, a big clock |
+| `glass-dia` | the glass shell in daylight, calendar and weather |
+| `fluent-noite` | the Fluent taskbar at night, waves, system monitor |
+| `neon` | magenta glow on black, an analog clock |
+| `gruvbox` | warm yellow on brown, square corners, a note |
+| `rose-pine` | soft glass in iris and rose, the music widget |
+
+```sh
+veyronctl rice list              # * marks the one in use
+veyronctl rice apply neon        # or: rice next, rice random
+veyronctl rice undo              # the look from before; again to redo
+veyronctl rice save "Minha praia"
+veyronctl rice export minha-praia ~/Desktop   # minha-praia.tar.gz
+veyronctl rice import ~/Downloads/noite.tar.gz
+```
+
+The settings app shows them on the Themes page as cards with their
+wallpaper, next to the colour presets, with *Undo the last rice*. `rice
+next`, `rice random` and `rice undo` are actions too, for key bindings.
+
+Applying a rice only touches the look: `[appearance]`, `[theme]`,
+`[motion]`, `[osd]`, `[shell]`, `[menu]`, `[wallpaper]`, `[desktop]` and
+`layout.gap`. Key bindings, rules, input, startup commands, workspaces, the
+dock's apps and the wallpaper folders stay yours, and so do the comments in
+the file (but for those inside `[wallpaper]` and `[desktop]`, which a rice
+replaces whole). The configuration from before is kept in
+`~/.local/state/veyron/rices/undo.toml`.
+
+Your own rices live in `~/.local/share/veyron/rices/<name>/`: a
+`rice.toml` and its files. `rice save` writes one from the current look and
+copies the wallpaper picture or video into the folder; `preview.png` there
+becomes its card in the settings app. A `rice.toml` holds a `[rice]` table
+and the sections it sets, as in `veyron.toml`; paths are relative to the
+folder:
+
+```text
+[rice]
+name = "Noite"
+description = "Purple aurora and a big clock"
+description_pt = "Aurora roxa e um relógio grande"
+
+[theme]
+seed = "#7c5cff"
+mode = "dark"
+
+[wallpaper]
+image = "wallpaper.jpg"
+```
+
+A rice that would leave the configuration invalid is refused and nothing
+is written. An imported archive must hold one folder with a `rice.toml`
+and no links.
 
 ## Control protocol
 

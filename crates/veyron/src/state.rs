@@ -127,28 +127,78 @@ macro_rules! shell_elements {
         #[cfg(feature = "orb-shell")]
         {
             let renderer: &mut GlesRenderer = &mut *$renderer;
-            let mut elements: Vec<ZoomElement> = $state.orb.elements(renderer, $now);
+            // The shortcut sheet over everything.
+            let mut elements: Vec<ZoomElement> = $state.keys.elements(renderer);
+            elements.extend($state.clipboard.elements(renderer));
+            #[cfg(feature = "rice")]
+            elements.extend($state.welcome.elements(renderer));
+            elements.extend(
+                $state
+                    .osd
+                    .elements(renderer)
+                    .into_iter()
+                    .map(|osd| ZoomElement::from(SceneElement::from(osd))),
+            );
+            // The switcher's live window pictures, over its panel.
+            elements.extend(switcher_thumbnails(
+                renderer,
+                &$state.windows,
+                $state.glass.thumbnails(),
+            ));
+            elements.extend($state.glass.elements(renderer, $now));
+            elements.extend($state.orb.elements(renderer, $now));
             elements.extend($state.menu.elements(renderer, $now));
             elements
         }
         #[cfg(not(feature = "orb-shell"))]
         {
-            $state.menu.elements(&mut *$renderer, $now)
+            let renderer: &mut GlesRenderer = &mut *$renderer;
+            let mut elements: Vec<ZoomElement> = $state
+                .osd
+                .elements(renderer)
+                .into_iter()
+                .map(|osd| ZoomElement::from(SceneElement::from(osd)))
+                .collect();
+            elements.extend($state.menu.elements(renderer, $now));
+            elements
         }
     }};
 }
 
+#[cfg(feature = "orb-shell")]
+mod clipboard;
 #[cfg(feature = "ipc")]
 mod control;
+#[cfg(feature = "orb-shell")]
+mod desktop;
 #[cfg(feature = "foreign-toplevel")]
 mod foreign_toplevel;
+#[cfg(feature = "orb-shell")]
+mod glass;
+#[cfg(feature = "orb-shell")]
+mod keys;
+#[cfg(feature = "larry")]
+mod larry;
+mod livewall;
 mod menu;
 mod menu_layout;
 #[cfg(feature = "orb-shell")]
 mod orb;
+mod osd;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
+#[cfg(all(feature = "orb-shell", feature = "rice"))]
+mod welcome;
+
+/// A volume key held down: the change repeats like a typed key.
+#[derive(Debug, Clone, Copy)]
+struct VolumeRepeat {
+    key: smithay::backend::input::Keycode,
+    op: veyron_core::VolumeOp,
+    next: Instant,
+    every: Duration,
+}
 
 /// Where frames go and input comes from.
 pub enum Backend {
@@ -314,6 +364,26 @@ enum KeyAction {
     Action(Action),
     /// Switch to virtual terminal n (standalone session only).
     SwitchVt(i32),
+    /// The compositor used the key itself (Escape closing a menu).
+    #[cfg(feature = "orb-shell")]
+    Consumed,
+    /// A key for the glass shell's app grid.
+    #[cfg(feature = "orb-shell")]
+    Launchpad(glass::LaunchpadKey),
+    /// A key for an open sheet (the shortcuts).
+    #[cfg(feature = "orb-shell")]
+    Sheet(keys::SheetKey),
+    /// A key for the open clipboard history.
+    #[cfg(feature = "orb-shell")]
+    Clipboard(keys::SheetKey),
+    /// A key for the open welcome screen.
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    Welcome(keys::SheetKey),
+    /// The wallpaper deck: move by this many cards (0: close it).
+    Picker(i32),
+    /// A key for the Larry sidebar's text field.
+    #[cfg(feature = "larry")]
+    Larry(larry::Tecla),
 }
 
 /// The virtual terminal an `XF86Switch_VT_<n>` keysym switches to.
@@ -430,6 +500,14 @@ pub fn report_startup_config_error(error: String) {
     let _ = STARTUP_CONFIG_ERROR.set(error);
 }
 
+static STARTUP_CONFIG_WARNINGS: std::sync::OnceLock<Vec<veyron_core::ConfigWarning>> =
+    std::sync::OnceLock::new();
+
+/// Parts of the configuration left out at startup, shown once the desktop is up.
+pub fn report_startup_config_warnings(warnings: Vec<veyron_core::ConfigWarning>) {
+    let _ = STARTUP_CONFIG_WARNINGS.set(warnings);
+}
+
 pub struct Veyron {
     start: Instant,
     config_path: PathBuf,
@@ -511,7 +589,7 @@ pub struct Veyron {
     mapped: HashMap<WindowId, (i32, i32)>,
     /// Last size, fullscreen and maximized state sent to each client, so
     /// configures are not flooded.
-    configured: HashMap<WindowId, (i32, i32, bool, bool)>,
+    configured: HashMap<WindowId, (i32, i32, bool, bool, bool)>,
     /// In-flight window rectangles; the scene graph draws `current()`.
     animations: HashMap<WindowId, RectAnimator>,
     /// Windows playing their open animation (rise and fade in).
@@ -576,10 +654,61 @@ pub struct Veyron {
     /// The full edition's sphere, which hosts the menu.
     #[cfg(feature = "orb-shell")]
     orb: orb::Orb,
+    /// The Larry sidebar on the right edge.
+    #[cfg(feature = "larry")]
+    larry: larry::Larry,
+    /// The full edition's other shell: menu bar, dock (`[shell] style`).
+    #[cfg(feature = "orb-shell")]
+    glass: glass::Glass,
+    /// The video or shader playing in place of the wallpaper picture.
+    livewall: livewall::LiveWall,
+    /// The desktop widgets, between the wallpaper and the windows.
+    #[cfg(feature = "orb-shell")]
+    desktop: desktop::Desktop,
+    /// The button that pressed a desktop widget, until it comes up.
+    #[cfg(feature = "orb-shell")]
+    desktop_button: Option<u32>,
+    /// The shortcut sheet (super+slash).
+    #[cfg(feature = "orb-shell")]
+    keys: keys::KeySheet,
+    /// The clipboard history (super+v), in memory only.
+    #[cfg(feature = "orb-shell")]
+    clipboard: clipboard::ClipboardHistory,
+    /// The welcome screen (first login, `veyronctl welcome`).
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    welcome: welcome::Welcome,
+    /// An app copied text; it is read on the next tick (the seat records
+    /// the copy only after telling us).
+    #[cfg(feature = "orb-shell")]
+    clipboard_changed: bool,
+    /// The button pressed while a sheet was open: its release is the sheet's.
+    #[cfg(feature = "orb-shell")]
+    sheet_button: Option<u32>,
+    /// Do not disturb (the glass shell's control centre): notifications
+    /// are not shown.
+    #[cfg(feature = "orb-shell")]
+    quiet: bool,
+    /// The night light as shown now, in kelvin (6500: off).
+    night_kelvin: f32,
+    /// `night-light on|off` until `night-light auto`; `None` follows the
+    /// schedule in `[night_light]`.
+    night_override: Option<bool>,
+    /// When the schedule was last looked at, and what it said.
+    night_checked: Option<(Instant, bool)>,
+    /// When do not disturb turns itself off (`quiet 30m`).
+    #[cfg(feature = "orb-shell")]
+    quiet_until: Option<Instant>,
+    /// Notifications held while quiet, told when it ends.
+    #[cfg(feature = "orb-shell")]
+    quiet_held: u32,
     /// The running app launcher, so a second tap closes it.
     launcher: Option<std::process::Child>,
     /// Veyron's own notification cards (top-left corner).
     notifications: Notifications,
+    /// The volume on screen (`volume` actions, the media keys).
+    osd: osd::Osd,
+    /// A volume key held down, repeating.
+    volume_repeat: Option<VolumeRepeat>,
     /// Veyron's menu: the dot and the bars it opens into.
     menu: menu::Menu,
     /// The wallpaper, its picker and the wave between pictures.
@@ -589,8 +718,24 @@ pub struct Veyron {
     /// The wallpaper picker's shortcut opened it (a press elsewhere, or the
     /// shortcut again, puts it away).
     picker_wanted: bool,
+    /// The picture the arrows stopped on, written when the deck closes.
+    picker_pending: Option<std::path::PathBuf>,
+    /// The compositor wrote the config itself (a pinned app, a wallpaper):
+    /// the reload that follows needs no "reloaded" notice.
+    own_write: bool,
     /// The button the menu took, so its release goes to the menu too.
     menu_button: Option<u32>,
+    /// The button whose press the Larry sidebar took; its release is the
+    /// sidebar's too.
+    #[cfg(feature = "larry")]
+    larry_button: Option<u32>,
+    /// The window whose title bar buttons are under the pointer, and which
+    /// button.
+    #[cfg(feature = "orb-shell")]
+    title_hover: Option<(WindowId, glass::titlebar::Button)>,
+    /// The last click on a title bar, for a double click.
+    #[cfg(feature = "orb-shell")]
+    title_click: Option<(WindowId, Instant)>,
     /// Button whose press hit a notification: its release is swallowed too.
     notification_button: Option<u32>,
     /// Set when the compositor should exit.
@@ -750,6 +895,8 @@ impl Veyron {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        #[cfg(feature = "larry")]
+        let larry = larry::Larry::ligar(&loop_handle);
         let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle);
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
@@ -886,13 +1033,51 @@ impl Veyron {
             super_shift_tapped: false,
             #[cfg(feature = "orb-shell")]
             orb: orb::Orb::default(),
+            #[cfg(feature = "larry")]
+            larry,
+            #[cfg(feature = "orb-shell")]
+            glass: glass::Glass::default(),
+            livewall: livewall::LiveWall::default(),
+            #[cfg(feature = "orb-shell")]
+            desktop: desktop::Desktop::default(),
+            #[cfg(feature = "orb-shell")]
+            desktop_button: None,
+            #[cfg(feature = "orb-shell")]
+            keys: keys::KeySheet::default(),
+            #[cfg(feature = "orb-shell")]
+            sheet_button: None,
+            #[cfg(feature = "orb-shell")]
+            clipboard: clipboard::ClipboardHistory::default(),
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            welcome: welcome::Welcome::default(),
+            #[cfg(feature = "orb-shell")]
+            clipboard_changed: false,
+            #[cfg(feature = "orb-shell")]
+            quiet: false,
+            night_kelvin: 6500.0,
+            night_override: None,
+            night_checked: None,
+            #[cfg(feature = "orb-shell")]
+            quiet_until: None,
+            #[cfg(feature = "orb-shell")]
+            quiet_held: 0,
             launcher: None,
             notifications: Notifications::default(),
+            osd: osd::Osd::default(),
+            volume_repeat: None,
             menu: menu::Menu::default(),
             wallpaper: wallpaper::Wallpaper::default(),
             wallpaper_button: None,
             picker_wanted: false,
+            picker_pending: None,
+            own_write: false,
             menu_button: None,
+            #[cfg(feature = "larry")]
+            larry_button: None,
+            #[cfg(feature = "orb-shell")]
+            title_hover: None,
+            #[cfg(feature = "orb-shell")]
+            title_click: None,
             notification_button: None,
         };
 
@@ -900,6 +1085,10 @@ impl Veyron {
         state.refresh_theme();
         if let Some(error) = STARTUP_CONFIG_ERROR.get() {
             state.notify_always(Message::ConfigError.text(), Some(error));
+        }
+        if let Some(warnings) = STARTUP_CONFIG_WARNINGS.get() {
+            let body = crate::notify::config_warnings_body(warnings);
+            state.notify_always(Message::ConfigPartial.text(), Some(&body));
         }
 
         // A standalone session is the user's desktop: D-Bus activated
@@ -923,18 +1112,56 @@ impl Veyron {
         }
 
         state.configure_shell(state.wm.config().menu.clone());
+        state.osd.configure(&state.wm.config().osd);
+        state.osd.restyle(&state.palette);
         state.menu.load_layout();
         state.menu.restyle(&state.palette);
         #[cfg(feature = "orb-shell")]
         state.orb.restyle(&state.palette);
+        #[cfg(feature = "larry")]
+        state.larry.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.glass.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.desktop.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.keys.restyle(&state.palette);
+        #[cfg(feature = "orb-shell")]
+        state.clipboard.restyle(&state.palette);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        state.welcome.restyle(&state.palette);
         let size = state.output_logical_size();
         state.menu.set_output(size.w, size.h);
         #[cfg(feature = "orb-shell")]
         state.orb.set_output(size.w, size.h);
+        #[cfg(feature = "larry")]
+        state.larry.set_output(size.w, size.h);
+        // The glass shell needs the size as well: a standalone session keeps
+        // its first mode, so no later mode change would give it one.
+        #[cfg(feature = "orb-shell")]
+        state.glass.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.desktop.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.keys.set_output(size.w, size.h);
+        #[cfg(feature = "orb-shell")]
+        state.clipboard.set_output(size.w, size.h);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        state.welcome.set_output(size.w, size.h);
+        // The first login on a real screen: say hello.
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        if !state.backend.is_headless() && welcome::first_login() {
+            let config = state.wm.config();
+            let (bindings, tap) = (config.bindings.clone(), config.behavior.super_tap_action());
+            state.welcome.show(&bindings, tap.as_ref());
+        }
         state.wallpaper.set_output(size.w, size.h);
         state.wallpaper.restyle(&state.palette);
+        state.livewall.set_output(size.w, size.h);
+        state.livewall.restyle(&state.palette);
         let wallpaper = state.wm.config().wallpaper.clone();
         state.wallpaper.configure(&wallpaper);
+        state.livewall.configure(&wallpaper);
 
         Ok(state)
     }
@@ -942,6 +1169,9 @@ impl Veyron {
     /// Redraw if anything changed and push frame callbacks. Called once per
     /// event-loop iteration.
     pub fn tick(&mut self) -> Result<(), Box<dyn Error>> {
+        // Every spring of the shells honours the preference, including one
+        // switched by a profile.
+        veyron_core::motion::set_reduced_motion(self.wm.config().motion.reduce_motion);
         let now = Instant::now();
         let dt = now.duration_since(self.last_animation_frame).as_secs_f64();
         self.last_animation_frame = now;
@@ -967,16 +1197,169 @@ impl Veyron {
         {
             self.needs_redraw = true;
         }
+        if let Some(held) = &mut self.volume_repeat {
+            if now >= held.next {
+                held.next = now + held.every;
+                let op = held.op;
+                self.osd.request(op, now);
+            }
+        }
+        if self.osd.tick(now, self.output_logical_size()) {
+            self.needs_redraw = true;
+        }
+        if let Some(error) = self.osd.take_error() {
+            tracing::warn!(%error, "volume");
+            let title = if crate::notify::portuguese() {
+                "Não deu para mudar o volume"
+            } else {
+                "Could not change the volume"
+            };
+            self.notify(title, Some(&error));
+        }
         #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked() {
             let fullscreen = {
                 let snapshot = self.wm.snapshot();
+                // Windows under the pieces along the top edge hide them.
+                self.orb
+                    .set_windows(snapshot.placements.iter().map(|placement| {
+                        let rect = placement.rect;
+                        (
+                            f64::from(rect.x - snapshot.output.x),
+                            f64::from(rect.y - snapshot.output.y),
+                            f64::from(rect.w),
+                            f64::from(rect.h),
+                        )
+                    }));
                 snapshot
                     .focused
                     .is_some_and(|id| snapshot.is_fullscreen(id))
             };
             self.orb.set_paused(fullscreen);
             if self.orb.tick(now, &mut self.menu) {
+                self.needs_redraw = true;
+            }
+            if self.glass.enabled() {
+                let info = {
+                    let snapshot = self.wm.snapshot();
+                    glass::Info {
+                        app: snapshot
+                            .focused
+                            .and_then(|id| self.wm.window(id))
+                            .map(|window| window.app_id().to_string())
+                            .filter(|app| !app.is_empty()),
+                        workspace: snapshot.workspace_index,
+                        workspaces: snapshot.workspace_count,
+                        layout: snapshot.layout,
+                        running: {
+                            let mut running: Vec<String> = Vec::new();
+                            for window in self.wm.windows() {
+                                let app = window.app_id();
+                                if !app.is_empty() && !running.iter().any(|known| known == app) {
+                                    running.push(app.to_string());
+                                }
+                            }
+                            running
+                        },
+                        fullscreen,
+                        maximized: snapshot
+                            .placements
+                            .iter()
+                            .any(|placement| self.wm.is_maximized(placement.window)),
+                    }
+                };
+                let (generation, backdrop) = self
+                    .livewall
+                    .backdrop()
+                    .unwrap_or_else(|| self.wallpaper.backdrop());
+                self.glass.set_backdrop(generation, backdrop);
+                let reserved = self.glass.reserve();
+                if self.glass.tick(now, info) {
+                    self.needs_redraw = true;
+                }
+                // A maximized window takes the dock's strip (and gives it
+                // back): the usable area changes.
+                if self.glass.reserve() != reserved {
+                    self.arrange_layers();
+                    self.needs_redraw = true;
+                }
+            }
+        }
+        // The desktop widgets: read what is due and draw what changed.
+        #[cfg(feature = "orb-shell")]
+        {
+            self.desktop.set_hidden(self.lock.is_locked());
+            let (generation, backdrop) = self
+                .livewall
+                .backdrop()
+                .unwrap_or_else(|| self.wallpaper.backdrop());
+            self.desktop.set_backdrop(generation, backdrop);
+            let read = self.desktop.tick(now);
+            if self.desktop.prepare() || read {
+                self.needs_redraw = true;
+            }
+        }
+        // The night light: the schedule, and the slow turn to its colour.
+        self.night_light_tick(now);
+        // Do not disturb for a while: its time is up.
+        #[cfg(feature = "orb-shell")]
+        if self.quiet_until.is_some_and(|until| now >= until) {
+            self.set_quiet(false, None);
+        }
+        // The shortcut sheet: its fade and what typing changed.
+        #[cfg(feature = "orb-shell")]
+        {
+            if self.lock.is_locked() {
+                self.keys.close();
+            }
+            let moved = self.keys.tick(now);
+            if self.keys.prepare() || moved {
+                self.needs_redraw = true;
+            }
+            if self.lock.is_locked() {
+                self.clipboard.close();
+            }
+            // A new copy: read it now that the seat holds it.
+            if std::mem::take(&mut self.clipboard_changed) {
+                self.read_clipboard();
+            }
+            let moved = self.clipboard.tick(now);
+            if self.clipboard.prepare() || moved {
+                self.needs_redraw = true;
+            }
+        }
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        {
+            if self.lock.is_locked() {
+                self.welcome.close();
+            }
+            let moved = self.welcome.tick(now);
+            if self.welcome.prepare() || moved {
+                self.needs_redraw = true;
+            }
+        }
+        // The Larry sidebar hides behind the lock screen and under a
+        // fullscreen window.
+        #[cfg(feature = "larry")]
+        {
+            let fullscreen = {
+                let snapshot = self.wm.snapshot();
+                snapshot
+                    .focused
+                    .is_some_and(|id| snapshot.is_fullscreen(id))
+            };
+            let por = if self.lock.is_locked() {
+                larry::EsconderPor::Bloqueio
+            } else if fullscreen {
+                larry::EsconderPor::TelaCheia
+            } else {
+                larry::EsconderPor::Nada
+            };
+            self.larry.esconder(por, now);
+            // The cow walks on top of the dock, not behind it.
+            #[cfg(feature = "orb-shell")]
+            self.larry.set_reserva_baixo(self.glass.reserve().1);
+            if self.larry.tick(now) {
                 self.needs_redraw = true;
             }
         }
@@ -986,8 +1369,34 @@ impl Veyron {
         // The wallpaper picker shows only when its shortcut opened it.
         self.wallpaper
             .set_picker(self.picker_wanted && !self.lock.is_locked());
+        if !self.wallpaper.picker_open() {
+            if let Some(path) = self.picker_pending.take() {
+                self.save_wallpaper(&path);
+            }
+        }
         if self.wallpaper.tick(now) {
             self.needs_redraw = true;
+        }
+        // The live wallpaper holds still where nothing of it shows.
+        {
+            let snapshot = self.wm.snapshot();
+            let covered = self.lock.is_locked()
+                || snapshot
+                    .focused
+                    .is_some_and(|id| snapshot.is_fullscreen(id) || self.wm.is_maximized(id));
+            self.livewall.set_covered(covered);
+        }
+        if self.livewall.tick(now) {
+            self.needs_redraw = true;
+        }
+        if let Some(error) = self.livewall.take_error() {
+            tracing::warn!(%error, "live wallpaper");
+            let title = if crate::notify::portuguese() {
+                "Não deu para animar o papel de parede"
+            } else {
+                "Could not play the wallpaper"
+            };
+            self.notify(title, Some(&error));
         }
         if let Some(error) = self.wallpaper.take_error() {
             tracing::warn!(%error, "wallpaper");
@@ -1041,14 +1450,74 @@ impl Veyron {
         };
         // The menu wakes the loop only while it moves (or floats, or its
         // dashboard is due for a refresh).
+        let held = self
+            .volume_repeat
+            .map(|held| held.next.saturating_duration_since(Instant::now()));
+        let idle_wait = match (idle_wait, held) {
+            (Some(wait), Some(held)) => Some(wait.min(held)),
+            (wait, held) => wait.or(held),
+        };
+        let idle_wait = match (idle_wait, self.osd.next_wake(Instant::now())) {
+            (Some(wait), Some(osd)) => Some(wait.min(osd)),
+            (wait, osd) => wait.or(osd),
+        };
         let idle_wait = match (idle_wait, self.menu.next_wake(Instant::now())) {
             (Some(wait), Some(menu)) => Some(wait.min(menu)),
             (wait, menu) => wait.or(menu),
+        };
+        #[cfg(feature = "larry")]
+        let idle_wait = match (idle_wait, self.larry.next_wake(Instant::now())) {
+            (Some(wait), Some(larry)) => Some(wait.min(larry)),
+            (wait, larry) => wait.or(larry),
         };
         #[cfg(feature = "orb-shell")]
         let idle_wait = match (idle_wait, self.orb.next_wake(Instant::now())) {
             (Some(wait), Some(orb)) => Some(wait.min(orb)),
             (wait, orb) => wait.or(orb),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.glass.next_wake(Instant::now())) {
+            (Some(wait), Some(glass)) => Some(wait.min(glass)),
+            (wait, glass) => wait.or(glass),
+        };
+        // The night light turns, or looks at the clock again.
+        let idle_wait = match (idle_wait, self.night_light_wake()) {
+            (Some(wait), Some(night)) => Some(wait.min(night)),
+            (wait, night) => wait.or(night),
+        };
+        // Do not disturb ends on time.
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (
+            idle_wait,
+            self.quiet_until
+                .map(|until| until.saturating_duration_since(Instant::now())),
+        ) {
+            (Some(wait), Some(quiet)) => Some(wait.min(quiet)),
+            (wait, quiet) => wait.or(quiet),
+        };
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        let idle_wait = match (idle_wait, self.welcome.next_wake()) {
+            (Some(wait), Some(welcome)) => Some(wait.min(welcome)),
+            (wait, welcome) => wait.or(welcome),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.clipboard.next_wake()) {
+            (Some(wait), Some(clipboard)) => Some(wait.min(clipboard)),
+            (wait, clipboard) => wait.or(clipboard),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.keys.next_wake()) {
+            (Some(wait), Some(keys)) => Some(wait.min(keys)),
+            (wait, keys) => wait.or(keys),
+        };
+        #[cfg(feature = "orb-shell")]
+        let idle_wait = match (idle_wait, self.desktop.next_wake(Instant::now())) {
+            (Some(wait), Some(desktop)) => Some(wait.min(desktop)),
+            (wait, desktop) => wait.or(desktop),
+        };
+        let idle_wait = match (idle_wait, self.livewall.next_wake(Instant::now())) {
+            (Some(wait), Some(live)) => Some(wait.min(live)),
+            (wait, live) => wait.or(live),
         };
         let idle_wait = match (idle_wait, self.wallpaper.next_wake()) {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
@@ -1309,6 +1778,7 @@ impl Veyron {
     /// client. Keys held while switching VT (Ctrl and Alt at least) are
     /// released on the other terminal, so their release never reaches us.
     fn release_pressed_keys(&mut self) {
+        self.volume_repeat = None;
         let keyboard = self.keyboard.clone();
         let time = self.start.elapsed().as_millis() as u32;
         for key in keyboard.pressed_keys() {
@@ -1392,6 +1862,15 @@ impl Veyron {
                         data.super_shift_tapped = true;
                     }
                 }
+                // Letting go of alt ends alt-tab: its strip goes.
+                #[cfg(feature = "orb-shell")]
+                if key_state != KeyState::Pressed
+                    && !modifiers.alt
+                    && data.glass.switcher_mode() == Some(glass::switcher::Mode::Strip)
+                {
+                    data.glass.close_switcher();
+                    data.needs_redraw = true;
+                }
                 // Only presses trigger bindings; releases are always forwarded
                 // so clients see matching key-up events.
                 if key_state != KeyState::Pressed {
@@ -1406,6 +1885,117 @@ impl Veyron {
                 // binding may close, move or reveal windows behind it.
                 if data.lock.is_locked() {
                     return FilterResult::Forward;
+                }
+                // The Larry sidebar, opened by a click and with a field
+                // focused, takes typing; chords with super still reach the
+                // bindings, and other keys go nowhere.
+                #[cfg(feature = "larry")]
+                if data.larry.quer_teclado() && !modifiers.logo {
+                    match larry::tecla_de(keysym.modified_sym(), modifiers) {
+                        Some(tecla) => return FilterResult::Intercept(KeyAction::Larry(tecla)),
+                        None if !modifiers.ctrl && !modifiers.alt => {
+                            return FilterResult::Intercept(KeyAction::Consumed)
+                        }
+                        None => {}
+                    }
+                }
+                // Escape closes a sidebar the user opened on purpose.
+                #[cfg(feature = "larry")]
+                if keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape
+                    && data.larry.presa()
+                    && data.larry.esc(Instant::now())
+                {
+                    data.needs_redraw = true;
+                    return FilterResult::Intercept(KeyAction::Consumed);
+                }
+                // The open wallpaper deck takes the arrows (and h, l), Enter,
+                // space and Escape, as hyprquickpaper does.
+                if data.wallpaper.picker_open()
+                    && !modifiers.logo
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                {
+                    let step = match keysym.modified_sym().raw() {
+                        xkb::keysyms::KEY_Left
+                        | xkb::keysyms::KEY_Up
+                        | xkb::keysyms::KEY_h
+                        | xkb::keysyms::KEY_k => Some(-1),
+                        xkb::keysyms::KEY_Right
+                        | xkb::keysyms::KEY_Down
+                        | xkb::keysyms::KEY_l
+                        | xkb::keysyms::KEY_j => Some(1),
+                        xkb::keysyms::KEY_Escape
+                        | xkb::keysyms::KEY_Return
+                        | xkb::keysyms::KEY_KP_Enter
+                        | xkb::keysyms::KEY_space => Some(0),
+                        _ => None,
+                    };
+                    if let Some(step) = step {
+                        return FilterResult::Intercept(KeyAction::Picker(step));
+                    }
+                }
+                // An open sheet (the shortcuts) takes every key but chords
+                // with super, ctrl or alt, which still reach the bindings.
+                #[cfg(feature = "orb-shell")]
+                if data.keys.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Sheet(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
+                }
+                #[cfg(feature = "orb-shell")]
+                if data.clipboard.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Clipboard(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
+                }
+                #[cfg(all(feature = "orb-shell", feature = "rice"))]
+                if data.welcome.open && !modifiers.logo && !modifiers.ctrl && !modifiers.alt {
+                    return FilterResult::Intercept(
+                        match keys::sheet_key(keysym.modified_sym(), modifiers.shift) {
+                            Some(key) => KeyAction::Welcome(key),
+                            None => KeyAction::Consumed,
+                        },
+                    );
+                }
+                // The glass shell's app grid takes typing while it is open;
+                // chords with super, ctrl or alt still reach the bindings.
+                #[cfg(feature = "orb-shell")]
+                if data.glass.launchpad_open()
+                    && !modifiers.logo
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                {
+                    let sym = keysym.modified_sym();
+                    let key = match sym.raw() {
+                        xkb::keysyms::KEY_Escape => Some(glass::LaunchpadKey::Escape),
+                        xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => {
+                            Some(glass::LaunchpadKey::Enter)
+                        }
+                        xkb::keysyms::KEY_BackSpace => Some(glass::LaunchpadKey::Backspace),
+                        xkb::keysyms::KEY_Left => Some(glass::LaunchpadKey::Left),
+                        xkb::keysyms::KEY_Right => Some(glass::LaunchpadKey::Right),
+                        xkb::keysyms::KEY_Up => Some(glass::LaunchpadKey::Up),
+                        xkb::keysyms::KEY_Down => Some(glass::LaunchpadKey::Down),
+                        _ => sym
+                            .key_char()
+                            .filter(|c| !c.is_control())
+                            .map(glass::LaunchpadKey::Char),
+                    };
+                    if let Some(key) = key {
+                        return FilterResult::Intercept(KeyAction::Launchpad(key));
+                    }
+                }
+                // Escape closes an open menu of the glass shell.
+                #[cfg(feature = "orb-shell")]
+                if keysym.modified_sym().raw() == xkb::keysyms::KEY_Escape && data.glass.escape() {
+                    data.needs_redraw = true;
+                    return FilterResult::Intercept(KeyAction::Consumed);
                 }
                 let modifiers = Modifiers {
                     ctrl: modifiers.ctrl,
@@ -1436,12 +2026,88 @@ impl Veyron {
                 self.apply_action(action);
             }
         }
+        // Holding a volume key keeps changing the volume at the keyboard's
+        // repeat rate; letting go (or any other key) stops it.
+        if key_state == KeyState::Released
+            && self
+                .volume_repeat
+                .is_some_and(|held| held.key == event.key_code())
+        {
+            self.volume_repeat = None;
+        }
         match action {
-            Some(KeyAction::Action(action)) => self.apply_action(action),
+            Some(KeyAction::Action(action)) => {
+                self.volume_repeat = match action {
+                    Action::Volume {
+                        op: op @ (veyron_core::VolumeOp::Up | veyron_core::VolumeOp::Down),
+                    } => {
+                        let input = &self.wm.config().input;
+                        (input.repeat_rate > 0).then(|| VolumeRepeat {
+                            key: event.key_code(),
+                            op,
+                            next: Instant::now()
+                                + Duration::from_millis(u64::from(input.repeat_delay)),
+                            every: Duration::from_secs_f64(1.0 / f64::from(input.repeat_rate)),
+                        })
+                    }
+                    _ => None,
+                };
+                self.apply_action(action);
+            }
             Some(KeyAction::SwitchVt(vt)) => {
                 if let Backend::Drm(drm) = &mut self.backend {
                     drm.change_vt(vt);
                 }
+            }
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Consumed) => {}
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Sheet(key)) => {
+                self.keys.key(key);
+                self.needs_redraw = true;
+            }
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Clipboard(key)) => {
+                if let Some(text) = self.clipboard.key(key) {
+                    self.copy_text(text);
+                }
+                self.needs_redraw = true;
+            }
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            Some(KeyAction::Welcome(key)) => {
+                if let Some(output) = self.welcome.key(key) {
+                    self.welcome_output(output);
+                }
+                self.needs_redraw = true;
+            }
+            #[cfg(feature = "orb-shell")]
+            Some(KeyAction::Launchpad(key)) => {
+                let output = self.glass.launchpad_key(key);
+                self.glass_output(output);
+                self.needs_redraw = true;
+            }
+            #[cfg(feature = "larry")]
+            Some(KeyAction::Larry(tecla)) => {
+                if tecla == larry::Tecla::Colar(String::new()) {
+                    self.larry_colar();
+                } else {
+                    self.larry.tecla(tecla, Instant::now());
+                }
+                self.needs_redraw = true;
+            }
+            Some(KeyAction::Picker(0)) => {
+                self.picker_wanted = false;
+                self.needs_redraw = true;
+            }
+            Some(KeyAction::Picker(step)) => {
+                // Walking the deck shows each picture; the one it stops on
+                // is written to the config when the deck closes (a write per
+                // key would reload the whole config each time).
+                if let Some(path) = self.wallpaper.step(step) {
+                    self.show_wallpaper(path.clone());
+                    self.picker_pending = Some(path);
+                }
+                self.needs_redraw = true;
             }
             None => {}
         }
@@ -1566,6 +2232,41 @@ impl Veyron {
                 self.needs_redraw = true;
             }
         }
+        #[cfg(feature = "larry")]
+        if !self.lock.is_locked() && self.larry.pointer_moved(location, self.last_motion) {
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        if self.clipboard.open {
+            self.clipboard.pointer_moved(location);
+            self.needs_redraw = true;
+        }
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        if self.welcome.open {
+            self.welcome.pointer_moved(location);
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        if self.desktop.holding() && self.desktop.pointer_moved(location) {
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        if !self.lock.is_locked() && self.glass.pointer_moved(location, self.last_motion) {
+            self.needs_redraw = true;
+        }
+        #[cfg(feature = "orb-shell")]
+        {
+            let fluent = self.glass.fluent();
+            let hover = self
+                .titlebar_at(self.to_canvas(location))
+                .and_then(|(id, x, y, w)| {
+                    glass::titlebar::hovered(x, y, w, fluent).map(|button| (id, button))
+                });
+            if hover != self.title_hover {
+                self.title_hover = hover;
+                self.needs_redraw = true;
+            }
+        }
         #[cfg(feature = "orb-shell")]
         if !self.lock.is_locked()
             && self
@@ -1613,6 +2314,12 @@ impl Veyron {
     }
 
     fn on_pointer_button<B: InputBackend>(&mut self, event: &B::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), event.time_msec());
+    }
+
+    /// A pointer button changed: the body of [`Self::on_pointer_button`],
+    /// free of the input backend so the debug input hook can drive it too.
+    fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
         // super+click (a drag, a resize) is not a super tap.
         self.super_armed = false;
         #[cfg(feature = "orb-shell")]
@@ -1626,47 +2333,124 @@ impl Veyron {
                 self,
                 &ButtonEvent {
                     serial,
-                    time: event.time_msec(),
-                    button: event.button_code(),
-                    state: event.state(),
+                    time,
+                    button,
+                    state,
                 },
             );
             pointer.frame(self);
             return;
         }
+        // An open sheet takes every press (one outside closes it) and the
+        // release of that button.
+        #[cfg(feature = "orb-shell")]
+        {
+            if state == ButtonState::Released && self.sheet_button == Some(button) {
+                self.sheet_button = None;
+                return;
+            }
+            if state == ButtonState::Pressed && self.keys.press(self.pointer_location) {
+                self.sheet_button = Some(button);
+                self.needs_redraw = true;
+                return;
+            }
+            #[cfg(feature = "rice")]
+            if state == ButtonState::Pressed {
+                if let Some(picked) = self.welcome.press(self.pointer_location) {
+                    if let Some(output) = picked {
+                        self.welcome_output(output);
+                    }
+                    self.sheet_button = Some(button);
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
+            if state == ButtonState::Pressed {
+                if let Some(picked) = self.clipboard.press(self.pointer_location) {
+                    if let Some(text) = picked {
+                        self.copy_text(text);
+                    }
+                    self.sheet_button = Some(button);
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
+        }
+        // The Larry sidebar sits on the right edge: a press there is its own,
+        // and a press outside a sidebar the user pinned open only closes
+        // it. Either way the release of that button is the sidebar's too.
+        #[cfg(feature = "larry")]
+        {
+            if state == ButtonState::Released && self.larry_button == Some(button) {
+                self.larry_button = None;
+                self.larry.release(self.pointer_location, Instant::now());
+                self.needs_redraw = true;
+                return;
+            }
+            // The left button holds the pet cow: drag her, throw her.
+            if state == ButtonState::Pressed
+                && button == BTN_LEFT
+                && self.grab.is_none()
+                && self.pan_from.is_none()
+                && !self.lock.is_locked()
+                && self.larry.press_pet(self.pointer_location, Instant::now())
+            {
+                self.larry_button = Some(button);
+                self.needs_redraw = true;
+                return;
+            }
+            if state == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
+                let toque = self.larry.press(self.pointer_location, Instant::now());
+                self.needs_redraw = true;
+                if toque != larry::Toque::Fora {
+                    self.larry_button = Some(button);
+                    return;
+                }
+            }
+        }
         // A press on a notification belongs to it (× closes it), and so does
         // the release of that button; windows below never see either.
         // The menu and the wallpaper picker first: they sit above
         // everything else.
-        if event.state() == ButtonState::Released
-            && self.wallpaper_button == Some(event.button_code())
-        {
+        if state == ButtonState::Released && self.wallpaper_button == Some(button) {
             self.wallpaper_button = None;
             if let Some(path) = self.wallpaper.release(self.pointer_location) {
+                // A click wins over where the arrows stopped.
+                self.picker_pending = None;
+                self.show_wallpaper(path.clone());
                 self.save_wallpaper(&path);
             }
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Pressed
+        if state == ButtonState::Pressed
             && self.grab.is_none()
             && self.pan_from.is_none()
             && !self.lock.is_locked()
             && self.wallpaper.press(self.pointer_location)
         {
-            self.wallpaper_button = Some(event.button_code());
+            self.wallpaper_button = Some(button);
             self.needs_redraw = true;
             return;
         }
         // A press anywhere else puts the picker away.
-        if event.state() == ButtonState::Pressed && self.picker_wanted {
+        if state == ButtonState::Pressed && self.picker_wanted {
             self.picker_wanted = false;
             self.needs_redraw = true;
         }
         #[cfg(feature = "orb-shell")]
-        if event.state() == ButtonState::Released
-            && self.menu_button == Some(event.button_code())
-            && self.orb.holding()
+        if state == ButtonState::Released
+            && self.menu_button == Some(button)
+            && self.glass.holding()
+        {
+            self.menu_button = None;
+            let output = self.glass.release(self.pointer_location, Instant::now());
+            self.glass_output(output);
+            self.needs_redraw = true;
+            return;
+        }
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Released && self.menu_button == Some(button) && self.orb.holding()
         {
             self.menu_button = None;
             match self.orb.release(self.pointer_location, Instant::now()) {
@@ -1683,7 +2467,7 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Released && self.menu_button == Some(event.button_code()) {
+        if state == ButtonState::Released && self.menu_button == Some(button) {
             self.menu_button = None;
             if let Some(action) = self.menu.release(self.pointer_location, Instant::now()) {
                 self.run_menu_action(action);
@@ -1691,38 +2475,42 @@ impl Veyron {
             self.needs_redraw = true;
             return;
         }
-        if event.state() == ButtonState::Pressed
+        if state == ButtonState::Pressed
             && self.grab.is_none()
             && self.pan_from.is_none()
             && !self.lock.is_locked()
         {
             #[cfg(feature = "orb-shell")]
+            if self.glass.press(self.pointer_location, button == BTN_RIGHT) {
+                self.menu_button = Some(button);
+                self.needs_redraw = true;
+                return;
+            }
+            #[cfg(feature = "orb-shell")]
             if self.orb.press(self.pointer_location, Instant::now()) == orb::OrbPress::Taken {
-                self.menu_button = Some(event.button_code());
+                self.menu_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }
             let pressed = self.menu.press(self.pointer_location, Instant::now());
             self.needs_redraw = true;
             if pressed == menu::Press::Taken {
-                self.menu_button = Some(event.button_code());
+                self.menu_button = Some(button);
                 return;
             }
         }
-        if event.state() == ButtonState::Released
-            && self.notification_button == Some(event.button_code())
-        {
+        if state == ButtonState::Released && self.notification_button == Some(button) {
             self.notification_button = None;
             return;
         }
-        if event.state() == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
+        if state == ButtonState::Pressed && self.grab.is_none() && self.pan_from.is_none() {
             let origin = self.notification_origin();
             if self
                 .notifications
                 .press(self.pointer_location, origin, Instant::now())
                 .is_some()
             {
-                self.notification_button = Some(event.button_code());
+                self.notification_button = Some(button);
                 self.needs_redraw = true;
                 return;
             }
@@ -1732,8 +2520,8 @@ impl Veyron {
         // buttons pressed meanwhile were sent, and swallowing their release
         // would leave them stuck in that client. A grab the client asked for
         // began with a press it did see, so it gets the release.
-        if event.state() == ButtonState::Released {
-            if let Some(grab) = self.grab.filter(|grab| grab.button == event.button_code()) {
+        if state == ButtonState::Released {
+            if let Some(grab) = self.grab.filter(|grab| grab.button == button) {
                 self.grab = None;
                 if !grab.from_client {
                     return;
@@ -1744,18 +2532,56 @@ impl Veyron {
         // to that layer surface; it must not focus, raise or drag the window
         // underneath. A launcher or panel that accepts the keyboard on demand
         // takes it with the click.
-        // Dragging the empty background with the left button moves the
-        // camera (driftwm's canvas pan); wallpapers do not count as content.
-        if event.button_code() == BTN_LEFT {
-            if event.state() == ButtonState::Released && self.pan_from.take().is_some() {
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Pressed
+            && button == BTN_LEFT
+            && self.grab.is_none()
+            && self.layer_under(self.pointer_location).is_none()
+        {
+            if let Some((id, x, y, w)) = self.titlebar_at(self.canvas_pointer()) {
+                self.titlebar_press(id, x, y, w, button);
                 return;
             }
-            if event.state() == ButtonState::Pressed && self.on_empty_canvas() {
+        }
+        // A desktop widget under the pointer, where no window covers it:
+        // it is dragged around, or its buttons pressed.
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Released && self.desktop_button == Some(button) {
+            self.desktop_button = None;
+            if let Some(desktop::DesktopOutput::Moved { index, x, y }) =
+                self.desktop.release(self.pointer_location)
+            {
+                self.save_widget_place(index, x, y);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        #[cfg(feature = "orb-shell")]
+        if state == ButtonState::Pressed
+            && button == BTN_LEFT
+            && self.grab.is_none()
+            && self.space.element_under(self.canvas_pointer()).is_none()
+            && self
+                .layer_surface_under(self.pointer_location, self.layers_above_windows())
+                .is_none()
+            && self.desktop.press(self.pointer_location)
+        {
+            self.desktop_button = Some(button);
+            self.needs_redraw = true;
+            return;
+        }
+        // Dragging the empty background with the left button moves the
+        // camera (driftwm's canvas pan); wallpapers do not count as content.
+        if button == BTN_LEFT {
+            if state == ButtonState::Released && self.pan_from.take().is_some() {
+                return;
+            }
+            if state == ButtonState::Pressed && self.on_empty_canvas() {
                 self.pan_from = Some(self.pointer_location);
                 return;
             }
         }
-        let clicked_layer = if event.state() == ButtonState::Pressed {
+        let clicked_layer = if state == ButtonState::Pressed {
             self.layer_under(self.pointer_location)
         } else {
             None
@@ -1766,8 +2592,8 @@ impl Veyron {
                 self.sync_keyboard_focus();
             }
         }
-        if event.state() == ButtonState::Pressed && clicked_layer.is_none() {
-            if let Some(grab) = self.begin_super_grab(event.button_code()) {
+        if state == ButtonState::Pressed && clicked_layer.is_none() {
+            if let Some(grab) = self.begin_super_grab(button) {
                 self.grab = Some(grab);
                 return;
             }
@@ -1798,9 +2624,9 @@ impl Veyron {
             self,
             &ButtonEvent {
                 serial,
-                time: event.time_msec(),
-                button: event.button_code(),
-                state: event.state(),
+                time,
+                button,
+                state,
             },
         );
         pointer.frame(self);
@@ -2094,10 +2920,52 @@ impl Veyron {
                 .filter(|amount| *amount != 0.0)
                 .or(event.amount(Axis::Horizontal))
                 .unwrap_or(0.0);
+            // An open sheet scrolls and takes the wheel.
+            #[cfg(feature = "orb-shell")]
+            if self.keys.open {
+                let dy = if notches != 0.0 {
+                    notches * 32.0
+                } else {
+                    pixels
+                };
+                self.keys.wheel(dy);
+                self.needs_redraw = true;
+                return;
+            }
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            if self.welcome.open {
+                return;
+            }
+            #[cfg(feature = "orb-shell")]
+            if self.clipboard.open {
+                let dy = if notches != 0.0 { notches } else { pixels };
+                if dy != 0.0 {
+                    self.clipboard.wheel(dy > 0.0);
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+            #[cfg(feature = "larry")]
+            {
+                let dy = if pixels != 0.0 {
+                    pixels
+                } else {
+                    notches * 48.0
+                };
+                if self.larry.scroll(self.pointer_location, dy) {
+                    self.needs_redraw = true;
+                    return;
+                }
+            }
             if self
                 .wallpaper
                 .scroll(self.pointer_location, notches, pixels)
             {
+                self.needs_redraw = true;
+                return;
+            }
+            #[cfg(feature = "orb-shell")]
+            if self.glass.scroll(notches) {
                 self.needs_redraw = true;
                 return;
             }
@@ -2159,6 +3027,13 @@ impl Veyron {
 
     /// Open the app launcher, or close it if it is still open.
     fn toggle_launcher(&mut self) {
+        // The glass shell: its app grid, unless a launcher is set.
+        #[cfg(feature = "orb-shell")]
+        if self.wm.config().behavior.launcher.trim().is_empty() && self.glass.enabled() {
+            self.glass.toggle_launchpad();
+            self.needs_redraw = true;
+            return;
+        }
         // The full edition: the sphere's own launcher, unless one is set.
         #[cfg(feature = "orb-shell")]
         if self.wm.config().behavior.launcher.trim().is_empty() && self.orb.enabled() {
@@ -2198,6 +3073,101 @@ impl Veyron {
         }
     }
 
+    /// The window whose title bar is at `point` (canvas coordinates), with
+    /// the point measured from the bar's top-left corner. A window in front
+    /// covers the bars behind it.
+    #[cfg(feature = "orb-shell")]
+    fn titlebar_at(&self, point: Point<f64, Logical>) -> Option<(WindowId, f64, f64, f64)> {
+        let bar = self.titlebar_height();
+        if bar == 0 {
+            return None;
+        }
+        // This runs on every pointer motion: no layout snapshot, and the
+        // window's id is looked up only for a window under the pointer.
+        let stacked: Vec<&Window> = self.space.elements().collect();
+        for window in stacked.into_iter().rev() {
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let size = window.geometry().size;
+            let x = point.x - f64::from(location.x);
+            let y = point.y - f64::from(location.y - bar);
+            if x < 0.0 || x >= f64::from(size.w) || y < 0.0 || y >= f64::from(bar + size.h) {
+                continue;
+            }
+            let Some(id) = self.window_id(window) else {
+                continue;
+            };
+            let on_bar = y < f64::from(bar);
+            // A full-screen window has no bar; it covers what lies behind.
+            if self.wm.is_window_fullscreen(id) {
+                if on_bar {
+                    continue;
+                }
+                return None;
+            }
+            // The window itself covers the bars behind it.
+            return on_bar.then_some((id, x, y, f64::from(size.w)));
+        }
+        None
+    }
+
+    /// A click on a window's title bar: its buttons, a double click to
+    /// maximize, or a drag to move a floating window.
+    #[cfg(feature = "orb-shell")]
+    fn titlebar_press(&mut self, id: WindowId, x: f64, y: f64, width: f64, button: u32) {
+        use glass::titlebar::Button;
+        let now = Instant::now();
+        self.needs_redraw = true;
+        match glass::titlebar::button_at(x, y, width, self.glass.fluent()) {
+            Some(Button::Close) => {
+                if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
+                    toplevel.send_close();
+                }
+            }
+            Some(Button::Minimize) => {
+                if self.wm.minimize_window(id) {
+                    self.title_hover = None;
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+            }
+            Some(Button::Maximize) => {
+                if self.wm.focus_window(id) {
+                    self.sync_focus();
+                }
+                self.apply_action(Action::ToggleMaximize);
+            }
+            None => {
+                let double = self.title_click.is_some_and(|(window, at)| {
+                    window == id && now.duration_since(at) < Duration::from_millis(400)
+                });
+                if double {
+                    self.title_click = None;
+                    if self.wm.focus_window(id) {
+                        self.sync_focus();
+                    }
+                    self.apply_action(Action::ToggleMaximize);
+                    return;
+                }
+                self.title_click = Some((id, now));
+                if let Some(grab) = self.start_grab(id, None, button, false) {
+                    self.grab = Some(grab);
+                    return;
+                }
+                // A tiled window: the click only focuses and raises it.
+                let from_layer = self.layer_focus.take().is_some();
+                if self.wm.focus_window(id) || from_layer {
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+                if let Some(window) = self.windows.get(&id).cloned() {
+                    self.space.raise_element(&window, false);
+                }
+            }
+        }
+    }
+
     /// Dispatch an action and carry out its effects.
     pub fn apply_action(&mut self, action: Action) {
         let layout_before = self.wm.active_layout_mode();
@@ -2206,6 +3176,45 @@ impl Veyron {
         let theme_changed = effects.theme_changed;
         self.apply_effects(effects);
         self.announce(&action, theme_changed, layout_before, profile_before);
+        // Alt-tab in the glass shells: the strip of windows shows while alt
+        // is held, the window in focus lit.
+        #[cfg(feature = "orb-shell")]
+        if matches!(action, Action::FocusCycle { .. })
+            && self.glass.enabled()
+            && self.keyboard.modifier_state().alt
+        {
+            self.show_switcher(glass::switcher::Mode::Strip);
+        }
+    }
+
+    /// The windows of the active workspace for the switcher, in alt-tab's
+    /// order, and the one in focus.
+    #[cfg(feature = "orb-shell")]
+    fn show_switcher(&mut self, mode: glass::switcher::Mode) {
+        let order = self.wm.cycle_order();
+        let focused = self.wm.focused_window();
+        let selected = focused
+            .and_then(|id| order.iter().position(|window| *window == id))
+            .unwrap_or(0);
+        let entries = order
+            .into_iter()
+            .filter_map(|id| {
+                let window = self.wm.window(id)?;
+                let size = self
+                    .windows
+                    .get(&id)
+                    .map(|surface| surface.geometry().size)
+                    .map_or((800, 600), |size| (size.w, size.h));
+                Some(glass::switcher::Entry {
+                    id: id.0,
+                    title: window.title().to_string(),
+                    app: window.app_id().to_string(),
+                    size,
+                })
+            })
+            .collect();
+        self.glass.show_switcher(mode, entries, selected);
+        self.needs_redraw = true;
     }
 
     /// Tell the user what an action changed when it is not obvious on
@@ -2251,13 +3260,131 @@ impl Veyron {
 
     /// Show a notification unless `behavior.notifications` is off.
     fn notify(&mut self, title: &str, body: Option<&str>) {
+        #[cfg(feature = "orb-shell")]
+        if self.quiet {
+            // Held off the screen, still listed in Fluent's centre.
+            self.glass.note(title, body);
+            self.quiet_held += 1;
+            return;
+        }
         if self.wm.config().behavior.notifications {
             self.notify_always(title, body);
         }
     }
 
+    /// The colour temperature the night light is heading for: the
+    /// `night-light` action's choice, else the schedule.
+    fn night_target(&self) -> f32 {
+        let config = &self.wm.config().night_light;
+        let night = self.night_override.unwrap_or_else(|| {
+            config.enabled && self.night_checked.is_some_and(|(_, night)| night)
+        });
+        if night {
+            config.temperature as f32
+        } else {
+            6500.0
+        }
+    }
+
+    /// Look at the clock (twice a minute, only with a schedule) and turn
+    /// the screen toward the target, 2000 K a second.
+    fn night_light_tick(&mut self, now: Instant) {
+        let config = self.wm.config().night_light.clone();
+        let due = self
+            .night_checked
+            .is_none_or(|(at, _)| now.duration_since(at) >= Duration::from_secs(30));
+        if config.enabled && self.night_override.is_none() && due {
+            let night = local_minute().is_some_and(|minute| config.is_night(minute));
+            self.night_checked = Some((now, night));
+        }
+        let target = self.night_target();
+        if (self.night_kelvin - target).abs() < 1.0 {
+            return;
+        }
+        // About a tenth of a second between steps (ticks come at least
+        // that often while it turns: see `night_light_wake`).
+        let step = 200.0;
+        self.night_kelvin = if self.night_kelvin < target {
+            (self.night_kelvin + step).min(target)
+        } else {
+            (self.night_kelvin - step).max(target)
+        };
+        let white = veyron_core::kelvin_to_rgb(self.night_kelvin);
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.set_white_point(white);
+        }
+    }
+
+    fn night_light_wake(&self) -> Option<Duration> {
+        if (self.night_kelvin - self.night_target()).abs() >= 1.0 {
+            return Some(Duration::from_millis(100));
+        }
+        (self.wm.config().night_light.enabled && self.night_override.is_none())
+            .then_some(Duration::from_secs(30))
+    }
+
+    /// Turn do not disturb on (for `minutes`, or until turned off) or off,
+    /// keep the control centre's tile in step and say so; turning it off
+    /// tells how many notifications waited in the centre.
+    #[cfg(feature = "orb-shell")]
+    fn set_quiet(&mut self, quiet: bool, minutes: Option<u32>) {
+        let pt = crate::notify::portuguese();
+        let was = self.quiet;
+        self.quiet = quiet;
+        self.quiet_until = minutes
+            .filter(|_| quiet)
+            .map(|minutes| Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+        self.glass.set_quiet(quiet);
+        self.needs_redraw = true;
+        if quiet {
+            if !was {
+                self.quiet_held = 0;
+            }
+            let body = minutes.map(|minutes| {
+                let until = clock_in(minutes);
+                if pt {
+                    format!("Até as {until}")
+                } else {
+                    format!("Until {until}")
+                }
+            });
+            let title = if pt {
+                "Não perturbe ligado"
+            } else {
+                "Do not disturb on"
+            };
+            self.notify_always(title, body.as_deref());
+        } else if was {
+            let held = std::mem::take(&mut self.quiet_held);
+            let title = if pt {
+                "Não perturbe desligado"
+            } else {
+                "Do not disturb off"
+            };
+            let body = match (held, pt) {
+                (0, _) => None,
+                (1, true) => Some("1 notificação esperou na central".to_string()),
+                (n, true) => Some(format!("{n} notificações esperaram na central")),
+                (1, false) => Some("1 notification waited in the centre".to_string()),
+                (n, false) => Some(format!("{n} notifications waited in the centre")),
+            };
+            self.notify_always(title, body.as_deref());
+        }
+    }
+
     /// Show a notification even with `behavior.notifications` off (the
     /// `notify` action asks for one explicitly).
+    /// Put `path` behind the windows now: a video plays, a picture stops
+    /// whatever was playing and fades in.
+    fn show_wallpaper(&mut self, path: std::path::PathBuf) {
+        if livewall::LiveWall::is_video(&path) {
+            self.livewall.play(path.clone());
+        } else {
+            self.livewall.stop();
+        }
+        self.wallpaper.select(path);
+    }
+
     /// Remember the picture picked in the wallpaper picker: written to
     /// `[wallpaper] image` in the config file, keeping everything else.
     #[cfg(feature = "wallpaper")]
@@ -2273,27 +3400,291 @@ impl Veyron {
         if !doc.contains_table("wallpaper") {
             doc["wallpaper"] = toml_edit::table();
         }
-        doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
+        if livewall::LiveWall::is_video(path) {
+            // A video plays over the picture, which stays as its fallback.
+            doc["wallpaper"]["video"] = toml_edit::value(path.display().to_string());
+            if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
+                wallpaper.remove("shader");
+            }
+        } else {
+            doc["wallpaper"]["image"] = toml_edit::value(path.display().to_string());
+            // A picture picked by hand takes the place of a video or a shader.
+            if let Some(wallpaper) = doc["wallpaper"].as_table_like_mut() {
+                wallpaper.remove("video");
+                wallpaper.remove("shader");
+            }
+        }
         if let Some(dir) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(error) = std::fs::write(&self.config_path, doc.to_string()) {
-            tracing::warn!(%error, path = %self.config_path.display(), "wallpaper not saved");
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "wallpaper not saved");
+            }
         }
     }
 
     #[cfg(not(feature = "wallpaper"))]
     fn save_wallpaper(&mut self, _path: &std::path::Path) {}
 
+    /// Apply, cycle, undo or save a rice on the configuration file, then
+    /// reload it and say what happened.
+    #[cfg(feature = "rice")]
+    fn run_rice(&mut self, op: veyron_core::RiceOp) {
+        use veyron_core::{rice, RiceOp};
+        let pt = crate::notify::portuguese();
+        let path = self.config_path.clone();
+        let apply = |found: Option<rice::RiceInfo>, wanted: &str| {
+            let found = found.ok_or_else(|| rice::RiceError::NotFound(wanted.to_string()))?;
+            rice::apply_rice(&path, &found)?;
+            let title = if pt {
+                format!("Rice “{}” aplicado", found.name)
+            } else {
+                format!("Rice “{}” applied", found.name)
+            };
+            let body = if pt {
+                "Para voltar: veyronctl rice undo"
+            } else {
+                "To go back: veyronctl rice undo"
+            };
+            Ok::<_, rice::RiceError>((title, Some(body.to_string())))
+        };
+        let outcome = match op {
+            RiceOp::Apply { name } => apply(rice::find(&name), &name),
+            RiceOp::Next => apply(rice::next(), "next"),
+            RiceOp::Random => apply(rice::random(), "random"),
+            RiceOp::Undo => rice::undo(&path).map(|()| {
+                let title = if pt {
+                    "Visual anterior de volta"
+                } else {
+                    "Previous look restored"
+                };
+                (title.to_string(), None)
+            }),
+            RiceOp::Save { name } => rice::save(&path, &name, "").map(|saved| {
+                let title = if pt {
+                    format!("Rice “{}” salvo", saved.name)
+                } else {
+                    format!("Rice “{}” saved", saved.name)
+                };
+                (title, saved.dir.map(|dir| dir.display().to_string()))
+            }),
+        };
+        match outcome {
+            Ok((title, body)) => {
+                self.own_write = true;
+                self.reload_config();
+                // Already read: the file watcher need not read it again.
+                #[cfg(feature = "config-watch")]
+                {
+                    self.config_stamp = config_stamp(&self.config_path, &self.wm.config().sources);
+                }
+                self.notify(&title, body.as_deref());
+            }
+            Err(error) => {
+                tracing::warn!(%error, "rice");
+                let title = if pt {
+                    "Rice não aplicado"
+                } else {
+                    "Rice not applied"
+                };
+                self.notify(title, Some(&error.to_string()));
+            }
+        }
+    }
+
+    #[cfg(not(feature = "rice"))]
+    fn run_rice(&mut self, _op: veyron_core::RiceOp) {
+        tracing::debug!("rices are not part of this build");
+    }
+
     /// Apply `[menu]` to the menu (and, in the full edition, the sphere that
     /// hosts it).
     fn configure_shell(&mut self, config: veyron_core::MenuConfig) {
+        // A new icon theme: the shell's icons are read again.
+        #[cfg(feature = "orb-shell")]
+        if orb::icons::set_theme(&self.wm.config().theme.icons) {
+            self.orb.reload_icons();
+            self.glass.reload_icons();
+        }
+        #[cfg(feature = "orb-shell")]
+        let config = {
+            let settings = self.wm.config();
+            let bindings = settings
+                .bindings
+                .iter()
+                .map(|binding| (binding.action.clone(), binding.chord()))
+                .collect();
+            let profiles = settings
+                .profiles
+                .as_slice()
+                .iter()
+                .map(|profile| profile.name.clone())
+                .collect();
+            let shell = settings.shell.clone();
+            let osd = settings.osd.clone();
+            let dark = settings.theme.mode == veyron_core::ThemeMode::Dark;
+            self.glass.set_system(osd.backend, osd.max, dark);
+            let was = self.glass.reserve();
+            self.glass.configure(&shell, bindings, profiles);
+            self.desktop.configure(&settings.desktop.widgets);
+            if self.glass.reserve() != was {
+                self.arrange_layers();
+            }
+            // Its dock lies along the bottom: the wallpaper picker opens in
+            // the middle so the two never overlap.
+            self.wallpaper.set_centered(self.glass.enabled());
+            let (top, bottom) = if self.glass.enabled() {
+                self.glass.reserve()
+            } else {
+                (0, 0)
+            };
+            self.osd.set_margins(top, bottom);
+            // The glass shell takes the place of the sphere and its bars.
+            let mut config = config;
+            if self.glass.enabled() {
+                config.mode = veyron_core::MenuMode::Off;
+            }
+            config
+        };
         #[cfg(feature = "orb-shell")]
         let config = self.orb.configure(&config);
         self.menu.configure(config);
         #[cfg(feature = "orb-shell")]
         if !self.menu.is_open() {
             self.orb.host_at_sphere(&mut self.menu);
+        }
+    }
+
+    /// Carry out what a click or key in the glass shell asked for.
+    #[cfg(feature = "orb-shell")]
+    fn glass_output(&mut self, output: Option<glass::GlassOutput>) {
+        match output {
+            Some(glass::GlassOutput::Power(action)) => self.run_menu_action(action),
+            Some(glass::GlassOutput::Action(action)) => self.apply_action(action),
+            Some(glass::GlassOutput::Spawn(command)) => {
+                spawn(&command);
+            }
+            Some(glass::GlassOutput::Launch(entry)) => {
+                if let Err(error) = crate::apps::start(&entry) {
+                    tracing::warn!(%error, app = %entry.app_id, "could not start the application");
+                    self.notify(&error, None);
+                }
+            }
+            Some(glass::GlassOutput::Focus(app)) => self.focus_app(&app),
+            Some(glass::GlassOutput::FocusWindow(id)) => {
+                if self.wm.focus_window(WindowId(id)) {
+                    self.sync_layout();
+                    self.sync_focus();
+                }
+                self.needs_redraw = true;
+            }
+            Some(glass::GlassOutput::Quiet(quiet)) => self.set_quiet(quiet, None),
+            Some(glass::GlassOutput::Dock(list)) => self.save_dock(&list),
+            Some(glass::GlassOutput::Quit(app)) => {
+                let windows: Vec<_> = self
+                    .wm
+                    .windows()
+                    .filter(|window| window.app_id() == app)
+                    .map(|window| window.id())
+                    .collect();
+                for id in windows {
+                    if let Some(toplevel) = self.windows.get(&id).and_then(Window::toplevel) {
+                        toplevel.send_close();
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Remember the dock's pinned apps: written to `[shell] dock` in the
+    /// config file, keeping everything else.
+    #[cfg(feature = "orb-shell")]
+    fn save_dock(&mut self, list: &[String]) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "dock not saved: the config does not parse");
+                return;
+            }
+        };
+        if !doc.contains_table("shell") {
+            doc["shell"] = toml_edit::table();
+        }
+        let mut array = toml_edit::Array::new();
+        for name in list {
+            array.push(name.as_str());
+        }
+        doc["shell"]["dock"] = toml_edit::value(array);
+        if let Some(dir) = self.config_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "dock not saved");
+            }
+        }
+    }
+
+    /// Write where a desktop widget was dragged to into the configuration
+    /// (`[[desktop.widgets]]`, the `index`th entry of this file).
+    #[cfg(feature = "orb-shell")]
+    fn save_widget_place(&mut self, index: usize, x: i32, y: i32) {
+        let text = std::fs::read_to_string(&self.config_path).unwrap_or_default();
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::warn!(%error, "widget place not saved: the config does not parse");
+                return;
+            }
+        };
+        let Some(widget) = doc
+            .get_mut("desktop")
+            .and_then(|desktop| desktop.get_mut("widgets"))
+            .and_then(|widgets| widgets.as_array_of_tables_mut())
+            .and_then(|widgets| widgets.get_mut(index))
+        else {
+            // The widget comes from an included file: it stays where it was
+            // dropped until the session ends.
+            tracing::warn!(index, "widget place not saved: not in the main config");
+            return;
+        };
+        widget["x"] = toml_edit::value(i64::from(x));
+        widget["y"] = toml_edit::value(i64::from(y));
+        match std::fs::write(&self.config_path, doc.to_string()) {
+            Ok(()) => self.own_write = true,
+            Err(error) => {
+                tracing::warn!(%error, path = %self.config_path.display(), "widget place not saved");
+            }
+        }
+    }
+
+    /// Bring forward a window of `app`: the next one after the window in
+    /// focus when that is one of its own, so clicks cycle through them.
+    #[cfg(feature = "orb-shell")]
+    fn focus_app(&mut self, app: &str) {
+        let mut windows: Vec<_> = self
+            .wm
+            .windows()
+            .filter(|window| window.app_id() == app)
+            .map(|window| window.id())
+            .collect();
+        windows.sort();
+        let focused = self.wm.snapshot().focused;
+        let next = match focused.and_then(|id| windows.iter().position(|window| *window == id)) {
+            Some(at) => windows.get((at + 1) % windows.len()).copied(),
+            None => windows.first().copied(),
+        };
+        if let Some(id) = next {
+            if self.wm.focus_window(id) {
+                self.sync_layout();
+                self.sync_focus();
+            }
+            self.needs_redraw = true;
         }
     }
 
@@ -2321,10 +3712,31 @@ impl Veyron {
             menu::MenuAction::Hibernate => {
                 spawn("systemctl hibernate");
             }
+            #[cfg(feature = "orb-shell")]
+            menu::MenuAction::Shortcuts => {
+                if on_path("veyron-settings") {
+                    spawn("veyron-settings --page shortcuts --search");
+                } else {
+                    let (title, body) = if crate::notify::portuguese() {
+                        (
+                            "O app de configurações não está instalado",
+                            "A lista de atalhos fica nele.",
+                        )
+                    } else {
+                        (
+                            "Veyron Settings is not installed",
+                            "The list of shortcuts lives in it.",
+                        )
+                    };
+                    self.notify_always(title, Some(body));
+                }
+            }
         }
     }
 
     fn notify_always(&mut self, title: &str, body: Option<&str>) {
+        #[cfg(feature = "orb-shell")]
+        self.glass.note(title, body);
         if self.backend.is_headless() {
             tracing::info!(title, body, "notification");
             return;
@@ -2345,10 +3757,19 @@ impl Veyron {
         let viewport = self.wm.viewport();
         // The menu's dot sits in the top-left corner; the stack starts below.
         #[cfg(feature = "orb-shell")]
-        let space = self.orb.space();
+        let space = if self.glass.enabled() {
+            // The glass menu bar, or nothing over the top in Fluent.
+            self.glass.reserve().0 + 8
+        } else {
+            self.orb.space()
+        };
         #[cfg(not(feature = "orb-shell"))]
         let space = menu::DOT_SPACE;
-        let below_dot = if self.menu.enabled() {
+        #[cfg(feature = "orb-shell")]
+        let shown = self.menu.enabled() || self.glass.enabled();
+        #[cfg(not(feature = "orb-shell"))]
+        let shown = self.menu.enabled();
+        let below_dot = if shown {
             (space - viewport.y).max(0)
         } else {
             0
@@ -2393,8 +3814,127 @@ impl Veyron {
             spawn(command);
         }
 
+        if let Some(op) = effects.larry {
+            #[cfg(feature = "larry")]
+            {
+                self.larry.acao(op, Instant::now());
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "larry"))]
+            tracing::debug!(%op, "the Larry sidebar is not in this edition");
+        }
         if effects.toggle_launcher {
             self.toggle_launcher();
+        }
+        if effects.task_view {
+            #[cfg(feature = "orb-shell")]
+            if self.glass.enabled() {
+                if self.glass.switcher_mode() == Some(glass::switcher::Mode::Grid) {
+                    self.glass.close_switcher();
+                    self.needs_redraw = true;
+                } else {
+                    self.show_switcher(glass::switcher::Mode::Grid);
+                }
+            } else {
+                self.apply_action(Action::FocusPrevious);
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            self.apply_action(Action::FocusPrevious);
+        }
+        if effects.snap_layouts {
+            #[cfg(feature = "orb-shell")]
+            if self.glass.enabled() {
+                self.glass.toggle_snap_layouts();
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("snap layouts belong to the glass shells");
+        }
+        if let Some(op) = effects.night_light {
+            use veyron_core::NightLightOp;
+            let on_now = self.night_target() < 6500.0;
+            self.night_override = match op {
+                NightLightOp::Toggle => Some(!on_now),
+                NightLightOp::On => Some(true),
+                NightLightOp::Off => Some(false),
+                NightLightOp::Auto => None,
+            };
+            let pt = crate::notify::portuguese();
+            let on = self.night_target() < 6500.0;
+            let title = match (on, pt) {
+                (true, true) => "Luz noturna ligada",
+                (true, false) => "Night light on",
+                (false, true) => "Luz noturna desligada",
+                (false, false) => "Night light off",
+            };
+            let body = if !matches!(self.backend, Backend::Drm(_)) {
+                Some(if pt {
+                    "Só funciona na sessão do Veyron (no TTY), não dentro de outra"
+                } else {
+                    "It works in a Veyron session (from a TTY), not inside another"
+                })
+            } else if op == NightLightOp::Auto {
+                Some(if pt {
+                    "Seguindo o horário"
+                } else {
+                    "Following the schedule"
+                })
+            } else {
+                None
+            };
+            self.notify(title, body);
+            self.needs_redraw = true;
+        }
+        if let Some(op) = effects.quiet {
+            #[cfg(feature = "orb-shell")]
+            {
+                use veyron_core::QuietOp;
+                match op {
+                    QuietOp::Toggle => self.set_quiet(!self.quiet, None),
+                    QuietOp::On => self.set_quiet(true, None),
+                    QuietOp::Off => self.set_quiet(false, None),
+                    QuietOp::For { minutes } => self.set_quiet(true, Some(minutes)),
+                }
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!(%op, "do not disturb belongs to the full edition");
+        }
+        if effects.welcome {
+            #[cfg(all(feature = "orb-shell", feature = "rice"))]
+            {
+                let config = self.wm.config();
+                let (bindings, tap) = (config.bindings.clone(), config.behavior.super_tap_action());
+                self.keys.close();
+                self.clipboard.close();
+                self.welcome.show(&bindings, tap.as_ref());
+                self.needs_redraw = true;
+            }
+            #[cfg(not(all(feature = "orb-shell", feature = "rice")))]
+            tracing::debug!("the welcome screen belongs to the full edition");
+        }
+        if effects.clipboard {
+            #[cfg(feature = "orb-shell")]
+            {
+                self.keys.close();
+                self.clipboard.open_or_close();
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("the clipboard history belongs to the full edition");
+        }
+        if effects.keys {
+            #[cfg(feature = "orb-shell")]
+            {
+                let bindings = self.wm.config().bindings.clone();
+                self.clipboard.close();
+                self.keys.toggle(&bindings);
+                self.needs_redraw = true;
+            }
+            #[cfg(not(feature = "orb-shell"))]
+            tracing::debug!("the shortcut sheet belongs to the full edition");
+        }
+        if let Some(op) = effects.rice.clone() {
+            self.run_rice(op);
         }
         if let Some(path) = effects.wallpaper.clone() {
             let path = veyron_core::WallpaperConfig {
@@ -2403,7 +3943,7 @@ impl Veyron {
             }
             .image_path();
             if let Some(path) = path {
-                self.wallpaper.select(path);
+                self.show_wallpaper(path);
                 self.needs_redraw = true;
             }
         }
@@ -2431,7 +3971,21 @@ impl Veyron {
         }
 
         if let Some((title, body)) = &effects.notify {
+            // Asked for on purpose, so shown even with notifications off;
+            // do not disturb still holds it in the centre.
+            #[cfg(feature = "orb-shell")]
+            if self.quiet {
+                self.glass.note(title, body.as_deref());
+                self.quiet_held += 1;
+            } else {
+                self.notify_always(title, body.as_deref());
+            }
+            #[cfg(not(feature = "orb-shell"))]
             self.notify_always(title, body.as_deref());
+        }
+        if let Some(op) = effects.volume {
+            self.osd.request(op, Instant::now());
+            self.needs_redraw = true;
         }
 
         if effects.spawn_terminal {
@@ -2531,10 +4085,24 @@ impl Veyron {
         let theme = &self.wm.config().theme;
         self.palette = theme.palette();
         self.notifications.restyle(&self.palette);
+        self.osd.restyle(&self.palette);
         self.menu.restyle(&self.palette);
         #[cfg(feature = "orb-shell")]
         self.orb.restyle(&self.palette);
+        #[cfg(feature = "larry")]
+        self.larry.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.glass.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.desktop.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.keys.restyle(&self.palette);
+        #[cfg(feature = "orb-shell")]
+        self.clipboard.restyle(&self.palette);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        self.welcome.restyle(&self.palette);
         self.wallpaper.restyle(&self.palette);
+        self.livewall.restyle(&self.palette);
         self.needs_redraw = true;
         #[cfg(feature = "ipc")]
         {
@@ -2574,18 +4142,30 @@ impl Veyron {
     }
 
     fn reload_config(&mut self) {
-        match Config::load_or_default(&self.config_path) {
-            Ok(config) => {
+        match Config::load_or_default_tolerant(&self.config_path) {
+            Ok((config, warnings)) => {
                 tracing::info!(path = %self.config_path.display(), "configuration reloaded");
+                for warning in &warnings {
+                    tracing::warn!(%warning, "configuration part skipped");
+                }
                 let input = config.input.clone();
                 let menu_config = config.menu.clone();
                 let wallpaper_config = config.wallpaper.clone();
                 self.wm.set_config(config);
                 self.configure_shell(menu_config);
+                self.osd.configure(&self.wm.config().osd.clone());
                 self.wallpaper.configure(&wallpaper_config);
+                self.livewall.configure(&wallpaper_config);
                 self.apply_input_config(input);
                 self.refresh_theme();
-                self.notify(Message::ConfigReloaded.text(), None);
+                let own_write = std::mem::take(&mut self.own_write);
+                if !warnings.is_empty() {
+                    // Said even with notifications off: an edit did not fully apply.
+                    let body = crate::notify::config_warnings_body(&warnings);
+                    self.notify_always(Message::ConfigPartial.text(), Some(&body));
+                } else if !own_write {
+                    self.notify(Message::ConfigReloaded.text(), None);
+                }
             }
             Err(error) => {
                 tracing::error!(%error, path = %self.config_path.display(), "could not reload configuration");
@@ -2647,7 +4227,20 @@ impl Veyron {
         self.menu.set_output(mode.size.w, mode.size.h);
         #[cfg(feature = "orb-shell")]
         self.orb.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "larry")]
+        self.larry.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.glass.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.desktop.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.keys.set_output(mode.size.w, mode.size.h);
+        #[cfg(feature = "orb-shell")]
+        self.clipboard.set_output(mode.size.w, mode.size.h);
+        #[cfg(all(feature = "orb-shell", feature = "rice"))]
+        self.welcome.set_output(mode.size.w, mode.size.h);
         self.wallpaper.set_output(mode.size.w, mode.size.h);
+        self.livewall.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
@@ -2674,7 +4267,15 @@ impl Veyron {
         };
         // The only output sits at the origin, so its local coordinates are
         // global ones.
-        let area = Rect::new(zone.loc.x, zone.loc.y, zone.size.w, zone.size.h);
+        #[allow(unused_mut)]
+        let mut area = Rect::new(zone.loc.x, zone.loc.y, zone.size.w, zone.size.h);
+        // The glass shell's menu bar and dock keep their strips.
+        #[cfg(feature = "orb-shell")]
+        {
+            let (top, bottom) = self.glass.reserve();
+            let top = (top - area.y).max(0);
+            area = Rect::new(area.x, area.y + top, area.w, (area.h - top - bottom).max(1));
+        }
         if self.wm.set_usable_area(self.wm.active_output_index(), area) {
             self.sync_layout();
             self.needs_redraw = true;
@@ -2781,6 +4382,15 @@ impl Veyron {
     }
 
     /// Match the scene graph to the layout snapshot and configure clients.
+    /// The height of the glass shell's title bars (0: none).
+    fn titlebar_height(&self) -> i32 {
+        #[cfg(feature = "orb-shell")]
+        if self.glass.titlebars() {
+            return glass::titlebar::HEIGHT;
+        }
+        0
+    }
+
     fn sync_layout(&mut self) {
         let snapshot = self.wm.snapshot();
         let motion = self.wm.config().motion;
@@ -2790,18 +4400,25 @@ impl Veyron {
             snapshot.viewport,
         );
         self.last_workspace_position = snapshot.workspace_position;
+        let bar = self.titlebar_height();
 
         for placement in &snapshot.placements {
             let Some(window) = self.windows.get(&placement.window) else {
                 continue;
             };
-            let target = placement.rect;
+            // A title bar takes the top of the window's place.
+            let target = if bar > 0 && !placement.fullscreen {
+                let rect = placement.rect;
+                Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(1))
+            } else {
+                placement.rect
+            };
             let animator = self.animations.entry(placement.window).or_insert_with(|| {
                 let drawn = match (
                     self.mapped.get(&placement.window),
                     self.configured.get(&placement.window),
                 ) {
-                    (Some((x, y)), Some((w, h, _, _))) => Rect::new(*x, *y, *w, *h),
+                    (Some((x, y)), Some((w, h, ..))) => Rect::new(*x, *y, *w, *h),
                     // A window never configured before is new: it rises into
                     // place while it fades in.
                     (None, None) if motion.active() && placement.animate && slide == (0, 0) => {
@@ -2838,7 +4455,8 @@ impl Veyron {
             // only a configure makes the client follow. Unchanged sizes are
             // skipped below, so a floating client is not resized needlessly.
             let maximized = self.wm.is_maximized(placement.window);
-            let target_size = (target.w, target.h, placement.fullscreen, maximized);
+            let tiled = !placement.floating && !placement.fullscreen;
+            let target_size = (target.w, target.h, placement.fullscreen, maximized, tiled);
             if self.configured.get(&placement.window) == Some(&target_size) {
                 continue;
             }
@@ -2859,6 +4477,21 @@ impl Veyron {
                         state.states.set(xdg_toplevel::State::Maximized);
                     } else {
                         state.states.unset(xdg_toplevel::State::Maximized);
+                    }
+                    // A tiled window must take the size it is given: winit
+                    // clients (Slint, Alacritty, WezTerm) keep a size of
+                    // their own unless a tiled state says otherwise.
+                    for edge in [
+                        xdg_toplevel::State::TiledLeft,
+                        xdg_toplevel::State::TiledRight,
+                        xdg_toplevel::State::TiledTop,
+                        xdg_toplevel::State::TiledBottom,
+                    ] {
+                        if tiled {
+                            state.states.set(edge);
+                        } else {
+                            state.states.unset(edge);
+                        }
                     }
                 });
                 toplevel.send_configure();
@@ -2913,12 +4546,91 @@ impl Veyron {
         self.needs_redraw = true;
     }
 
+    /// What the welcome screen asked for: a rice, or the settings app.
+    #[cfg(all(feature = "orb-shell", feature = "rice"))]
+    fn welcome_output(&mut self, output: welcome::WelcomeOutput) {
+        match output {
+            welcome::WelcomeOutput::Rice(slug) => {
+                self.run_rice(veyron_core::RiceOp::Apply { name: slug });
+                if let Some(current) = veyron_core::rice::current() {
+                    self.welcome.applied(&current);
+                }
+            }
+            welcome::WelcomeOutput::Settings => {
+                spawn("veyron-settings");
+            }
+        }
+    }
+
+    /// Read the copy an app just made into the clipboard history.
+    #[cfg(feature = "orb-shell")]
+    fn read_clipboard(&mut self) {
+        use smithay::reexports::rustix::pipe::{pipe_with, PipeFlags};
+        use smithay::wayland::selection::data_device::{
+            request_data_device_client_selection, SelectionRequestError,
+        };
+        for mime in clipboard::TEXT_TYPES {
+            let Ok((reader, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
+                return;
+            };
+            match request_data_device_client_selection(&self._seat, mime.to_string(), writer) {
+                Ok(()) => return self.clipboard.read(reader),
+                Err(SelectionRequestError::InvalidMimetype) => continue,
+                Err(error) => {
+                    tracing::debug!(?error, "clipboard history: the copy could not be read");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Make `text` the clipboard, served by Veyron itself, so it stays
+    /// after the app that copied it closes.
+    #[cfg(feature = "orb-shell")]
+    fn copy_text(&mut self, text: std::sync::Arc<str>) {
+        use smithay::wayland::selection::data_device::set_data_device_selection;
+        let types: Vec<String> = clipboard::TEXT_TYPES
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        set_data_device_selection(&self.display_handle, &self._seat, types, text);
+    }
+
     /// The surface under the screen point `location` and the location the
     /// pointer event must carry for it: screen coordinates for panels and
     /// the lock surface, canvas coordinates for (possibly zoomed) windows.
+    /// ctrl+v in the Larry sidebar: ask the client holding the clipboard
+    /// for its text; the sidebar reads the pipe off the event loop.
+    #[cfg(feature = "larry")]
+    fn larry_colar(&mut self) {
+        use smithay::reexports::rustix::pipe::{pipe_with, PipeFlags};
+        use smithay::wayland::selection::data_device::request_data_device_client_selection;
+        use smithay::wayland::selection::data_device::SelectionRequestError;
+        // Clients offer text under different names; the first one offered
+        // wins.
+        for mime in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+            let Ok((leitor, escritor)) = pipe_with(PipeFlags::CLOEXEC) else {
+                return;
+            };
+            match request_data_device_client_selection(&self._seat, mime.to_string(), escritor) {
+                Ok(()) => return self.larry.ler_colado(leitor),
+                Err(SelectionRequestError::InvalidMimetype) => continue,
+                Err(error) => {
+                    tracing::debug!(?error, "nothing to paste into the Larry sidebar");
+                    return;
+                }
+            }
+        }
+    }
+
     fn pointer_target(&self, location: Point<f64, Logical>) -> (PointerFocus, Point<f64, Logical>) {
         if self.lock.is_locked() {
             return (self.surface_under(location), location);
+        }
+        // Over the Larry sidebar no client has the pointer.
+        #[cfg(feature = "larry")]
+        if self.larry.cobre(location) {
+            return (None, location);
         }
         if let Some(hit) = self.layer_surface_under(location, self.layers_above_windows()) {
             return (Some(hit), location);
@@ -3094,6 +4806,40 @@ impl Veyron {
             .iter()
             .filter_map(|id| Some((*id, self.animations.get(id)?.progress() as f32)))
             .collect();
+        #[cfg(feature = "orb-shell")]
+        {
+            // Titles are kept from frame to frame and copied only when one
+            // changes, so a still frame allocates nothing here.
+            if self.glass.titlebars() {
+                let frame = self.chrome.titles.get_or_insert_with(|| TitleFrame {
+                    colors: self.glass.title_colors(),
+                    titles: HashMap::new(),
+                    hover: None,
+                    fluent: false,
+                });
+                frame.colors = self.glass.title_colors();
+                frame.hover = self.title_hover;
+                frame.fluent = self.glass.fluent();
+                frame
+                    .titles
+                    .retain(|id, _| snapshot.placement_of(*id).is_some());
+                for placement in &snapshot.placements {
+                    let Some(window) = self.wm.window(placement.window) else {
+                        continue;
+                    };
+                    let title = window.title();
+                    match frame.titles.get_mut(&placement.window) {
+                        Some(known) if known == title => {}
+                        Some(known) => title.clone_into(known),
+                        None => {
+                            frame.titles.insert(placement.window, title.to_string());
+                        }
+                    }
+                }
+            } else {
+                self.chrome.titles = None;
+            }
+        }
         let style = Style::new(
             self.wm.config(),
             &self.palette,
@@ -3156,6 +4902,9 @@ impl Veyron {
                                 .into_iter()
                                 .map(|card| ZoomElement::from(SceneElement::from(card))),
                         );
+                        // The Larry sidebar: under the notifications, over the windows.
+                        #[cfg(feature = "larry")]
+                        elements.extend(self.larry.elements(renderer, now));
                         elements.extend(scene_elements(
                             renderer,
                             &self.space,
@@ -3165,6 +4914,9 @@ impl Veyron {
                             &mut self.chrome,
                             style,
                         ));
+                        #[cfg(feature = "orb-shell")]
+                        elements.extend(self.desktop.elements(renderer));
+                        elements.extend(self.livewall.elements(renderer, style.frag_map));
                         elements.extend(self.wallpaper.background_elements(renderer, now));
                         elements
                     };
@@ -3193,6 +4945,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    elements.extend(self.larry.elements(renderer, now));
                     elements.extend(scene_elements(
                         renderer,
                         &self.space,
@@ -3202,6 +4957,9 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    elements.extend(self.desktop.elements(renderer));
+                    elements.extend(self.livewall.elements(renderer, capture_style.frag_map));
                     elements.extend(self.wallpaper.background_elements(renderer, now));
                     screencopy::fulfil(renderer, output_size, &elements, background, captures);
                 }
@@ -3244,6 +5002,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    elements.extend(self.larry.elements(drm.renderer(), now));
                     elements.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
@@ -3253,6 +5014,9 @@ impl Veyron {
                         &mut self.chrome,
                         style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    elements.extend(self.desktop.elements(drm.renderer()));
+                    elements.extend(self.livewall.elements(drm.renderer(), style.frag_map));
                     elements.extend(self.wallpaper.background_elements(drm.renderer(), now));
                 }
                 // A failed frame (for example while the session is being
@@ -3295,6 +5059,9 @@ impl Veyron {
                             .into_iter()
                             .map(|card| ZoomElement::from(SceneElement::from(card))),
                     );
+                    // The Larry sidebar: under the notifications, over the windows.
+                    #[cfg(feature = "larry")]
+                    capture.extend(self.larry.elements(drm.renderer(), now));
                     capture.extend(scene_elements(
                         drm.renderer(),
                         &self.space,
@@ -3304,6 +5071,12 @@ impl Veyron {
                         &mut self.chrome,
                         capture_style,
                     ));
+                    #[cfg(feature = "orb-shell")]
+                    capture.extend(self.desktop.elements(drm.renderer()));
+                    capture.extend(
+                        self.livewall
+                            .elements(drm.renderer(), capture_style.frag_map),
+                    );
                     capture.extend(self.wallpaper.background_elements(drm.renderer(), now));
                     screencopy::fulfil(drm.renderer(), output_size, &capture, background, captures);
                 }
@@ -3371,6 +5144,7 @@ render_elements! {
     Solid=SolidColorRenderElement,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Wallpaper=wallpaper::Strip,
+    Video=livewall::VideoElement,
 }
 
 render_elements! {
@@ -3427,6 +5201,24 @@ struct Chrome {
     /// Focused window of the last frame: with `dim_inactive` a focus change
     /// changes shader uniforms the damage tracker cannot see.
     last_focus: Option<WindowId>,
+    /// The glass shell's title bars: what this frame shows, and each
+    /// window's picture.
+    #[cfg(feature = "orb-shell")]
+    titles: Option<TitleFrame>,
+    #[cfg(feature = "orb-shell")]
+    bars: HashMap<WindowId, glass::titlebar::Bar>,
+}
+
+/// What the title bars show this frame.
+#[cfg(feature = "orb-shell")]
+#[derive(Debug)]
+struct TitleFrame {
+    colors: menu::Colors,
+    titles: HashMap<WindowId, String>,
+    /// The window whose buttons are under the pointer, and which button.
+    hover: Option<(WindowId, glass::titlebar::Button)>,
+    /// Fluent's buttons at the right end instead of round ones at the left.
+    fluent: bool,
 }
 
 impl Chrome {
@@ -3449,7 +5241,62 @@ impl Chrome {
             .retain(|id, _| snapshot.placement_of(*id).is_some());
         self.dims
             .retain(|id, _| snapshot.placement_of(*id).is_some());
+        #[cfg(feature = "orb-shell")]
+        self.bars
+            .retain(|id, _| snapshot.placement_of(*id).is_some());
     }
+
+    /// The height of the title bar over this window (0: none).
+    fn bar_height(&self, placement: Option<veyron_core::PlacementInfo>) -> i32 {
+        #[cfg(feature = "orb-shell")]
+        if self.titles.is_some() && placement.is_some_and(|placement| !placement.fullscreen) {
+            return glass::titlebar::HEIGHT;
+        }
+        let _ = placement;
+        0
+    }
+}
+
+/// Each window the switcher shows, drawn live and scaled into its box.
+#[cfg(feature = "orb-shell")]
+fn switcher_thumbnails(
+    renderer: &mut GlesRenderer,
+    windows: &HashMap<WindowId, Window>,
+    thumbnails: Vec<(u64, crate::ui::kit::Rect, f32)>,
+) -> Vec<ZoomElement> {
+    let mut elements = Vec::new();
+    for (id, rect, alpha) in thumbnails {
+        let Some(window) = windows.get(&WindowId(id)) else {
+            continue;
+        };
+        let Some(toplevel) = window.toplevel() else {
+            continue;
+        };
+        let geometry = window.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            continue;
+        }
+        let scale = f64::from(rect.w) / f64::from(geometry.size.w);
+        // The window's own shadow and borders sit outside its geometry.
+        let location = Point::<f64, smithay::utils::Physical>::from((
+            f64::from(rect.x) - f64::from(geometry.loc.x) * scale,
+            f64::from(rect.y) - f64::from(geometry.loc.y) * scale,
+        ))
+        .to_i32_round();
+        elements.extend(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                toplevel.wl_surface(),
+                location,
+                Scale::from(scale),
+                alpha,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(|element| ZoomElement::from(SceneElement::from(element))),
+        );
+    }
+    elements
 }
 
 /// The lock screen: only the lock client's surface, at the output origin.
@@ -3639,6 +5486,50 @@ fn scene_elements(
         let Some(id) = id.filter(|_| placement.is_some() && !fullscreen) else {
             continue;
         };
+        // The title bar sits above the window, behind it (it runs on under
+        // the window's rounded top corners); the frame and shadow go around
+        // both.
+        let bar = chrome.bar_height(placement);
+        #[cfg(feature = "orb-shell")]
+        if bar > 0 {
+            let radius = if shaders.is_some() {
+                design.corner_radius
+            } else {
+                0
+            };
+            if let Some(frame) = &chrome.titles {
+                let title = frame.titles.get(&id).map_or("", String::as_str);
+                let hover = frame
+                    .hover
+                    .filter(|(window, _)| *window == id)
+                    .map(|(_, button)| button);
+                let buffer = chrome.bars.entry(id).or_default().buffer(
+                    geometry.size.w,
+                    radius,
+                    title,
+                    focused,
+                    hover,
+                    frame.fluent,
+                    &frame.colors,
+                );
+                let at = Point::<i32, Logical>::from((location.x, location.y - bar));
+                if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    at.to_f64().to_physical(1.0),
+                    buffer,
+                    Some(alpha),
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    elements.push(SceneElement::from(element));
+                }
+            }
+        }
+        let window_rect = Rectangle::new(
+            (location.x, location.y - bar).into(),
+            (geometry.size.w, geometry.size.h + bar).into(),
+        );
         let mut border = if focused {
             style.active
         } else {
@@ -3677,9 +5568,9 @@ fn scene_elements(
         }
         let (x, y, w, h, b) = (
             location.x,
-            location.y,
+            location.y - bar,
             geometry.size.w,
-            geometry.size.h,
+            geometry.size.h + bar,
             design.border_width,
         );
         // Top, bottom, left, right: the frame sits just outside the window.
@@ -4132,7 +6023,47 @@ impl ShmHandler for Veyron {
 }
 
 impl SelectionHandler for Veyron {
-    type SelectionUserData = ();
+    /// The text Veyron put on the clipboard (from the history).
+    type SelectionUserData = std::sync::Arc<str>;
+
+    fn new_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        source: Option<smithay::wayland::selection::SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        #[cfg(feature = "orb-shell")]
+        if ty == smithay::wayland::selection::SelectionTarget::Clipboard
+            && source.is_some_and(|source| clipboard::worth_keeping(&source.mime_types()))
+        {
+            self.clipboard_changed = true;
+        }
+        #[cfg(not(feature = "orb-shell"))]
+        let _ = (ty, source);
+    }
+
+    /// An app pastes what Veyron put on the clipboard: written on a thread,
+    /// so a slow reader never holds up the compositor.
+    fn send_selection(
+        &mut self,
+        _ty: smithay::wayland::selection::SelectionTarget,
+        _mime_type: String,
+        fd: std::os::unix::io::OwnedFd,
+        _seat: Seat<Self>,
+        text: &Self::SelectionUserData,
+    ) {
+        let text = text.clone();
+        let spawned = std::thread::Builder::new()
+            .name("veyron-paste".into())
+            .spawn(move || {
+                use std::io::Write;
+                let mut file = std::fs::File::from(fd);
+                let _ = file.write_all(text.as_bytes());
+            });
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "no thread to hand over the clipboard");
+        }
+    }
 }
 
 impl DataDeviceHandler for Veyron {
@@ -4609,6 +6540,34 @@ impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Veyron
 }
 smithay::delegate_pointer_constraints!(Veyron);
 smithay::delegate_output!(Veyron);
+
+/// Minutes after local midnight, from the system's `date` (no time-zone
+/// table is kept here).
+fn local_minute() -> Option<u32> {
+    let output = std::process::Command::new("date")
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    veyron_core::config::parse_clock(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+/// The wall-clock time `minutes` from now, as `HH:MM` (local time, from
+/// the `date` the system has, so no time-zone table is needed here).
+#[cfg(feature = "orb-shell")]
+fn clock_in(minutes: u32) -> String {
+    std::process::Command::new("date")
+        .arg("-d")
+        .arg(format!("+{minutes} minutes"))
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| format!("+{minutes} min"))
+}
 
 #[cfg(test)]
 mod tests {

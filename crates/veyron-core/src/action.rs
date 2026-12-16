@@ -34,6 +34,214 @@ impl fmt::Display for ZoomOp {
     }
 }
 
+/// The Larry sidebar (`larry toggle|open|chat|close`; bare `larry` toggles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LarryOp {
+    Toggle,
+    /// Open the normal view.
+    Open,
+    /// Open the wide panel on the chat tab.
+    Chat,
+    Close,
+    /// The pet cow (`larry pet [guardar|soltar]`).
+    Pet(PetAcao),
+}
+
+impl fmt::Display for LarryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            LarryOp::Toggle => "toggle",
+            LarryOp::Open => "open",
+            LarryOp::Chat => "chat",
+            LarryOp::Close => "close",
+            LarryOp::Pet(PetAcao::Alternar) => "pet",
+            LarryOp::Pet(PetAcao::Guardar) => "pet guardar",
+            LarryOp::Pet(PetAcao::Soltar) => "pet soltar",
+        })
+    }
+}
+
+/// What `larry pet` does to the cow: bare `pet` toggles, `guardar` stores
+/// her in the sidebar handle, `soltar` lets her out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PetAcao {
+    Alternar,
+    Guardar,
+    Soltar,
+}
+
+/// Output volume (`volume up`, `volume down`, `volume mute`): the step and
+/// the ceiling come from `[osd]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VolumeOp {
+    Up,
+    Down,
+    Mute,
+}
+
+impl fmt::Display for VolumeOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            VolumeOp::Up => "up",
+            VolumeOp::Down => "down",
+            VolumeOp::Mute => "mute",
+        })
+    }
+}
+
+/// Rices: a whole look at once (`rice <op>`); see [`crate::rice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum RiceOp {
+    /// Apply a rice by name (`rice apply noir`, or `rice noir`).
+    Apply { name: String },
+    /// Apply the rice after the current one (`rice next`).
+    Next,
+    /// Apply any other rice (`rice random`).
+    Random,
+    /// Put back the look from before the last rice (`rice undo`).
+    Undo,
+    /// Save the current look as a rice (`rice save My look`).
+    Save { name: String },
+}
+
+impl RiceOp {
+    fn parse(rest: &str) -> Result<RiceOp, ActionParseError> {
+        let (head, value) = match rest.split_once(char::is_whitespace) {
+            Some((head, value)) => (head, value.trim()),
+            None => (rest, ""),
+        };
+        let op = match (head.to_ascii_lowercase().as_str(), value) {
+            ("next", "") => RiceOp::Next,
+            ("random", "") => RiceOp::Random,
+            ("undo", "") => RiceOp::Undo,
+            ("apply", name) if !name.is_empty() => RiceOp::Apply {
+                name: name.to_string(),
+            },
+            ("save", name) if !name.is_empty() => RiceOp::Save {
+                name: name.to_string(),
+            },
+            ("" | "apply" | "save", _) => {
+                return Err(ActionParseError::new(
+                    "rice expects apply <name>, next, random, undo or save <name>",
+                ))
+            }
+            // `rice noir`: a bare name applies it.
+            _ => RiceOp::Apply {
+                name: rest.trim().to_string(),
+            },
+        };
+        Ok(op)
+    }
+}
+
+impl fmt::Display for RiceOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RiceOp::Apply { name } => write!(f, "apply {name}"),
+            RiceOp::Next => f.write_str("next"),
+            RiceOp::Random => f.write_str("random"),
+            RiceOp::Undo => f.write_str("undo"),
+            RiceOp::Save { name } => write!(f, "save {name}"),
+        }
+    }
+}
+
+/// Do not disturb (`quiet <op>`): Veyron's notifications wait in the
+/// notification centre instead of showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum QuietOp {
+    Toggle,
+    On,
+    Off,
+    /// On for a while (`quiet 30m`, `quiet 2h`, `quiet 45`: minutes).
+    For {
+        minutes: u32,
+    },
+}
+
+impl QuietOp {
+    fn parse(rest: &str) -> Result<QuietOp, ActionParseError> {
+        let word = rest.trim().to_ascii_lowercase();
+        let op = match word.as_str() {
+            "" | "toggle" => QuietOp::Toggle,
+            "on" => QuietOp::On,
+            "off" => QuietOp::Off,
+            other => {
+                let (number, scale) = match other.strip_suffix('h') {
+                    Some(hours) => (hours, 60),
+                    None => (other.strip_suffix('m').unwrap_or(other), 1),
+                };
+                match number.trim().parse::<u32>() {
+                    Ok(minutes) if minutes > 0 && minutes * scale <= 24 * 60 => QuietOp::For {
+                        minutes: minutes * scale,
+                    },
+                    _ => {
+                        return Err(ActionParseError::new(
+                            "quiet expects toggle, on, off or a time (30m, 2h, up to 24h)",
+                        ))
+                    }
+                }
+            }
+        };
+        Ok(op)
+    }
+}
+
+impl fmt::Display for QuietOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QuietOp::Toggle => f.write_str("toggle"),
+            QuietOp::On => f.write_str("on"),
+            QuietOp::Off => f.write_str("off"),
+            QuietOp::For { minutes } if minutes % 60 == 0 => write!(f, "{}h", minutes / 60),
+            QuietOp::For { minutes } => write!(f, "{minutes}m"),
+        }
+    }
+}
+
+/// Night light (`night-light <op>`): warmer screens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum NightLightOp {
+    Toggle,
+    On,
+    Off,
+    /// Back to the schedule in `[night_light]`.
+    Auto,
+}
+
+impl NightLightOp {
+    fn parse(rest: &str) -> Result<NightLightOp, ActionParseError> {
+        Ok(match rest.trim().to_ascii_lowercase().as_str() {
+            "" | "toggle" => NightLightOp::Toggle,
+            "on" => NightLightOp::On,
+            "off" => NightLightOp::Off,
+            "auto" | "schedule" => NightLightOp::Auto,
+            _ => {
+                return Err(ActionParseError::new(
+                    "night-light expects toggle, on, off or auto",
+                ))
+            }
+        })
+    }
+}
+
+impl fmt::Display for NightLightOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NightLightOp::Toggle => "toggle",
+            NightLightOp::On => "on",
+            NightLightOp::Off => "off",
+            NightLightOp::Auto => "auto",
+        })
+    }
+}
+
 /// Runtime theme changes (`theme <op>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -245,6 +453,8 @@ pub enum Action {
     LayoutNext,
     /// Show the scratchpad windows, or hide them again.
     ToggleScratchpad,
+    /// Minimize the focused window (focusing it again brings it back).
+    Minimize,
     /// Toggle fullscreen for the focused window.
     ToggleFullscreen,
     /// Toggle floating for the focused window.
@@ -297,9 +507,29 @@ pub enum Action {
     ToggleInfinite,
     /// Open the preferred terminal: `$TERMINAL`, or the first one installed.
     Terminal,
+    /// Open, close or switch the Larry sidebar (full edition).
+    Larry { op: LarryOp },
     /// Open or close the app launcher (`behavior.launcher`), by default on a
     /// tap of the super key.
     Launcher,
+    /// Open or close the snap layouts: grids of zones to put the focused
+    /// window in (the glass and Fluent shells).
+    SnapLayouts,
+    /// Open or close the shortcut sheet: every binding, grouped, with a
+    /// search (by default super+slash).
+    Keys,
+    /// Open or close the clipboard history (by default super+v).
+    Clipboard,
+    /// Show the welcome screen again.
+    Welcome,
+    /// Do not disturb: on, off, toggle or for a while.
+    Quiet { op: QuietOp },
+    /// Night light: on, off, toggle or back to its schedule.
+    NightLight { op: NightLightOp },
+    /// Open or close the task view: the workspace's windows side by side
+    /// and the workspaces under them (glass and Fluent shells; elsewhere
+    /// the previous window gets the focus).
+    TaskView,
     /// Open or fold Veyron's menu (the dot in the top-left corner).
     ToggleMenu,
     /// Enter or leave the menu's edit mode (opening the menu).
@@ -312,8 +542,13 @@ pub enum Action {
     WallpaperPicker,
     /// Change the wallpaper to a picture (with the wave), for this session.
     SetWallpaper { path: String },
+    /// Apply, cycle, undo or save a rice (`rice apply noir`, `rice undo`).
+    Rice { op: RiceOp },
     /// Show an on-screen notification (`notify Title | optional description`).
     Notify { title: String, body: Option<String> },
+    /// Raise, lower or mute the default audio output and show the volume
+    /// on screen (PipeWire or PulseAudio, `[osd]`).
+    Volume { op: VolumeOp },
     /// Run a shell command.
     Spawn { command: String },
     /// Reload the configuration file.
@@ -499,6 +734,7 @@ impl Action {
             }
             "layout-next" | "next-layout" => without_argument(rest, Action::LayoutNext),
             "scratchpad" | "toggle-scratchpad" => without_argument(rest, Action::ToggleScratchpad),
+            "minimize" | "minimise" => without_argument(rest, Action::Minimize),
             "toggle-fullscreen" | "fullscreen" => without_argument(rest, Action::ToggleFullscreen),
             "toggle-floating" | "floating" => without_argument(rest, Action::ToggleFloating),
             "center" | "center-column" => without_argument(rest, Action::CenterColumn),
@@ -566,9 +802,28 @@ impl Action {
             "theme" => Ok(Action::Theme {
                 op: ThemeOp::parse(rest)?,
             }),
+            "rice" => Ok(Action::Rice {
+                op: RiceOp::parse(rest)?,
+            }),
             "infinite" | "toggle-infinite" | "canvas-mode" => {
                 without_argument(rest, Action::ToggleInfinite)
             }
+            "larry" => Ok(Action::Larry {
+                op: match rest.to_ascii_lowercase().as_str() {
+                    "" | "toggle" => LarryOp::Toggle,
+                    "open" | "show" => LarryOp::Open,
+                    "chat" => LarryOp::Chat,
+                    "close" | "hide" => LarryOp::Close,
+                    "pet" => LarryOp::Pet(PetAcao::Alternar),
+                    "pet guardar" | "pet esconder" => LarryOp::Pet(PetAcao::Guardar),
+                    "pet soltar" | "pet mostrar" => LarryOp::Pet(PetAcao::Soltar),
+                    _ => {
+                        return Err(ActionParseError::new(
+                            "larry takes toggle, open, chat, close or pet [guardar|soltar]",
+                        ))
+                    }
+                },
+            }),
             "zoom" => Ok(Action::Zoom {
                 op: match rest.to_ascii_lowercase().as_str() {
                     "in" | "+" => ZoomOp::In,
@@ -579,6 +834,19 @@ impl Action {
             }),
             "terminal" | "spawn-terminal" => without_argument(rest, Action::Terminal),
             "launcher" | "app-launcher" | "apps" => without_argument(rest, Action::Launcher),
+            "snap-layouts" | "layouts" => without_argument(rest, Action::SnapLayouts),
+            "keys" | "shortcuts" | "cheatsheet" | "cheat-sheet" => {
+                without_argument(rest, Action::Keys)
+            }
+            "clipboard" | "clipboard-history" => without_argument(rest, Action::Clipboard),
+            "welcome" => without_argument(rest, Action::Welcome),
+            "quiet" | "dnd" | "do-not-disturb" => Ok(Action::Quiet {
+                op: QuietOp::parse(rest)?,
+            }),
+            "night-light" | "nightlight" => Ok(Action::NightLight {
+                op: NightLightOp::parse(rest)?,
+            }),
+            "task-view" | "tasks" => without_argument(rest, Action::TaskView),
             "menu" | "toggle-menu" | "dashboard" => without_argument(rest, Action::ToggleMenu),
             "menu-edit" | "edit-menu" => without_argument(rest, Action::EditMenu),
             "orb-menu" | "sphere-menu" => without_argument(rest, Action::OrbMenu),
@@ -604,6 +872,14 @@ impl Action {
                     path: rest.to_string(),
                 })
             }
+            "volume" => Ok(Action::Volume {
+                op: match rest.to_ascii_lowercase().as_str() {
+                    "up" | "+" | "raise" => VolumeOp::Up,
+                    "down" | "-" | "lower" => VolumeOp::Down,
+                    "mute" | "toggle-mute" => VolumeOp::Mute,
+                    _ => return Err(ActionParseError::new("volume takes up, down or mute")),
+                },
+            }),
             "spawn" | "exec" => {
                 if rest.is_empty() {
                     return Err(ActionParseError::new("spawn needs a command"));
@@ -682,6 +958,7 @@ impl fmt::Display for Action {
             Action::Layout { kind } => write!(f, "layout {kind}"),
             Action::LayoutNext => f.write_str("layout next"),
             Action::ToggleScratchpad => f.write_str("scratchpad"),
+            Action::Minimize => f.write_str("minimize"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::ToggleFloating => f.write_str("toggle-floating"),
             Action::CenterColumn => f.write_str("center-column"),
@@ -705,19 +982,29 @@ impl fmt::Display for Action {
             Action::Opacity { delta } => write!(f, "opacity {delta}"),
             Action::Theme { op } => write!(f, "theme {op}"),
             Action::Zoom { op } => write!(f, "zoom {op}"),
+            Action::Larry { op } => write!(f, "larry {op}"),
             Action::ToggleInfinite => f.write_str("infinite"),
             Action::Launcher => f.write_str("launcher"),
+            Action::SnapLayouts => f.write_str("snap-layouts"),
+            Action::Keys => f.write_str("keys"),
+            Action::Clipboard => f.write_str("clipboard"),
+            Action::Welcome => f.write_str("welcome"),
+            Action::Quiet { op } => write!(f, "quiet {op}"),
+            Action::NightLight { op } => write!(f, "night-light {op}"),
+            Action::TaskView => f.write_str("task-view"),
             Action::ToggleMenu => f.write_str("menu"),
             Action::EditMenu => f.write_str("menu-edit"),
             Action::OrbMenu => f.write_str("orb-menu"),
             Action::WallpaperPicker => f.write_str("wallpaper-picker"),
             Action::SetWallpaper { path } => write!(f, "wallpaper {path}"),
+            Action::Rice { op } => write!(f, "rice {op}"),
             Action::Terminal => f.write_str("terminal"),
             Action::Notify { title, body: None } => write!(f, "notify {title}"),
             Action::Notify {
                 title,
                 body: Some(body),
             } => write!(f, "notify {title} | {body}"),
+            Action::Volume { op } => write!(f, "volume {op}"),
             Action::Spawn { command } => write!(f, "spawn {command}"),
             Action::ReloadConfig => f.write_str("reload"),
             Action::Quit => f.write_str("quit"),
@@ -746,12 +1033,68 @@ mod tests {
             Action::Zoom { op: ZoomOp::Reset },
             Action::ToggleInfinite,
             Action::Launcher,
+            Action::SnapLayouts,
+            Action::Keys,
+            Action::Clipboard,
+            Action::Welcome,
+            Action::Quiet {
+                op: QuietOp::Toggle,
+            },
+            Action::Quiet { op: QuietOp::On },
+            Action::Quiet { op: QuietOp::Off },
+            Action::Quiet {
+                op: QuietOp::For { minutes: 30 },
+            },
+            Action::Quiet {
+                op: QuietOp::For { minutes: 120 },
+            },
+            Action::NightLight {
+                op: NightLightOp::Toggle,
+            },
+            Action::NightLight {
+                op: NightLightOp::On,
+            },
+            Action::NightLight {
+                op: NightLightOp::Off,
+            },
+            Action::NightLight {
+                op: NightLightOp::Auto,
+            },
+            Action::TaskView,
             Action::ToggleMenu,
+            Action::Larry {
+                op: LarryOp::Toggle,
+            },
+            Action::Larry { op: LarryOp::Open },
+            Action::Larry { op: LarryOp::Chat },
+            Action::Larry { op: LarryOp::Close },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Alternar),
+            },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Guardar),
+            },
+            Action::Larry {
+                op: LarryOp::Pet(PetAcao::Soltar),
+            },
             Action::EditMenu,
             Action::OrbMenu,
             Action::WallpaperPicker,
             Action::SetWallpaper {
                 path: "~/Imagens/Wallpapers/mar.jpg".to_string(),
+            },
+            Action::Rice {
+                op: RiceOp::Apply {
+                    name: "veyron-noir".to_string(),
+                },
+            },
+            Action::Rice { op: RiceOp::Next },
+            Action::Rice { op: RiceOp::Random },
+            Action::Rice { op: RiceOp::Undo },
+            Action::Rice {
+                op: RiceOp::Save {
+                    name: "Minha praia".to_string(),
+                },
             },
             Action::Notify {
                 title: "Hello".to_string(),
@@ -807,6 +1150,7 @@ mod tests {
             },
             Action::LayoutNext,
             Action::ToggleScratchpad,
+            Action::Minimize,
             Action::ToggleFullscreen,
             Action::ToggleFloating,
             Action::CenterColumn,
@@ -873,6 +1217,9 @@ mod tests {
                 op: ThemeOp::NextDesign,
             },
             Action::Terminal,
+            Action::Volume { op: VolumeOp::Up },
+            Action::Volume { op: VolumeOp::Down },
+            Action::Volume { op: VolumeOp::Mute },
             Action::Spawn {
                 command: "alacritty --class veyron".into(),
             },
@@ -1033,6 +1380,8 @@ mod tests {
             "focus sideways",
             "workspace 0",
             "spawn",
+            "volume",
+            "volume louder",
             "quit now",
             "nope",
         ] {

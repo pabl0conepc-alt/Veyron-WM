@@ -20,6 +20,10 @@ Usage:
   veyronctl theme [--json]        Show the Material You colours
   veyronctl theme <OP>            toggle, dark, light, next, seed <#hex|preset>,
                                   variant <name|next>
+  veyronctl rice list             Show the rices (built in and in ~/.local/share/veyron/rices)
+  veyronctl rice <OP>             apply <name>, next, random, undo, save <name>
+  veyronctl rice export <NAME> [FILE]  Pack a rice as .tar.gz to share
+  veyronctl rice import <FILE>    Add a shared rice
   veyronctl ping                  Check the compositor is alive
   veyronctl reload                Reload the configuration
   veyronctl quit                  Ask the compositor to exit
@@ -75,6 +79,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         "subscribe" if waybar => return watch(&socket, WatchFormat::Waybar),
         "subscribe" => return watch(&socket, WatchFormat::Event),
         _ => {}
+    }
+
+    if words[0] == "rice" && rice_locally(&words[1..])? {
+        return Ok(());
     }
 
     let mut save_session_to = None;
@@ -311,4 +319,53 @@ fn waybar_line(report: &veyron_ipc::StateReport) -> String {
         "class": report.layout,
     })
     .to_string()
+}
+
+/// The `rice` commands that need no compositor: list, export and import.
+/// `Ok(false)` sends the rest (apply, next, random, undo, save) as an action,
+/// so the compositor changes the configuration file it actually reads.
+#[cfg(feature = "rice")]
+fn rice_locally(words: &[String]) -> Result<bool, Box<dyn Error>> {
+    use veyron_core::rice;
+    match words.first().map(String::as_str) {
+        None | Some("list" | "ls") if words.len() <= 1 => {
+            let current = rice::current();
+            for found in rice::list() {
+                let mark = if current.as_deref() == Some(found.slug.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                let origin = if found.builtin { "built in" } else { "yours" };
+                println!("{mark} {:<16} {:<20} {origin}", found.slug, found.name);
+                if !found.description.is_empty() {
+                    println!("    {}", found.description);
+                }
+            }
+            Ok(true)
+        }
+        Some("export") if words.len() == 2 || words.len() == 3 => {
+            let target = words
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let file = rice::export(&words[1], &target)?;
+            println!("{}", file.display());
+            Ok(true)
+        }
+        Some("import") if words.len() == 2 => {
+            let found = rice::import(std::path::Path::new(&words[1]))?;
+            println!("{} ({})", found.name, found.slug);
+            println!("apply it with: veyronctl rice apply {}", found.slug);
+            Ok(true)
+        }
+        Some("export") => Err("usage: veyronctl rice export <NAME> [FILE]".into()),
+        Some("import") => Err("usage: veyronctl rice import <FILE>".into()),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(not(feature = "rice"))]
+fn rice_locally(_words: &[String]) -> Result<bool, Box<dyn Error>> {
+    Err("this build has no rices".into())
 }

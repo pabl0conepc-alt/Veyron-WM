@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Material You, so the app shows (and wears) the real scheme of any seed.
-veyron-core = { workspace = true, features = ["material-you"] }
+veyron-core = { workspace = true, features = ["material-you", "rice"] }
 # Same version the toml crate already pulls in, so nothing is built twice.
 toml_edit = "0.22"
 # Wayland only (no X11) and the software renderer: the lightest Slint build.
@@ -28,6 +28,10 @@ slint = { version = "1.19", default-features = false, features = [
 # makepkg). fontique's `fontconfig-dlopen` loads the library at run time
 # instead; every desktop has it.
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+# Icon previews on the Icons page, decoded as the compositor decodes them
+# (the same versions and features, so nothing is built twice).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+resvg = { version = "0.49", default-features = false }
 
 [build-dependencies]
 slint-build = "1.19"

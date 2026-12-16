@@ -15,3 +15,14 @@ cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- \
     Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf \
     crates/veyron/assets/notify-font.bin
 ```
+
+`widget-font.bin` is a second atlas from the same Inter files for the
+desktop widgets: Inter Regular at 64 px (only the digits and `: . / - – % °`,
+for the big clock) and Inter Medium at 30 px (every character, for values).
+Regenerate it with `--big`:
+
+```sh
+cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- --big \
+    Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf \
+    crates/veyron/assets/widget-font.bin
+```

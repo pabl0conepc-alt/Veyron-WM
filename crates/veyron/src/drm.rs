@@ -114,6 +114,8 @@ pub struct DrmBackend {
     pacing: Pacing,
     /// Whether the session is in the foreground (not switched away).
     active: bool,
+    /// The night light's white point, laid on the screen's gamma table.
+    white: [f32; 3],
     handle: LoopHandle<'static, Veyron>,
     _tokens: Vec<RegistrationToken>,
 }
@@ -130,6 +132,17 @@ impl std::fmt::Debug for DrmBackend {
             .field("pacing", &self.pacing)
             .field("active", &self.active)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for DrmBackend {
+    /// The night light does not outlive the session: the console gets its
+    /// colours back.
+    fn drop(&mut self) {
+        if self.white != [1.0; 3] {
+            self.white = [1.0; 3];
+            self.apply_white_point();
+        }
     }
 }
 
@@ -203,6 +216,7 @@ impl DrmBackend {
             screen: None,
             pacing: Pacing::Idle,
             active: true,
+            white: [1.0; 3],
             handle: handle.clone(),
             _tokens: tokens,
         };
@@ -364,6 +378,45 @@ impl DrmBackend {
     }
 
     /// The session was switched away (another VT) or came back.
+    /// Lay `white` (red, green, blue multipliers, 1 for none) over the
+    /// screen through its gamma table: the night light, free for the GPU.
+    pub fn set_white_point(&mut self, white: [f32; 3]) {
+        self.white = white;
+        self.apply_white_point();
+    }
+
+    fn apply_white_point(&self) {
+        let Some(screen) = self.screen.as_ref().filter(|_| self.active) else {
+            return;
+        };
+        let size = match self.drm.get_crtc(screen.crtc) {
+            Ok(info) => info.gamma_length() as usize,
+            Err(error) => {
+                tracing::warn!(%error, "night light: could not read the display");
+                return;
+            }
+        };
+        if size < 2 {
+            tracing::debug!("night light: the display has no gamma table");
+            return;
+        }
+        let ramp = |scale: f32| -> Vec<u16> {
+            (0..size)
+                .map(|step| {
+                    let level = step as f32 / (size - 1) as f32;
+                    (level * scale * 65535.0).round() as u16
+                })
+                .collect()
+        };
+        let [red, green, blue] = self.white;
+        if let Err(error) = self
+            .drm
+            .set_gamma(screen.crtc, &ramp(red), &ramp(green), &ramp(blue))
+        {
+            tracing::warn!(%error, "night light: the display refused the gamma table");
+        }
+    }
+
     pub fn session_event(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::PauseSession => {
@@ -390,6 +443,11 @@ impl DrmBackend {
                         tracing::warn!(%error, "could not reset the display state");
                     }
                     compositor.reset_buffers();
+                }
+                // Another session may have changed the gamma table too.
+                self.active = true;
+                if self.white != [1.0; 3] {
+                    self.apply_white_point();
                 }
                 self.pacing = Pacing::Idle;
                 self.active = true;

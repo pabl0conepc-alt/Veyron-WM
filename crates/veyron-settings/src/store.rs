@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 use veyron_core::Config;
 
 /// A value the app reads or writes.
@@ -25,7 +25,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    fn from_item(item: &Item) -> Option<Setting> {
+    pub fn from_item(item: &Item) -> Option<Setting> {
         let value = item.as_value()?;
         Some(match value {
             Value::Boolean(b) => Setting::Bool(*b.value()),
@@ -36,7 +36,7 @@ impl Setting {
         })
     }
 
-    fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         match self {
             Setting::Bool(b) => Value::from(*b),
             Setting::Int(i) => Value::from(*i),
@@ -47,7 +47,7 @@ impl Setting {
 }
 
 /// The user's file plus the built-in defaults it falls back to.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
     doc: DocumentMut,
@@ -65,7 +65,7 @@ impl Store {
         Self::from_str(path, &text)
     }
 
-    fn from_str(path: &Path, text: &str) -> Result<Store, String> {
+    pub fn from_str(path: &Path, text: &str) -> Result<Store, String> {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -125,18 +125,9 @@ impl Store {
         let Some((last, tables)) = key.split_last() else {
             return;
         };
-        let mut table = self.doc.as_table_mut();
-        for name in tables {
-            if !table.contains_key(name) {
-                let mut new = Table::new();
-                new.set_implicit(false);
-                table.insert(name, Item::Table(new));
-            }
-            let Some(next) = table.get_mut(name).and_then(Item::as_table_mut) else {
-                return;
-            };
-            table = next;
-        }
+        let Some(table) = self.table_mut(tables) else {
+            return;
+        };
         match table.get_mut(last).and_then(Item::as_value_mut) {
             // Keep the decoration (spacing, trailing comment) of the line.
             Some(existing) => {
@@ -148,6 +139,94 @@ impl Store {
                 table.insert(last, Item::Value(value.to_value()));
             }
         }
+    }
+
+    /// The table at `path`, created (with its parents) when missing.
+    fn table_mut(&mut self, path: &[&str]) -> Option<&mut Table> {
+        let mut table = self.doc.as_table_mut();
+        for name in path {
+            if !table.contains_key(name) {
+                let mut new = Table::new();
+                new.set_implicit(true);
+                table.insert(name, Item::Table(new));
+            }
+            table = table.get_mut(name).and_then(Item::as_table_mut)?;
+        }
+        Some(table)
+    }
+
+    /// Put `item` at `key`, creating its tables.
+    fn set_item(&mut self, key: &[&str], item: Item) {
+        let Some((last, tables)) = key.split_last() else {
+            return;
+        };
+        if let Some(table) = self.table_mut(tables) {
+            table.insert(last, item);
+        }
+    }
+
+    /// The strings at `key` (`startup`, `wallpaper.folders`).
+    pub fn strings(&self, key: &[&str]) -> Vec<String> {
+        if key == ["startup"] {
+            return self.startup();
+        }
+        lookup(self.doc.as_table(), key)
+            .and_then(Item::as_array)
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Replace the strings at `key`; an empty list removes the key.
+    pub fn set_strings(&mut self, key: &[&str], list: &[String]) {
+        if key == ["startup"] {
+            return self.set_startup(list);
+        }
+        let mut array = toml_edit::Array::new();
+        for text in list.iter().map(|text| text.trim()) {
+            if !text.is_empty() {
+                array.push(text);
+            }
+        }
+        if array.is_empty() {
+            self.reset(key);
+        } else {
+            self.set_item(key, Item::Value(Value::Array(array)));
+        }
+    }
+
+    /// The entries of a list of tables (`[[rules]]`), written either way
+    /// TOML allows (`[[rules]]` sections or an array of inline tables).
+    pub fn tables(&self, key: &[&str]) -> Vec<Table> {
+        let tables: Vec<Table> = match lookup(self.doc.as_table(), key) {
+            Some(Item::ArrayOfTables(array)) => array.iter().cloned().collect(),
+            Some(Item::Value(Value::Array(array))) => array
+                .iter()
+                .filter_map(Value::as_inline_table)
+                .map(|inline| inline.clone().into_table())
+                .collect(),
+            _ => Vec::new(),
+        };
+        tables.into_iter().map(expand).collect()
+    }
+
+    /// Replace a list of tables; an empty list removes the key.
+    pub fn set_tables(&mut self, key: &[&str], tables: Vec<Table>) {
+        if tables.is_empty() {
+            self.reset(key);
+            return;
+        }
+        let mut array = ArrayOfTables::new();
+        for mut table in tables {
+            table.set_implicit(false);
+            table.decor_mut().clear();
+            array.push(table);
+        }
+        self.set_item(key, Item::ArrayOfTables(array));
     }
 
     /// Remove `key` from the file, so the default applies again.
@@ -271,6 +350,83 @@ impl Store {
     }
 }
 
+/// Inline tables inside `table` become sub-tables, so fields can be read
+/// and written along one kind of path.
+fn expand(mut table: Table) -> Table {
+    let inline: Vec<String> = table
+        .iter()
+        .filter(|(_, item)| item.as_inline_table().is_some() || item.as_table().is_some())
+        .map(|(key, _)| key.to_string())
+        .collect();
+    for key in inline {
+        let sub = match table.remove(&key) {
+            Some(Item::Value(Value::InlineTable(inline))) => inline.into_table(),
+            Some(Item::Table(sub)) => sub,
+            _ => continue,
+        };
+        let mut sub = expand(sub);
+        sub.set_implicit(false);
+        table.insert(&key, Item::Table(sub));
+    }
+    table
+}
+
+/// The value at `path` inside an entry of a list of tables.
+pub fn field(table: &Table, path: &[&str]) -> Option<Setting> {
+    let (last, parents) = path.split_last()?;
+    let mut table = table;
+    for name in parents {
+        table = table.get(name)?.as_table()?;
+    }
+    table.get(last).and_then(Setting::from_item)
+}
+
+/// Set (or, with `None`, remove) the value at `path` inside an entry;
+/// sub-tables left empty go too.
+pub fn set_field(table: &mut Table, path: &[&str], value: Option<&Setting>) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    if let Some((first, rest)) = parents.split_first() {
+        if !table.contains_key(first) {
+            if value.is_none() {
+                return;
+            }
+            let mut sub = Table::new();
+            sub.set_implicit(false);
+            table.insert(first, Item::Table(sub));
+        }
+        let Some(sub) = table.get_mut(first).and_then(Item::as_table_mut) else {
+            return;
+        };
+        let mut inner_path = rest.to_vec();
+        inner_path.push(last);
+        set_field(sub, &inner_path, value);
+        if sub.is_empty() {
+            table.remove(first);
+        }
+        return;
+    }
+    match value {
+        Some(value) => {
+            table.insert(last, Item::Value(value.to_value()));
+        }
+        None => {
+            table.remove(last);
+        }
+    }
+}
+
+/// A new entry from the inline-table TOML of a catalog template.
+pub fn template(text: &str) -> Table {
+    format!("entry = {text}")
+        .parse::<DocumentMut>()
+        .ok()
+        .and_then(|doc| doc.get("entry")?.as_inline_table().cloned())
+        .map(|inline| expand(inline.into_table()))
+        .unwrap_or_default()
+}
+
 fn lookup<'a>(table: &'a Table, key: &[&str]) -> Option<&'a Item> {
     let (last, tables) = key.split_last()?;
     let mut table = table;
@@ -388,6 +544,57 @@ mod tests {
         assert!(store.text().contains("seed = \"ocean\""), "tables kept");
         store.set_startup(&[]);
         assert!(!store.text().contains("startup"));
+    }
+
+    #[test]
+    fn lists_of_tables_read_both_spellings_and_write_sections() {
+        let mut store = store(
+            "rules = [{ app_id = \"mpv\", floating = true }]\n\n[[profiles]]\nname = \"a\"\nlayout = { gap = 4 }\n",
+        );
+        let rules = store.tables(&["rules"]);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            field(&rules[0], &["app_id"]),
+            Some(Setting::Text("mpv".into()))
+        );
+        let mut profiles = store.tables(&["profiles"]);
+        assert_eq!(
+            field(&profiles[0], &["layout", "gap"]),
+            Some(Setting::Int(4))
+        );
+        set_field(&mut profiles[0], &["layout", "gap"], None);
+        set_field(
+            &mut profiles[0],
+            &["motion", "enabled"],
+            Some(&Setting::Bool(false)),
+        );
+        store.set_tables(&["profiles"], profiles);
+        let mut rules = rules;
+        rules.push(template(
+            r#"{ title = "Picture-in-Picture", floating = true }"#,
+        ));
+        store.set_tables(&["rules"], rules);
+        let text = store.text();
+        assert!(text.contains("[[rules]]"), "{text}");
+        assert!(!text.contains("layout"), "{text}");
+        assert!(text.contains("[profiles.motion]"), "{text}");
+        let config = store.validate().expect("valid");
+        assert_eq!(config.rules.rules().len(), 2);
+        store.set_tables(&["rules"], Vec::new());
+        assert!(!store.text().contains("rules"));
+    }
+
+    #[test]
+    fn string_lists_live_in_their_table() {
+        let mut store = store("[wallpaper]\nimage = \"\"\n");
+        store.set_strings(
+            &["wallpaper", "folders"],
+            &["~/a".into(), " ".into(), "~/b".into()],
+        );
+        assert_eq!(store.strings(&["wallpaper", "folders"]), vec!["~/a", "~/b"]);
+        store.validate().expect("valid");
+        store.set_strings(&["wallpaper", "folders"], &[]);
+        assert!(!store.text().contains("folders"));
     }
 
     #[test]

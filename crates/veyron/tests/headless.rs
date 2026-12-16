@@ -33,7 +33,9 @@ use wayland_client::{
         wl_data_offer::{self, WlDataOffer},
         wl_data_source::{self, WlDataSource},
         wl_keyboard::{self, WlKeyboard},
-        wl_output, wl_registry,
+        wl_output,
+        wl_pointer::{self, WlPointer},
+        wl_registry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
@@ -80,6 +82,18 @@ impl Harness {
     }
 
     fn start_with_config(test: &str, width: i32, height: i32, config: &str) -> Self {
+        Self::start_with_env(test, width, height, config, &[])
+    }
+
+    /// Like [`Self::start_with_config`], with extra environment variables
+    /// for the compositor process.
+    fn start_with_env(
+        test: &str,
+        width: i32,
+        height: i32,
+        config: &str,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Self {
         let unique = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -107,6 +121,7 @@ impl Harness {
             .arg(dir.join("veyron.toml"))
             .env("XDG_RUNTIME_DIR", &dir)
             .env("RUST_LOG", "veyron=warn")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -164,6 +179,17 @@ impl Harness {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Send an action and return the compositor's answer, whatever it is.
+    fn try_action(&self, action: &str) -> Response {
+        veyron_ipc::request(
+            &self.control_socket,
+            &Request::Action {
+                action: action.to_string(),
+            },
+        )
+        .expect("the control socket answers")
     }
 
     fn action(&self, action: &str) {
@@ -243,6 +269,8 @@ struct ClientState {
     keyboard_focus: Option<ObjectId>,
     /// Serial of the last `wl_keyboard.enter`, needed to set a selection.
     keyboard_serial: Option<u32>,
+    /// `wl_pointer.button` events received (presses and releases).
+    pointer_buttons: usize,
     /// `ext_session_lock_v1.locked` arrived.
     locked: bool,
     /// Last `ext_session_lock_surface_v1.configure`: width, height.
@@ -252,6 +280,12 @@ struct ClientState {
     /// Mime types of the current clipboard selection, as `wl_data_device`
     /// last announced it (`None`: no selection was announced yet).
     selection: Option<Vec<String>>,
+    /// The offer behind `selection`, to read it.
+    selection_offer: Option<WlDataOffer>,
+    /// What this client's data source hands over when asked, and how many
+    /// times it was asked.
+    copied_text: String,
+    sends: usize,
     /// Taskbar view (`wlr-foreign-toplevel-management`): handle, title,
     /// activated, closed.
     bar: Vec<BarEntry>,
@@ -476,6 +510,13 @@ impl Client {
             _file: file,
             path,
         }
+    }
+
+    /// Bind the seat's pointer so `wl_pointer.button` events are counted.
+    fn pointer(&mut self) -> WlPointer {
+        let pointer = self.seat.get_pointer(&self.qh, ());
+        self.roundtrip();
+        pointer
     }
 
     /// Bind the seat's keyboard so `wl_keyboard` enter/leave are tracked.
@@ -853,6 +894,21 @@ impl Dispatch<WlKeyboard, ()> for ClientState {
     }
 }
 
+impl Dispatch<WlPointer, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlPointer,
+        event: wl_pointer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button { .. } = event {
+            state.pointer_buttons += 1;
+        }
+    }
+}
+
 impl Dispatch<WlDataDeviceManager, ()> for ClientState {
     fn event(
         _state: &mut Self,
@@ -875,6 +931,7 @@ impl Dispatch<WlDataDevice, ()> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         if let wl_data_device::Event::Selection { id } = event {
+            state.selection_offer = id.clone();
             state.selection = Some(
                 id.and_then(|offer| state.offer_mimes.get(&offer.id()).cloned())
                     .unwrap_or_default(),
@@ -908,13 +965,18 @@ impl Dispatch<WlDataOffer, ()> for ClientState {
 
 impl Dispatch<WlDataSource, ()> for ClientState {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &WlDataSource,
-        _event: wl_data_source::Event,
+        event: wl_data_source::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if let wl_data_source::Event::Send { fd, .. } = event {
+            use std::io::Write;
+            state.sends += 1;
+            let _ = File::from(fd).write_all(state.copied_text.as_bytes());
+        }
     }
 }
 
@@ -1708,6 +1770,57 @@ fn a_panel_exclusive_zone_keeps_tiled_windows_clear_of_it() {
 }
 
 #[test]
+fn hiding_a_layer_window_keeps_the_client_connected() {
+    let mut harness = Harness::start("layer-hide", 1280, 800);
+    let mut client = Client::connect(&harness.wayland_socket);
+    // A panel pinned to the right edge, like a sidebar.
+    let spec = LayerSpec {
+        layer: zwlr_layer_shell_v1::Layer::Overlay,
+        anchor: zwlr_layer_surface_v1::Anchor::Right,
+        size: (300, 400),
+        exclusive_zone: 0,
+        keyboard: zwlr_layer_surface_v1::KeyboardInteractivity::None,
+        namespace: "sidebar",
+    };
+    let panel = client.create_layer(spec);
+
+    // GTK hides a layer-shell window this way: it destroys the role object,
+    // then unmaps the surface with a null buffer, keeping the wl_surface for
+    // the next show. That last commit used to run the layer surface's size
+    // check against the role state already reset by the destruction ("width
+    // 0 requested without setting left and right anchors"), and the client
+    // was disconnected.
+    panel.layer_surface.destroy();
+    panel.surface.attach(None, 0, 0);
+    panel.surface.commit();
+    client.roundtrip();
+
+    // Shown again on the same wl_surface, as GTK does.
+    client.state.layer_configure = None;
+    let again = client.layer_shell.get_layer_surface(
+        &panel.surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "sidebar".to_string(),
+        &client.qh,
+        (),
+    );
+    again.set_anchor(zwlr_layer_surface_v1::Anchor::Right);
+    again.set_size(300, 400);
+    panel.surface.commit();
+    client.wait_for("the reopened layer surface's configure", |state| {
+        state.layer_configure.is_some()
+    });
+    assert_eq!(client.state.layer_configure, Some((300, 400)));
+    let buffer = client.shm_buffer(300, 400);
+    panel.surface.attach(Some(&buffer.buffer), 0, 0);
+    panel.surface.damage(0, 0, 300, 400);
+    panel.surface.commit();
+    client.roundtrip();
+    harness.shutdown();
+}
+
+#[test]
 fn an_exclusive_keyboard_layer_holds_the_keyboard_until_it_closes() {
     let harness = Harness::start("layer-keyboard", 1280, 800);
     let mut client = Client::connect(&harness.wayland_socket);
@@ -1789,6 +1902,72 @@ fn the_clipboard_reaches_the_next_focused_client() {
             .as_ref()
             .is_some_and(|mimes| mimes.iter().any(|mime| mime == "text/plain;charset=utf-8"))
     });
+
+    harness.shutdown();
+}
+
+/// A copy lands in the clipboard history (super+v); picking it there makes
+/// it the clipboard again, served by Veyron after the app that copied it
+/// has gone.
+#[cfg(feature = "orb-shell")]
+#[test]
+fn the_clipboard_history_keeps_a_copy_after_its_app_is_gone() {
+    let mut harness = Harness::start_with_env(
+        "clipboard-history",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n",
+        &[("VEYRON_DEBUG_INPUT", std::ffi::OsStr::new("1"))],
+    );
+    {
+        let mut copier = Client::connect(&harness.wayland_socket);
+        let _keyboard = copier.keyboard();
+        let window = copier.create_toplevel("copier");
+        copier.wait_for("keyboard focus on the copying window", |state| {
+            state.keyboard_focus.as_ref() == Some(&window.surface.id())
+        });
+        let manager = copier.data_device_manager.clone();
+        let device = manager.get_data_device(&copier.seat, &copier.qh, ());
+        let source = manager.create_data_source(&copier.qh, ());
+        source.offer("text/plain;charset=utf-8".to_string());
+        copier.state.copied_text = "pão de queijo".to_string();
+        let serial = copier.state.keyboard_serial.expect("an enter serial");
+        device.set_selection(Some(&source), serial);
+        copier.wait_for("Veyron to read the copy", |state| state.sends > 0);
+        // Let the reading thread finish before the app goes.
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The history: open it and click its first item.
+    harness.action("clipboard");
+    std::thread::sleep(Duration::from_millis(100));
+    let panel_h = 116 + 6 * 60 + 5 * 6 + 34 + 20;
+    let first_item_y = (800 - panel_h) / 2 + 116 + 30;
+    harness.action(&format!("debug-pointer move 640 {first_item_y}"));
+    harness.action("debug-pointer click");
+
+    let mut paster = Client::connect(&harness.wayland_socket);
+    let _keyboard = paster.keyboard();
+    let manager = paster.data_device_manager.clone();
+    let _device = manager.get_data_device(&paster.seat, &paster.qh, ());
+    let window = paster.create_toplevel("paster");
+    paster.wait_for("keyboard focus on the pasting window", |state| {
+        state.keyboard_focus.as_ref() == Some(&window.surface.id())
+    });
+    paster.wait_for("Veyron's copy to be offered", |state| {
+        state
+            .selection
+            .as_ref()
+            .is_some_and(|mimes| mimes.iter().any(|mime| mime == "text/plain;charset=utf-8"))
+    });
+    let offer = paster.state.selection_offer.clone().expect("an offer");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe");
+    offer.receive("text/plain;charset=utf-8".to_string(), writer.as_fd());
+    drop(writer);
+    paster.roundtrip();
+    let mut pasted = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut pasted).expect("read the paste");
+    assert_eq!(pasted, "pão de queijo");
 
     harness.shutdown();
 }
@@ -1889,4 +2068,321 @@ fn the_session_lock_takes_the_screen_and_the_keyboard() {
         state.keyboard_focus.as_ref() == Some(&window.surface.id())
     });
     harness.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// The Larry sidebar
+// ---------------------------------------------------------------------------
+
+/// A stand-in for `larry agente`: answers the subscription with an empty
+/// snapshot and keeps every line it receives.
+#[cfg(feature = "larry")]
+struct FakeAgent {
+    path: PathBuf,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(feature = "larry")]
+impl FakeAgent {
+    fn start(test: &str) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("larry-it-{test}-{unique}.sock"));
+        let listener =
+            std::os::unix::net::UnixListener::bind(&path).expect("bind the fake agent socket");
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let kept = kept.clone();
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("clone the agent stream");
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        if line.contains("\"assinar\"") {
+                            let snapshot = "{\"tipo\":\"estado\",\"nivel\":\"verde\",\
+                                \"vereditos\":[],\"chat\":[],\"pendentes\":[],\
+                                \"modelo\":null,\"ocupado\":false}\n";
+                            let _ = writer.write_all(snapshot.as_bytes());
+                        }
+                        kept.lock().expect("agent lines").push(line);
+                    }
+                });
+            }
+        });
+        Self { path, lines }
+    }
+
+    fn received(&self, wanted: &serde_json::Value) -> bool {
+        self.lines.lock().expect("agent lines").iter().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .as_ref()
+                == Some(wanted)
+        })
+    }
+}
+
+#[cfg(feature = "larry")]
+impl Drop for FakeAgent {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(feature = "larry")]
+fn larry_harness(test: &str, agent: &FakeAgent) -> Harness {
+    Harness::start_with_env(
+        test,
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n",
+        &[
+            ("VEYRON_DEBUG_INPUT", std::ffi::OsStr::new("1")),
+            ("LARRY_SOCKET", agent.path.as_os_str()),
+        ],
+    )
+}
+
+#[cfg(feature = "larry")]
+fn larry_mode(harness: &Harness) -> Option<String> {
+    harness.state().larry
+}
+
+#[cfg(feature = "larry")]
+fn wait_for_larry(harness: &Harness, mode: &str) {
+    harness.wait_for_state(&format!("the sidebar to be {mode}"), |state| {
+        state.larry.as_deref() == Some(mode)
+    });
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn larry_hover_e_clique_fora() {
+    let agent = FakeAgent::start("hover");
+    let mut harness = larry_harness("larry-hover", &agent);
+    assert_eq!(larry_mode(&harness).as_deref(), Some("fechada"));
+
+    // The pointer resting on the handle opens the normal view.
+    harness.action("debug-pointer move 1279 400");
+    wait_for_larry(&harness, "normal");
+    // Let it slide out, then pin it with a click inside.
+    std::thread::sleep(Duration::from_millis(800));
+    harness.action("debug-pointer move 980 400");
+    harness.action("debug-pointer click");
+    harness.action("debug-pointer move 500 400");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        larry_mode(&harness).as_deref(),
+        Some("normal"),
+        "a pinned sidebar stays open with the pointer away"
+    );
+    harness.action("debug-pointer click");
+    wait_for_larry(&harness, "fechada");
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn clique_fora_fecha_e_nao_vaza() {
+    let agent = FakeAgent::start("leak");
+    let mut harness = larry_harness("larry-leak", &agent);
+    let mut app = Client::connect(&harness.wayland_socket);
+    let _pointer = app.pointer();
+    let _window = app.create_toplevel("below");
+    app.wait_for_configure();
+
+    // Opened by a shortcut (pinned): the click that closes it is its own.
+    harness.action("larry open");
+    wait_for_larry(&harness, "normal");
+    std::thread::sleep(Duration::from_millis(800));
+    harness.action("debug-pointer move 300 400");
+    harness.action("debug-pointer click");
+    wait_for_larry(&harness, "fechada");
+    app.roundtrip();
+    std::thread::sleep(Duration::from_millis(100));
+    app.roundtrip();
+    assert_eq!(
+        app.state.pointer_buttons, 0,
+        "the click that closed the pinned sidebar never reached the window"
+    );
+
+    // Opened by hovering: a click outside still reaches the window. A real
+    // pointer crosses the screen on its way to the edge, which re-arms the
+    // hover; the debug pointer jumps, so it moves once first.
+    harness.action("debug-pointer move 600 400");
+    harness.action("debug-pointer move 1279 400");
+    wait_for_larry(&harness, "normal");
+    harness.action("debug-pointer move 300 400");
+    harness.action("debug-pointer click");
+    app.wait_for("the click to reach the window", |state| {
+        state.pointer_buttons >= 2
+    });
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+fn wait_for_pet(harness: &Harness, estado: &str) {
+    harness.wait_for_state(&format!("the pet to be {estado}"), |state| {
+        state.pet.as_deref() == Some(estado)
+    });
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn pet_clique_reclama_e_arrasto() {
+    let agent = FakeAgent::start("pet");
+    let mut harness = larry_harness("larry-pet", &agent);
+    // Let her out again: she lands 30 px from the right edge, on the floor
+    // (no dock here), and walks 40 px/s. The click aims at the middle of
+    // her legs' row ("||----w"), which stays under it for over half a
+    // second whichever way she walks.
+    harness.action("larry pet guardar");
+    wait_for_pet(&harness, "guardada");
+    harness.action("larry pet soltar");
+    let x = 1280.0 - 17.0 * 9.0 - 30.0 + 8.5 * 9.0;
+    let y = 800.0 - 5.0 * 18.0 + 3.5 * 18.0;
+    harness.action(&format!("debug-pointer move {x} {y}"));
+    harness.action("debug-pointer click");
+    wait_for_pet(&harness, "fala");
+
+    // Talking, she stands still: hold her and drag.
+    harness.action("debug-pointer press");
+    harness.action(&format!("debug-pointer move {} {}", x + 30.0, y - 40.0));
+    harness.action(&format!("debug-pointer move {} {}", x + 60.0, y - 80.0));
+    wait_for_pet(&harness, "pendurada");
+    harness.action("debug-pointer release");
+    wait_for_pet(&harness, "voando");
+
+    harness.action("larry pet guardar");
+    wait_for_pet(&harness, "guardada");
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn larry_chat_manda() {
+    let agent = FakeAgent::start("chat");
+    let mut harness = larry_harness("larry-chat", &agent);
+    harness.action("larry chat");
+    wait_for_larry(&harness, "painel");
+    // The agent connects in the background; the message waits for it.
+    harness.action("debug-key text oi");
+    harness.action("debug-key enter");
+    let wanted = serde_json::json!({"tipo": "chat", "texto": "oi"});
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while !agent.received(&wanted) {
+        assert!(
+            Instant::now() < deadline,
+            "the agent never got the chat message: {:?}",
+            agent.lines.lock().expect("agent lines")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.shutdown();
+}
+
+#[cfg(feature = "larry")]
+#[test]
+fn bloqueio_esconde_a_barra() {
+    let agent = FakeAgent::start("lock");
+    let mut harness = larry_harness("larry-lock", &agent);
+    let mut locker = Client::connect(&harness.wayland_socket);
+    let manager = locker
+        .globals
+        .bind::<ExtSessionLockManagerV1, ClientState, ()>(&locker.qh, 1..=1, ())
+        .expect("ext_session_lock_manager_v1");
+    let lock = manager.lock(&locker.qh, ());
+    let surface = locker.compositor.create_surface(&locker.qh, ());
+    let lock_surface = lock.get_lock_surface(&surface, &locker._output, &locker.qh, ());
+    locker.wait_for("the lock surface's configure", |state| {
+        state.lock_configure.is_some()
+    });
+    let (width, height) = locker.state.lock_configure.expect("lock configure");
+    let buffer = locker.shm_buffer(width as i32, height as i32);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.damage(0, 0, width as i32, height as i32);
+    surface.commit();
+    locker.wait_for("the lock to be confirmed", |state| state.locked);
+
+    harness.action("larry chat");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        larry_mode(&harness).as_deref(),
+        Some("fechada"),
+        "the sidebar stays shut behind the lock screen"
+    );
+    assert!(
+        matches!(
+            harness.try_action("debug-key text x"),
+            Response::Error { .. }
+        ),
+        "the sidebar does not take keys while the screen is locked"
+    );
+
+    lock_surface.destroy();
+    lock.unlock_and_destroy();
+    locker.roundtrip();
+    harness.shutdown();
+}
+
+#[test]
+fn the_fluent_taskbar_keeps_tiled_windows_clear_of_the_bottom() {
+    let harness = Harness::start_with_config(
+        "fluent-taskbar",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n\n[shell]\nstyle = \"fluent\"\n",
+    );
+    let mut client = Client::connect(&harness.wayland_socket);
+    let _toplevel = client.create_toplevel("tiled");
+    // No menu bar over the top; the 48 px taskbar along the bottom.
+    let state = harness.wait_for_state("the window to clear the taskbar", |state| {
+        !state.windows.is_empty() && state.windows[0].rect[3] != 776
+    });
+    assert_eq!(state.windows[0].rect, [12, 12, 620, 728]);
+    // The start menu opens and closes by the launcher action without upsetting
+    // the windows.
+    harness.action("launcher");
+    harness.action("launcher");
+    assert_eq!(harness.state().windows[0].rect, [12, 12, 620, 728]);
+    // So do the snap layouts and the task view.
+    harness.action("snap-layouts");
+    harness.action("snap-layouts");
+    harness.action("task-view");
+    harness.action("task-view");
+    // Snapping keeps the window clear of the taskbar too.
+    harness.action("snap right");
+    let state = harness.wait_for_state("the window to snap right", |state| {
+        state.windows[0].rect[0] > 600
+    });
+    assert!(
+        state.windows[0].rect[1] + state.windows[0].rect[3] <= 800 - 48,
+        "{:?}",
+        state.windows[0].rect
+    );
+}
+
+/// Desktop widgets sit under the windows: they reserve nothing and leave
+/// the windows where they would be without them.
+#[test]
+fn desktop_widgets_leave_the_windows_alone() {
+    let harness = Harness::start_with_config(
+        "desktop-widgets",
+        1280,
+        800,
+        "[layout]\nmode = \"scroll\"\n\n\
+         [[desktop.widgets]]\nkind = \"clock\"\n\n\
+         [[desktop.widgets]]\nkind = \"system\"\nx = -40\ny = -40\nstyle = \"solid\"\n\n\
+         [[desktop.widgets]]\nkind = \"note\"\ntext = \"oi\"\nstyle = \"none\"\n",
+    );
+    let mut client = Client::connect(&harness.wayland_socket);
+    let _toplevel = client.create_toplevel("tiled");
+    let state = harness.wait_for_state("the window to map", |state| !state.windows.is_empty());
+    assert_eq!(state.windows[0].rect[1], 12);
+    assert_eq!(state.windows[0].rect[3], 800 - 24);
 }
