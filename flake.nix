@@ -23,7 +23,7 @@
 
       veyron = pkgs.rustPlatform.buildRustPackage {
         pname = "veyron-wm";
-        version = "0.3.0";
+        version = "0.5.0";
         src = self;
 
         cargoLock.lockFile = ./Cargo.lock;
