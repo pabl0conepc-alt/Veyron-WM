@@ -1954,6 +1954,7 @@ mod tests {
         );
         let middle = at(&card, 60, 100);
         assert!(middle.iter().all(|c| *c > 200), "white ▶: {middle:?}");
+        #[cfg(any(feature = "wallpaper", feature = "orb-shell"))]
         if let Some(dir) = std::env::var_os("VEYRON_PREVIEW") {
             let rgba: Vec<u8> = card
                 .data
