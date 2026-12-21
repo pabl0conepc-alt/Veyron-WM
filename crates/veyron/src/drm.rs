@@ -77,6 +77,16 @@ pub struct OutputSpec {
 }
 
 /// The display being driven.
+/// A mode the driven screen offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenMode {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
+    /// The screen's own pick.
+    pub preferred: bool,
+}
+
 struct Screen {
     connector: connector::Handle,
     crtc: crtc::Handle,
@@ -114,6 +124,8 @@ pub struct DrmBackend {
     pacing: Pacing,
     /// Whether the session is in the foreground (not switched away).
     active: bool,
+    /// The night light's white point, laid on the screen's gamma table.
+    white: [f32; 3],
     handle: LoopHandle<'static, Veyron>,
     _tokens: Vec<RegistrationToken>,
 }
@@ -130,6 +142,17 @@ impl std::fmt::Debug for DrmBackend {
             .field("pacing", &self.pacing)
             .field("active", &self.active)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for DrmBackend {
+    /// The night light does not outlive the session: the console gets its
+    /// colours back.
+    fn drop(&mut self) {
+        if self.white != [1.0; 3] {
+            self.white = [1.0; 3];
+            self.apply_white_point();
+        }
     }
 }
 
@@ -203,6 +226,7 @@ impl DrmBackend {
             screen: None,
             pacing: Pacing::Idle,
             active: true,
+            white: [1.0; 3],
             handle: handle.clone(),
             _tokens: tokens,
         };
@@ -364,6 +388,45 @@ impl DrmBackend {
     }
 
     /// The session was switched away (another VT) or came back.
+    /// Lay `white` (red, green, blue multipliers, 1 for none) over the
+    /// screen through its gamma table: the night light, free for the GPU.
+    pub fn set_white_point(&mut self, white: [f32; 3]) {
+        self.white = white;
+        self.apply_white_point();
+    }
+
+    fn apply_white_point(&self) {
+        let Some(screen) = self.screen.as_ref().filter(|_| self.active) else {
+            return;
+        };
+        let size = match self.drm.get_crtc(screen.crtc) {
+            Ok(info) => info.gamma_length() as usize,
+            Err(error) => {
+                tracing::warn!(%error, "night light: could not read the display");
+                return;
+            }
+        };
+        if size < 2 {
+            tracing::debug!("night light: the display has no gamma table");
+            return;
+        }
+        let ramp = |scale: f32| -> Vec<u16> {
+            (0..size)
+                .map(|step| {
+                    let level = step as f32 / (size - 1) as f32;
+                    (level * scale * 65535.0).round() as u16
+                })
+                .collect()
+        };
+        let [red, green, blue] = self.white;
+        if let Err(error) = self
+            .drm
+            .set_gamma(screen.crtc, &ramp(red), &ramp(green), &ramp(blue))
+        {
+            tracing::warn!(%error, "night light: the display refused the gamma table");
+        }
+    }
+
     pub fn session_event(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::PauseSession => {
@@ -390,6 +453,11 @@ impl DrmBackend {
                         tracing::warn!(%error, "could not reset the display state");
                     }
                     compositor.reset_buffers();
+                }
+                // Another session may have changed the gamma table too.
+                self.active = true;
+                if self.white != [1.0; 3] {
+                    self.apply_white_point();
                 }
                 self.pacing = Pacing::Idle;
                 self.active = true;
@@ -420,6 +488,61 @@ impl DrmBackend {
         for device in &mut self.devices {
             configure_device(device, config);
         }
+    }
+
+    /// The modes the driven screen offers, each size and refresh once, in
+    /// the kernel's order (largest first).
+    pub fn modes(&self) -> Vec<ScreenMode> {
+        let Some(screen) = &self.screen else {
+            return Vec::new();
+        };
+        let Ok(info) = self.drm.get_connector(screen.connector, false) else {
+            return Vec::new();
+        };
+        let mut modes: Vec<ScreenMode> = Vec::new();
+        for mode in info.modes() {
+            let size = OutputMode::from(*mode);
+            let entry = ScreenMode {
+                width: size.size.w,
+                height: size.size.h,
+                refresh_mhz: size.refresh,
+                preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            };
+            match modes.iter_mut().find(|known| {
+                (known.width, known.height, known.refresh_mhz)
+                    == (entry.width, entry.height, entry.refresh_mhz)
+            }) {
+                Some(known) => known.preferred |= entry.preferred,
+                None => modes.push(entry),
+            }
+        }
+        modes
+    }
+
+    /// Drive the screen at `wanted` (size and refresh, from [`Self::modes`]).
+    /// The swapchain is dropped: the caller relays out for the new size and
+    /// calls [`Self::attach_output`].
+    pub fn switch_mode(&mut self, wanted: ScreenMode) -> Result<OutputSpec> {
+        let screen = self.screen.as_mut().ok_or("no display")?;
+        let info = self.drm.get_connector(screen.connector, false)?;
+        let mode = info
+            .modes()
+            .iter()
+            .copied()
+            .filter(|mode| {
+                let size = OutputMode::from(*mode);
+                (size.size.w, size.size.h, size.refresh)
+                    == (wanted.width, wanted.height, wanted.refresh_mhz)
+            })
+            // The screen's own timing when it has one at that rate.
+            .max_by_key(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .ok_or("the screen does not offer that mode")?;
+        // The old swapchain holds the CRTC; it goes before the new one comes.
+        screen.compositor = None;
+        screen.mode = mode;
+        screen.spec.mode = OutputMode::from(mode);
+        self.pacing = Pacing::Idle;
+        Ok(screen.spec.clone())
     }
 
     /// A DRM device changed (usually a display was plugged or unplugged).

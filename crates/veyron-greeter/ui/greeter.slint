@@ -1,0 +1,275 @@
+// The login screen: the clock, the person and their password, the session
+// and the power buttons, over the background. Inter is the settings app's
+// own copy, so everything Veyron draws looks the same.
+
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import "../../veyron-settings/ui/fonts/Inter-VariableFont.ttf";
+
+export struct Theme {
+    background: color,
+    surface: color,
+    surface-high: color,
+    primary: color,
+    on-primary: color,
+    on-surface: color,
+    on-surface-variant: color,
+    outline: color,
+    error: color,
+}
+
+export struct Labels {
+    login: string,
+    logging-in: string,
+    session: string,
+    suspend: string,
+    reboot: string,
+    poweroff: string,
+    confirm: string,
+}
+
+export struct Person {
+    shown: string,
+    initial: string,
+    avatar: image,
+    has-avatar: bool,
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    in property <Theme> theme;
+    callback clicked();
+    height: 44px;
+    min-width: label.preferred-width + 36px;
+    border-radius: 22px;
+    background: !root.enabled ? root.theme.surface-high
+        : root.filled ? (touch.has-hover ? root.theme.primary.brighter(10%) : root.theme.primary)
+        : (touch.has-hover ? root.theme.surface-high : root.theme.surface.transparentize(25%));
+    animate background { duration: 120ms; }
+    label := Text {
+        text: root.text;
+        color: root.filled && root.enabled ? root.theme.on-primary : root.theme.on-surface;
+        font-size: 15px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component Greeter inherits Window {
+    in property <Theme> theme;
+    in property <Labels> labels;
+    in property <bool> has-background;
+    in property <image> background-image;
+    in property <string> clock;
+    in property <string> date;
+    in property <[Person]> people;
+    in-out property <int> person: 0;
+    // The people's names, for the list when there are several.
+    in property <[string]> people-names;
+    in property <[string]> sessions;
+    in-out property <int> session: 0;
+    // The field's hint: "Password", or a question the system asked.
+    in property <string> prompt;
+    in property <bool> secret: true;
+    // The field answers a question the system asked after the password.
+    in-out property <bool> asking;
+    in property <string> message;
+    in property <bool> message-bad;
+    in property <bool> busy;
+    // Bumped to empty the field and put the cursor back in it.
+    in property <int> clear-token;
+    callback submit(string);
+    callback person-changed(int);
+    callback session-changed(int);
+    // 0 suspend, 1 reboot, 2 power off.
+    callback power(int);
+    // The button waiting for a second click to confirm, or -1.
+    in property <int> armed: -1;
+
+    title: "Veyron";
+    background: root.theme.background;
+    default-font-family: "Inter";
+    forward-focus: field;
+
+    changed clear-token => {
+        field.text = "";
+        field.focus();
+    }
+
+    // Behind everything: the picture, dimmed, or the theme's own glow.
+    if root.has-background: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.background-image;
+        image-fit: cover;
+    }
+    if root.has-background: Rectangle {
+        background: #000000.transparentize(45%);
+    }
+    if !root.has-background: Rectangle {
+        background: @radial-gradient(circle, root.theme.primary.transparentize(78%) 0%, root.theme.background 70%);
+    }
+
+    // The clock, the date, then the person and the password, as one
+    // column a little above the middle.
+    column := VerticalLayout {
+        width: min(420px, root.width - 32px);
+        x: (root.width - self.width) / 2;
+        height: self.preferred-height;
+        y: max(16px, (root.height - self.preferred-height) / 2 - 24px);
+        spacing: 0px;
+        Text {
+            text: root.clock;
+            font-size: min(root.height * 0.15, 120px);
+            font-weight: 300;
+            horizontal-alignment: center;
+            color: root.has-background ? #ffffff : root.theme.on-surface;
+        }
+        Text {
+            text: root.date;
+            font-size: 19px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            color: root.has-background ? #ffffffd0 : root.theme.on-surface-variant;
+        }
+        Rectangle {
+            height: 28px;
+        }
+
+    card := Rectangle {
+        height: content.preferred-height;
+        border-radius: 28px;
+        background: root.theme.surface.transparentize(8%);
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000060;
+
+        content := VerticalLayout {
+            padding: 28px;
+            padding-top: 30px;
+            spacing: 14px;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 96px;
+                    height: 96px;
+                    border-radius: 48px;
+                    clip: true;
+                    background: root.theme.primary;
+                    if root.people.length > 0 && root.people[root.person].has-avatar: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.people[root.person].avatar;
+                        image-fit: cover;
+                    }
+                    if root.people.length > 0 && !root.people[root.person].has-avatar: Text {
+                        text: root.people[root.person].initial;
+                        font-size: 40px;
+                        font-weight: 700;
+                        color: root.theme.on-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // One person: their name; more: a list to pick from.
+            if root.people.length == 1: Text {
+                text: root.people[0].shown;
+                font-size: 22px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                color: root.theme.on-surface;
+            }
+            if root.people.length > 1: ComboBox {
+                model: root.people-names;
+                current-index <=> root.person;
+                selected => { root.person-changed(self.current-index); }
+            }
+
+            field := LineEdit {
+                height: 44px;
+                font-size: 16px;
+                placeholder-text: root.prompt;
+                input-type: root.secret ? InputType.password : InputType.text;
+                enabled: !root.busy;
+                accepted(text) => {
+                    if (!root.busy) {
+                        root.submit(text);
+                    }
+                }
+            }
+
+            if root.message != "": Text {
+                text: root.message;
+                font-size: 14px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                color: root.message-bad ? root.theme.error : root.theme.on-surface-variant;
+            }
+
+            Pill {
+                text: root.busy ? root.labels.logging-in : root.labels.login;
+                filled: true;
+                enabled: !root.busy;
+                theme: root.theme;
+                clicked => { root.submit(field.text); }
+            }
+        }
+    }
+
+    }
+
+    // The session at the left, suspend, restart and power off at the right.
+    HorizontalLayout {
+        x: 24px;
+        width: root.width - 48px;
+        y: root.height - self.height - 24px;
+        height: 44px;
+        spacing: 10px;
+        if root.sessions.length > 0 && root.width > 760px: Text {
+            text: root.labels.session;
+            font-size: 14px;
+            vertical-alignment: center;
+            color: root.has-background ? #ffffffd0 : root.theme.on-surface-variant;
+        }
+        if root.sessions.length > 0: ComboBox {
+            width: 220px;
+            model: root.sessions;
+            current-index <=> root.session;
+            enabled: !root.busy;
+            selected => { root.session-changed(self.current-index); }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Pill {
+            text: root.labels.suspend;
+            theme: root.theme;
+            clicked => { root.power(0); }
+        }
+        Pill {
+            text: root.armed == 1 ? root.labels.confirm : root.labels.reboot;
+            filled: root.armed == 1;
+            theme: root.theme;
+            clicked => { root.power(1); }
+        }
+        Pill {
+            text: root.armed == 2 ? root.labels.confirm : root.labels.poweroff;
+            filled: root.armed == 2;
+            theme: root.theme;
+            clicked => { root.power(2); }
+        }
+    }
+}

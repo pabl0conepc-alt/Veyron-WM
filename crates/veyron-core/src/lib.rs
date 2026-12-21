@@ -24,6 +24,7 @@ pub mod bsp;
 pub mod camera;
 pub mod canvas;
 pub mod config;
+pub mod describe;
 pub mod geometry;
 pub mod gesture;
 pub mod groups;
@@ -31,10 +32,14 @@ pub mod hotcorner;
 pub mod input;
 pub mod launcher;
 pub mod layout;
+pub mod logo;
 pub mod motion;
+pub mod orbit;
 #[cfg(feature = "overview")]
 pub mod overview;
 pub mod profiles;
+#[cfg(feature = "rice")]
+pub mod rice;
 pub mod rules;
 #[cfg(feature = "session")]
 pub mod session;
@@ -45,11 +50,16 @@ pub mod tiling;
 pub mod window;
 pub mod wm;
 
-pub use action::{Action, ActionParseError, Direction, ResizeAxis, ThemeOp, ZoomOp};
+pub use action::{
+    Action, ActionParseError, Direction, LarryOp, NightLightOp, PetAcao, QuietOp, ResizeAxis,
+    RiceOp, ThemeOp, VolumeOp, ZoomOp,
+};
 pub use camera::Camera;
 pub use config::{
-    Behavior, Binding, Config, ConfigError, CustomWidget, MenuConfig, MenuMode, Modifiers,
-    OrbConfig, OrbItem, WallpaperConfig, WorkspacePreset,
+    kelvin_to_rgb, AudioBackend, Behavior, Binding, Config, ConfigError, ConfigWarning,
+    CustomWidget, DesktopConfig, DesktopWidget, MenuConfig, MenuMode, Modifiers, NightLightConfig,
+    OrbConfig, OrbItem, OsdConfig, OsdStyle, ShellConfig, ShellStyle, SphereStyle, TaskbarAlign,
+    WallpaperConfig, WidgetKind, WidgetStyle, WorkspacePreset, WALLPAPER_SHADERS,
 };
 pub use geometry::{Insets, Point, Rect, ResizeEdges, Size};
 pub use gesture::SwipeTracker;

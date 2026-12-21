@@ -22,9 +22,11 @@
 //! sleeps), and stops while a window is in fullscreen.
 
 mod dashboard;
-mod icons;
+pub(super) mod feeds;
+pub(super) use dashboard::media_glyph;
+pub(super) mod icons;
 mod lamp;
-mod launcher;
+pub(super) mod launcher;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -91,6 +93,10 @@ const SECOND_WIDTH: i32 = 250;
 const PADDING: i32 = 14;
 /// Leaving a panel closes it after this long (moving back keeps it).
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
+/// The pointer this close to the top edge brings hidden pieces down...
+const REVEAL_EDGE: f64 = 2.0;
+/// ...and they slide away again this long after it leaves them.
+const REVEAL_LEAVE: Duration = Duration::from_millis(400);
 /// A second click within this time confirms restart, shut down,
 /// hibernate and leaving.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
@@ -155,11 +161,12 @@ fn panel_spring(open: bool) -> &'static SpringConfig {
 }
 
 /// The power panel, in the order of the specification.
-const POWER: [MenuAction; 4] = [
+const POWER: [MenuAction; 5] = [
     MenuAction::PowerOff,
     MenuAction::Reboot,
     MenuAction::Hibernate,
     MenuAction::Lock,
+    MenuAction::Shortcuts,
 ];
 
 /// What a pointer press did.
@@ -190,6 +197,8 @@ enum Held {
     Power(Option<MenuAction>),
     Pill,
     Launcher,
+    /// A media button of the dashboard.
+    Dash(Option<feeds::Control>),
 }
 
 /// A panel that grows out of something and folds back into it.
@@ -420,6 +429,14 @@ pub struct Orb {
     /// up and out) unless a shortcut opened the launcher or the second menu.
     veil: Spring,
     launcher_leave: Option<Instant>,
+    /// `[menu] autohide`: the pieces slide away from windows.
+    autohide: bool,
+    /// A window touches the pieces' place.
+    covered: bool,
+    /// The pointer brought the hidden pieces down; they leave again
+    /// `REVEAL_LEAVE` after it goes.
+    reveal: bool,
+    reveal_leave: Option<Instant>,
 }
 
 impl Default for Orb {
@@ -470,6 +487,10 @@ impl Default for Orb {
             dash_since: None,
             veil: Spring::new(100.0),
             launcher_leave: None,
+            autohide: true,
+            covered: false,
+            reveal: false,
+            reveal_leave: None,
         }
     }
 }
@@ -478,12 +499,16 @@ impl Orb {
     /// Apply `[menu]`. Returns the configuration the hosted [`Menu`] gets:
     /// the sphere decides when its bars open, so it never stays open.
     pub fn configure(&mut self, config: &MenuConfig) -> MenuConfig {
+        self.autohide = config.autohide;
         if config.orb != self.config {
             self.config = config.orb.clone();
             self.dashboard.set_cards([
                 self.config.clock_card,
                 self.config.meters_card,
                 self.config.system_card,
+                self.config.media_card,
+                self.config.calendar_card,
+                self.config.weather_card,
             ]);
             self.dash.dirty = true;
             self.sphere_dirty = true;
@@ -512,6 +537,11 @@ impl Orb {
 
     fn expanded(&self) -> bool {
         self.mode == MenuMode::Normal
+    }
+
+    /// The icon theme changed: the launcher reads its icons again.
+    pub fn reload_icons(&mut self) {
+        self.launcher.reload_icons();
     }
 
     pub fn restyle(&mut self, palette: &Palette) {
@@ -631,10 +661,17 @@ impl Orb {
         self.dash.dirty = true;
     }
 
+    /// The media button under `point`, in screen coordinates.
+    fn control_at(&self, point: Point<f64, Logical>) -> Option<feeds::Control> {
+        let (x, y, _, _) = self.dash_rect();
+        self.dashboard
+            .control_at(point.x - x + f64::from(FILLET), point.y - y)
+    }
+
     fn dash_rect(&self) -> (f64, f64, f64, f64) {
         let width = self.dashboard.width();
         let x = (f64::from(self.output.0) - f64::from(width)) / 2.0;
-        (x, 0.0, f64::from(width), f64::from(dashboard::HEIGHT))
+        (x, 0.0, f64::from(width), f64::from(self.dashboard.height()))
     }
 
     /// Whether the sphere may sway at all.
@@ -764,7 +801,47 @@ impl Orb {
     }
 
     fn pieces_down(&self) -> bool {
-        self.expanded() && self.expand_progress() > 0.9
+        self.showing() && self.expand_progress() > 0.9
+    }
+
+    /// Whether the pieces along the top edge are down (or coming down).
+    /// Expanded, they stay unless a window touches them; compact (or with a
+    /// window under them), only the pointer at the top edge brings them.
+    /// An open panel keeps them down.
+    fn showing(&self) -> bool {
+        let wanted = self.reveal || self.power.open || self.dash.open;
+        match self.mode {
+            MenuMode::Off => false,
+            MenuMode::Normal => !(self.autohide && self.covered) || wanted,
+            MenuMode::Compact => self.autohide && wanted,
+        }
+    }
+
+    /// The windows on screen (logical rectangles): whether one touches the
+    /// place of a piece.
+    pub fn set_windows(&mut self, windows: impl IntoIterator<Item = (f64, f64, f64, f64)>) {
+        let pieces = [self.left_rect(), self.center_rect(), self.clock_rect()];
+        self.covered = windows.into_iter().any(|(x, y, w, h)| {
+            pieces.iter().any(|&(px, py, pw, ph)| {
+                x < px + pw && x + w > px && y < py + ph + 2.0 && y + h > py
+            })
+        });
+    }
+
+    /// Where the pointer at the top edge brings the pieces down: along the
+    /// top edge, over any of them.
+    fn at_reveal_edge(&self, point: Point<f64, Logical>) -> bool {
+        point.y <= REVEAL_EDGE
+            && [self.left_rect(), self.center_rect(), self.clock_rect()]
+                .iter()
+                .any(|&(x, _, w, _)| point.x >= x && point.x <= x + w)
+    }
+
+    fn on_pieces(&self, point: Point<f64, Logical>) -> bool {
+        self.expand_progress() > 0.3
+            && [self.left_rect(), self.center_rect(), self.clock_rect()]
+                .iter()
+                .any(|&rect| inside(point, rect))
     }
 
     fn second_row_at(&self, point: Point<f64, Logical>) -> Option<usize> {
@@ -796,7 +873,7 @@ impl Orb {
     }
 
     fn springs_moving(&self) -> bool {
-        let target = if self.expanded() { 100.0 } else { 0.0 };
+        let target = if self.showing() { 100.0 } else { 0.0 };
         let pressing = matches!(self.held, Some(Held::Sphere { .. }));
         !self.expand.is_settled(target, &OPEN)
             || !self.veil.is_settled(self.veil_target(), &OPEN)
@@ -866,7 +943,15 @@ impl Orb {
             }
         }
 
-        let target = if self.expanded() { 100.0 } else { 0.0 };
+        // The pointer left the pieces it brought down: they go again.
+        if let Some(at) = self.reveal_leave {
+            if now.duration_since(at) >= REVEAL_LEAVE {
+                self.reveal_leave = None;
+                self.reveal = false;
+                redraw = true;
+            }
+        }
+        let target = if self.showing() { 100.0 } else { 0.0 };
         if !self.expand.is_settled(target, &OPEN) {
             self.expand.step(target, dt, &OPEN);
             if self.expand.is_settled(target, &OPEN) {
@@ -935,7 +1020,7 @@ impl Orb {
                 }
             }
         }
-        if !self.expanded() {
+        if !self.expanded() && !self.reveal {
             self.dash.open = false;
         }
         // The dashboard: open, its rings follow the readings.
@@ -977,7 +1062,7 @@ impl Orb {
         }
 
         // The clock changes once a minute.
-        if self.expanded() || self.power.open {
+        if self.showing() || self.power.open {
             let minute = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs() / 60);
@@ -1020,7 +1105,7 @@ impl Orb {
             self.redraw_power();
             redraw = true;
         }
-        if self.pills_dirty && (self.expanded() || self.expand_progress() > 0.0) {
+        if self.pills_dirty && (self.showing() || self.expand_progress() > 0.0) {
             self.redraw_pills();
             redraw = true;
         }
@@ -1089,6 +1174,9 @@ impl Orb {
         {
             sooner(LEAVE_DELAY.saturating_sub(now.duration_since(at)));
         }
+        if let Some(at) = self.reveal_leave {
+            sooner(REVEAL_LEAVE.saturating_sub(now.duration_since(at)));
+        }
         for since in [self.corner_since, self.power_since, self.dash_since]
             .into_iter()
             .flatten()
@@ -1101,7 +1189,7 @@ impl Orb {
         if self.dash.open {
             sooner(self.dashboard.next_wake(now));
         }
-        if self.expanded() || self.power.open {
+        if self.showing() || self.power.open {
             let seconds = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs() % 60);
@@ -1156,6 +1244,25 @@ impl Orb {
             return true;
         }
         let mut redraw = self.launcher.pointer_moved(point, now);
+
+        // Hidden pieces come down while the pointer is at the top edge
+        // over them, and stay while it is on them or on an open panel.
+        if self.autohide && self.mode != MenuMode::Off {
+            let near = self.at_reveal_edge(point)
+                || (self.reveal
+                    && (self.on_pieces(point)
+                        || (self.power.open && inside(point, self.power_rect()))
+                        || (self.dash.open && inside(point, self.dash_rect()))));
+            if near {
+                self.reveal_leave = None;
+                if !self.reveal {
+                    self.reveal = true;
+                    redraw = true;
+                }
+            } else if self.reveal && self.reveal_leave.is_none() {
+                self.reveal_leave = Some(now);
+            }
+        }
 
         // Over the sphere it swells; near it, it wakes the sway.
         let over = self.on_sphere(point, now);
@@ -1275,6 +1382,10 @@ impl Orb {
             self.held = Some(Held::Power(self.power_action_at(point)));
             return OrbPress::Taken;
         }
+        if self.dash.open && self.dash.progress() > 0.5 && inside(point, self.dash_rect()) {
+            self.held = Some(Held::Dash(self.control_at(point)));
+            return OrbPress::Taken;
+        }
         if self.pieces_down()
             && [self.center_rect(), self.clock_rect(), self.left_rect()]
                 .into_iter()
@@ -1348,6 +1459,14 @@ impl Orb {
                 Some(OrbOutput::Power(action))
             }
             Held::Launcher => self.launcher.release(point, now).map(OrbOutput::Launch),
+            Held::Dash(Some(control)) => {
+                if self.control_at(point) == Some(control) {
+                    self.dashboard.feeds.control(control);
+                    self.dash.dirty = true;
+                }
+                None
+            }
+            Held::Dash(None) => None,
             Held::Second(None) | Held::Power(None) | Held::Pill => None,
         }
     }
@@ -1424,7 +1543,7 @@ impl Orb {
         if d > 0.01 && self.expand_progress() > 0.01 {
             let (x, _, w, _) = self.dash_rect();
             let from_w = f64::from(CENTER_WIDTH) / w;
-            let from_h = f64::from(PILL_HEIGHT) / f64::from(dashboard::HEIGHT);
+            let from_h = f64::from(PILL_HEIGHT) / f64::from(self.dashboard.height());
             let grow = |from: f64| from + (1.0 - from) * d;
             push(
                 &mut elements,
@@ -1514,11 +1633,27 @@ impl Orb {
         let minor = (radius * radius / major).max(radius * 0.55);
         let c = f64::from(side) / 2.0;
         let (cx, cy) = (c + ox + sx / 2.0, c + oy + sy / 2.0);
-        let (lit, shade) = (colors.accent, colors.dot);
+        let style = self.config.style;
+        let role = |name: &str, fallback: [f32; 4]| {
+            self.palette
+                .as_ref()
+                .and_then(|palette| palette.rgba(name))
+                .unwrap_or(fallback)
+        };
+        let tones = Tones {
+            lit: colors.accent,
+            shade: colors.dot,
+            second: role("tertiary", [0.94, 0.72, 0.78, 1.0]),
+            third: role("secondary", [0.8, 0.76, 0.86, 1.0]),
+        };
+        // The flat disc keeps a faint halo of its own; the others glow only
+        // under the pointer.
         // The accent glow: full while the second menu is open, a hint
         // under the pointer.
         let glow_strength = if self.second.open {
             1.0
+        } else if self.config.style == veyron_core::SphereStyle::Flat {
+            0.3 + 0.45 * self.swell.position() / 100.0
         } else {
             0.45 * self.swell.position() / 100.0
         };
@@ -1556,18 +1691,14 @@ impl Orb {
                 let (u, v) = (a * ux - b * uy, a * uy + b * ux);
                 let z = (1.0 - u * u - v * v).max(0.0).sqrt();
                 let diffuse = (u * light.0 + v * light.1 + z * light.2).max(0.0);
-                // Accent where the light falls, container in the shade.
-                let t = (diffuse * diffuse * 0.85).min(1.0);
-                // A broad, soft sheen instead of a hard plastic glint.
-                let sheen = diffuse.powi(10) * 0.22;
-                // The edge darkens a little, so the ball reads round.
-                let edge = 1.0 - 0.18 * ((normalized - 0.78).max(0.0) / 0.22);
-                let mut color = [0.0f32; 4];
-                for (i, channel) in color.iter_mut().take(3).enumerate() {
-                    let mixed = f64::from(shade[i]) + (f64::from(lit[i]) - f64::from(shade[i])) * t;
-                    *channel = ((mixed * edge) + sheen).min(1.0) as f32;
-                }
-                color[3] = 1.0;
+                let surface = Surface {
+                    u,
+                    v,
+                    z,
+                    diffuse,
+                    normalized,
+                };
+                let color = sphere_color(style, &surface, &tones);
                 canvas.blend(x, y, color, (0.5 - distance).clamp(0.0, 1.0) as f32);
             }
         }
@@ -1870,7 +2001,7 @@ impl Orb {
 }
 
 /// "seg" → "Seg".
-fn capitalize(word: &str) -> String {
+pub(super) fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -1945,6 +2076,21 @@ fn power_icon(canvas: &mut Canvas, action: MenuAction, cx: f32, cy: f32, color: 
             let inner = (px - (cx + 4.0)).hypot(py - (cy - 3.0)) - 6.0;
             0.5 - outer.max(-inner)
         }),
+        MenuAction::Shortcuts => fill_in(canvas, near, color, |px, py| {
+            // A keyboard: a rounded outline, two rows of keys, a space bar.
+            let frame = rounded_rect(px, py, cx - 8.5, cy - 6.0, cx + 8.5, cy + 6.0, 2.5).abs()
+                - stroke / 2.0;
+            let mut keys = f32::MAX;
+            for row in 0..2 {
+                for column in 0..4 {
+                    let kx = cx - 4.8 + column as f32 * 3.2;
+                    let ky = cy - 2.6 + row as f32 * 2.8;
+                    keys = keys.min((px - kx).hypot(py - ky) - 0.9);
+                }
+            }
+            let space = segment(px, py, (cx - 3.5, cy + 3.2), (cx + 3.5, cy + 3.2));
+            0.5 - frame.min(keys).min(space)
+        }),
         _ => fill_in(canvas, near, color, |px, py| {
             // Lock: a rounded body and a shackle above it.
             let body = rounded_rect(px, py, cx - 6.5, cy - 1.0, cx + 6.5, cy + 7.5, 2.5);
@@ -1976,7 +2122,7 @@ pub(super) fn upload(buffer: &mut MemoryRenderBuffer, size: &mut (i32, i32), can
 }
 
 /// A picture at `location`, faded to `alpha` and scaled around `origin`.
-fn push(
+pub(super) fn push(
     elements: &mut Vec<ZoomElement>,
     renderer: &mut GlesRenderer,
     buffer: &MemoryRenderBuffer,
@@ -2043,6 +2189,128 @@ pub(super) fn fill_in(
             if amount > 0.0 {
                 canvas.blend(x, y, color, amount);
             }
+        }
+    }
+}
+
+/// Where a pixel sits on the sphere: the surface normal (`u`, `v`, `z`),
+/// how much light falls there and how far from the centre it is (0 to 1).
+struct Surface {
+    u: f64,
+    v: f64,
+    z: f64,
+    diffuse: f64,
+    normalized: f64,
+}
+
+/// The theme colours a sphere is made of.
+struct Tones {
+    lit: [f32; 4],
+    shade: [f32; 4],
+    second: [f32; 4],
+    third: [f32; 4],
+}
+
+fn lerp(a: [f32; 4], b: [f32; 4], t: f64) -> [f64; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t)
+}
+
+/// A stronger version of a (pastel) theme colour: pushed away from its own
+/// grey by `amount` and brought to a middle lightness.
+fn vivid(color: [f32; 4], amount: f64, lightness: f64) -> [f32; 4] {
+    let rgb = [0, 1, 2].map(|i| f64::from(color[i]));
+    let grey = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    let scale = lightness / grey.max(0.05);
+    let mut out = [0.0f32; 4];
+    for i in 0..3 {
+        let pushed = grey + (rgb[i] - grey) * amount;
+        out[i] = (pushed * scale).clamp(0.0, 1.0) as f32;
+    }
+    out[3] = 1.0;
+    out
+}
+
+fn opaque(rgb: [f64; 3]) -> [f32; 4] {
+    [
+        rgb[0].clamp(0.0, 1.0) as f32,
+        rgb[1].clamp(0.0, 1.0) as f32,
+        rgb[2].clamp(0.0, 1.0) as f32,
+        1.0,
+    ]
+}
+
+/// The colour of one point of the sphere's surface.
+fn sphere_color(style: veyron_core::SphereStyle, s: &Surface, tones: &Tones) -> [f32; 4] {
+    use veyron_core::SphereStyle;
+    match style {
+        SphereStyle::Siri => {
+            // Veyron's mark; its picture has y up.
+            let [r, g, b] = veyron_core::logo::orb_at(s.u as f32, -s.v as f32);
+            [r, g, b, 1.0]
+        }
+        SphereStyle::Classic => {
+            // Accent where the light falls, container in the shade, a broad
+            // soft sheen and an edge that darkens a little.
+            let t = (s.diffuse * s.diffuse * 0.85).min(1.0);
+            let sheen = s.diffuse.powi(10) * 0.22;
+            let edge = 1.0 - 0.18 * ((s.normalized - 0.78).max(0.0) / 0.22);
+            opaque(lerp(tones.shade, tones.lit, t).map(|c| c * edge + sheen))
+        }
+        SphereStyle::Pearl => {
+            // Glass: the deep colour in the middle, lighter towards the rim
+            // (more surface seen edge-on), light passing through and
+            // gathering low on the far side, a soft highlight up left.
+            let deep = vivid(tones.lit, 2.4, 0.22);
+            let bright = vivid(tones.lit, 1.8, 0.55);
+            let fresnel = (1.0 - s.z).powf(1.8);
+            let mut rgb = lerp(deep, bright, 0.15 + 0.85 * fresnel);
+            let caustic = (-((s.u - 0.32).powi(2) + (s.v - 0.42).powi(2)) / 0.09).exp() * 0.35;
+            let highlight = (-((s.u + 0.36).powi(2) + (s.v + 0.42).powi(2)) / 0.035).exp() * 0.85;
+            let rim =
+                ((s.normalized - 0.86).max(0.0) / 0.14).powi(2) * (0.35 + 0.65 * (-s.v).max(0.0));
+            for (i, channel) in rgb.iter_mut().enumerate() {
+                let light = f64::from(bright[i]);
+                *channel += caustic * (light - *channel).max(0.0) + highlight + rim * 0.45;
+            }
+            opaque(rgb)
+        }
+        SphereStyle::Flat => {
+            // One colour, the faintest light from above, and a thin darker
+            // ring inside the edge that gives it a crisp outline.
+            let top = 0.06 * (-s.v);
+            let ring = if (0.8..0.9).contains(&s.normalized) {
+                0.9
+            } else {
+                1.0
+            };
+            opaque(lerp(tones.lit, tones.lit, 0.0).map(|c| (c + top) * ring))
+        }
+        SphereStyle::Liquid => {
+            // Three colours of the theme flowing diagonally, a glossy band
+            // over the top half and a darker bottom for depth.
+            let flow = ((s.u + s.v) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let (first, middle, last) = (
+                vivid(tones.second, 2.6, 0.5),
+                vivid(tones.lit, 2.6, 0.38),
+                vivid(tones.third, 2.6, 0.3),
+            );
+            let mut rgb = if flow < 0.5 {
+                lerp(first, middle, flow * 2.0)
+            } else {
+                lerp(middle, last, flow * 2.0 - 1.0)
+            };
+            let depth = 1.0 - 0.25 * s.v.max(0.0);
+            let gloss = if s.v < -0.05 {
+                let band = (-((s.v + 0.55).powi(2) / 0.06) - (s.u.powi(2) / 0.5)).exp();
+                band * 0.38
+            } else {
+                0.0
+            };
+            for channel in &mut rgb {
+                *channel = *channel * depth + gloss;
+            }
+            opaque(rgb)
         }
     }
 }
@@ -2120,6 +2388,61 @@ mod tests {
         orb.set_output(1366, 768);
         menu.set_output(1366, 768);
         (orb, menu)
+    }
+
+    /// A tiled window filling the screen below the outer gap.
+    const WINDOW: (f64, f64, f64, f64) = (8.0, 8.0, 1350.0, 752.0);
+
+    #[test]
+    fn expanded_pieces_slide_away_from_a_window_and_come_back_at_the_edge() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        let now = Instant::now();
+        assert!(orb.showing(), "nothing under them: the pieces stay");
+        orb.set_windows([WINDOW]);
+        assert!(!orb.showing(), "a window touches them: they go");
+        // The pointer at the top edge, above the centre piece.
+        orb.pointer_moved((683.0, 0.0).into(), now, &mut menu);
+        assert!(orb.showing());
+        // On the piece it stays down; away from it, it leaves after a while.
+        orb.pointer_moved((683.0, 20.0).into(), now, &mut menu);
+        orb.expand.set_position(100.0);
+        orb.pointer_moved((683.0, 20.0).into(), now, &mut menu);
+        assert!(orb.reveal_leave.is_none());
+        orb.pointer_moved((683.0, 400.0).into(), now, &mut menu);
+        orb.tick(now + REVEAL_LEAVE / 2, &mut menu);
+        assert!(orb.showing(), "not at once");
+        orb.tick(now + REVEAL_LEAVE + MIN_STEP * 2, &mut menu);
+        assert!(!orb.showing());
+        // A window that stays clear of the top leaves them alone.
+        orb.set_windows([(8.0, 200.0, 600.0, 500.0)]);
+        assert!(orb.showing());
+    }
+
+    #[test]
+    fn compact_pieces_are_hidden_until_the_pointer_reaches_the_top_edge() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        let now = Instant::now();
+        assert!(!orb.showing());
+        orb.pointer_moved((683.0, 300.0).into(), now, &mut menu);
+        assert!(!orb.showing(), "away from the edge nothing happens");
+        orb.pointer_moved((1300.0, 1.0).into(), now, &mut menu);
+        assert!(orb.showing(), "over the clock at the edge");
+        // Between the pieces the edge does nothing.
+        let (mut orb, mut menu) = orb_with(MenuMode::Compact, Vec::new());
+        orb.pointer_moved((400.0, 0.0).into(), now, &mut menu);
+        assert!(!orb.showing());
+    }
+
+    #[test]
+    fn without_autohide_the_pieces_ignore_windows() {
+        let (mut orb, mut menu) = orb_with(MenuMode::Normal, Vec::new());
+        menu.configure(orb.configure(&MenuConfig {
+            mode: MenuMode::Normal,
+            autohide: false,
+            ..MenuConfig::default()
+        }));
+        orb.set_windows([WINDOW]);
+        assert!(orb.showing());
     }
 
     pub(super) fn orb_with_for_preview() -> (Orb, Menu) {
@@ -2495,13 +2818,91 @@ mod preview {
             orb.dashboard.tick(at, 0.016);
         }
         orb.dashboard.note("Download concluído", at);
+        orb.dashboard.feeds.media = Some(feeds::Media {
+            player: "org.mpris.MediaPlayer2.preview".into(),
+            title: "Clair de Lune".into(),
+            artist: "Claude Debussy".into(),
+            playing: true,
+        });
+        orb.dashboard.feeds.weather = Some(feeds::Weather {
+            icon: "⛅".into(),
+            temperature: "24°C".into(),
+            condition: "Parcialmente nublado".into(),
+        });
+        orb.dashboard.feeds.weather_known = true;
+        orb.dashboard
+            .set_month_for_preview(feeds::Month::of(2026, 12, 12));
         let colors = orb.colors();
         orb.dashboard.redraw(&colors, true, 1.0, at);
-        let size = (orb.dashboard.width() + 2 * FILLET as i32, dashboard::HEIGHT);
+        let size = (
+            orb.dashboard.width() + 2 * FILLET as i32,
+            orb.dashboard.height(),
+        );
         save(&mut orb.dashboard.buffer, size, "dashboard");
-        orb.redraw_sphere(now);
+        // In the colours of the configuration in use, when there is one.
+        let theme = veyron_core::Config::load_or_default(&veyron_core::Config::default_path())
+            .map(|config| config.theme)
+            .unwrap_or_default();
+        orb.restyle(&theme.palette());
         let side = orb.sphere_side();
-        save(&mut orb.sphere, (side, side), "sphere");
+        for style in [
+            veyron_core::SphereStyle::Siri,
+            veyron_core::SphereStyle::Pearl,
+            veyron_core::SphereStyle::Flat,
+            veyron_core::SphereStyle::Liquid,
+            veyron_core::SphereStyle::Classic,
+        ] {
+            orb.config.style = style;
+            orb.config.radius = 40.0;
+            let side = orb.sphere_side();
+            orb.redraw_sphere(now);
+            save(
+                &mut orb.sphere,
+                (side, side),
+                &format!("sphere-{style:?}-big"),
+            );
+            orb.config.radius = 16.0;
+            let side = orb.sphere_side();
+            orb.redraw_sphere(now);
+            save(&mut orb.sphere, (side, side), &format!("sphere-{style:?}"));
+        }
+        let _ = side;
+        // The four side by side, big and at their real size, to compare.
+        if let Ok(dir) = std::env::var("VEYRON_PREVIEW") {
+            let names = ["Pearl", "Flat", "Liquid", "Classic"];
+            let open =
+                |name: String| image::open(format!("{dir}/{name}.png")).map(|i| i.to_rgba8());
+            if let Ok(pictures) = names
+                .iter()
+                .map(|name| {
+                    Ok((
+                        open(format!("sphere-{name}-big"))?,
+                        open(format!("sphere-{name}"))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, image::ImageError>>()
+            {
+                let cell = pictures[0].0.width() + 16;
+                let height = pictures[0].0.height() + pictures[0].1.height() + 24;
+                let mut sheet = image::RgbaImage::from_pixel(
+                    cell * 4 + 16,
+                    height,
+                    image::Rgba([38, 40, 48, 255]),
+                );
+                for (index, (big, small)) in pictures.iter().enumerate() {
+                    let x = 16 + cell * index as u32;
+                    image::imageops::overlay(&mut sheet, big, i64::from(x), 8);
+                    let sx = x + (big.width() - small.width()) / 2;
+                    image::imageops::overlay(
+                        &mut sheet,
+                        small,
+                        i64::from(sx),
+                        i64::from(big.height() + 12),
+                    );
+                }
+                sheet.save(format!("{dir}/esferas.png")).ok();
+            }
+        }
         let _ = &mut menu;
     }
 }

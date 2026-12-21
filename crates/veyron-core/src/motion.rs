@@ -43,6 +43,25 @@ impl Default for SpringConfig {
 }
 
 impl SpringConfig {
+    /// Calm and smooth, no overshoot: panels, fades, big surfaces.
+    pub const GENTLE: SpringConfig = SpringConfig {
+        stiffness: 170.0,
+        damping: 26.0,
+        mass: 1.0,
+    };
+    /// Fast and exact, no overshoot: hover, pills, small controls.
+    pub const QUICK: SpringConfig = SpringConfig {
+        stiffness: 420.0,
+        damping: 41.0,
+        mass: 1.0,
+    };
+    /// Lively, overshoots a little: things that pop in, icons that bounce.
+    pub const BOUNCY: SpringConfig = SpringConfig {
+        stiffness: 300.0,
+        damping: 18.0,
+        mass: 1.0,
+    };
+
     pub fn validate(&self) -> Result<(), String> {
         for (name, value) in [
             ("motion.spring.stiffness", self.stiffness),
@@ -60,6 +79,22 @@ impl SpringConfig {
     pub fn damping_ratio(&self) -> f64 {
         self.damping / (2.0 * (self.stiffness * self.mass).sqrt())
     }
+}
+
+thread_local! {
+    static REDUCED_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make every [`Spring`] on this thread jump straight to its target, for the
+/// `motion.reduce_motion` preference. The compositor sets it from its
+/// configuration each frame, so the shells' own springs follow it too.
+pub fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.with(|cell| cell.set(reduced));
+}
+
+/// Whether springs on this thread jump instead of moving.
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.with(std::cell::Cell::get)
 }
 
 /// A one-dimensional spring state.
@@ -94,6 +129,11 @@ impl Spring {
     /// Integrates with fixed sub-steps so a long frame (a stall, a debugger
     /// pause) cannot make the spring explode. Returns the new position.
     pub fn step(&mut self, target: f64, dt: f64, config: &SpringConfig) -> f64 {
+        if reduced_motion() {
+            self.position = target;
+            self.velocity = 0.0;
+            return target;
+        }
         if !dt.is_finite() || dt <= 0.0 {
             return self.position;
         }
@@ -125,6 +165,8 @@ pub enum Easing {
     #[default]
     EaseOutCubic,
     EaseInOutCubic,
+    /// A strong ease-out: quick to leave, long and soft to settle.
+    EaseOutQuint,
 }
 
 impl Easing {
@@ -134,6 +176,7 @@ impl Easing {
         match self {
             Easing::Linear => t,
             Easing::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
+            Easing::EaseOutQuint => 1.0 - (1.0 - t).powi(5),
             Easing::EaseInOutCubic => {
                 if t < 0.5 {
                     4.0 * t * t * t
@@ -300,8 +343,37 @@ impl RectAnimator {
         }
     }
 
+    /// The same animation on another curve.
+    pub fn with_easing(mut self, easing: Easing) -> Self {
+        self.easing = easing;
+        self
+    }
+
     pub fn target(&self) -> Rect {
         self.to
+    }
+
+    /// The rectangle at the current progress, unrounded: `[x, y, w, h]`.
+    /// Drawing a scaled window from it keeps its edges from shimmering as
+    /// rounding moves them a pixel apart.
+    pub fn current_exact(&self) -> [f64; 4] {
+        let to = [
+            f64::from(self.to.x),
+            f64::from(self.to.y),
+            f64::from(self.to.w),
+            f64::from(self.to.h),
+        ];
+        if !self.running {
+            return to;
+        }
+        let t = self.easing.sample(self.progress());
+        let from = [
+            f64::from(self.from.x),
+            f64::from(self.from.y),
+            f64::from(self.from.w),
+            f64::from(self.from.h),
+        ];
+        std::array::from_fn(|index| from[index] + (to[index] - from[index]) * t)
     }
 
     pub fn is_running(&self) -> bool {
@@ -360,7 +432,12 @@ mod tests {
 
     #[test]
     fn easing_curves_hit_both_endpoints_and_never_leave_the_unit_interval() {
-        for easing in [Easing::Linear, Easing::EaseOutCubic, Easing::EaseInOutCubic] {
+        for easing in [
+            Easing::Linear,
+            Easing::EaseOutCubic,
+            Easing::EaseInOutCubic,
+            Easing::EaseOutQuint,
+        ] {
             assert_eq!(easing.sample(0.0), 0.0);
             assert_eq!(easing.sample(1.0), 1.0);
             assert_eq!(easing.sample(-5.0), 0.0);
@@ -516,5 +593,47 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn presets_have_the_character_their_names_promise() {
+        assert!((SpringConfig::GENTLE.damping_ratio() - 1.0).abs() < 0.05);
+        assert!((SpringConfig::QUICK.damping_ratio() - 1.0).abs() < 0.05);
+        assert!(SpringConfig::BOUNCY.damping_ratio() < 0.7);
+        const { assert!(SpringConfig::QUICK.stiffness > SpringConfig::GENTLE.stiffness) };
+        for preset in [
+            SpringConfig::GENTLE,
+            SpringConfig::QUICK,
+            SpringConfig::BOUNCY,
+        ] {
+            preset.validate().expect("valid preset");
+        }
+    }
+
+    #[test]
+    fn a_quick_spring_settles_sooner_than_a_gentle_one() {
+        let settle = |config: SpringConfig| {
+            let mut spring = Spring::new(0.0);
+            (1..=600)
+                .find(|_| {
+                    spring.step(100.0, 1.0 / 60.0, &config);
+                    spring.is_settled(100.0, &config)
+                })
+                .expect("settles within ten seconds")
+        };
+        assert!(settle(SpringConfig::QUICK) < settle(SpringConfig::GENTLE));
+    }
+
+    #[test]
+    fn reduced_motion_makes_every_spring_jump_to_its_target() {
+        set_reduced_motion(true);
+        assert!(reduced_motion());
+        let mut spring = Spring::new(0.0);
+        assert_eq!(spring.step(80.0, 1.0 / 60.0, &SpringConfig::BOUNCY), 80.0);
+        assert_eq!(spring.velocity(), 0.0);
+        assert!(spring.is_settled(80.0, &SpringConfig::BOUNCY));
+        set_reduced_motion(false);
+        let mut spring = Spring::new(0.0);
+        assert!(spring.step(80.0, 1.0 / 60.0, &SpringConfig::BOUNCY) < 80.0);
     }
 }

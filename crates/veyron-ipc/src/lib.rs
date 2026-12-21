@@ -63,6 +63,11 @@ pub enum Request {
     Ping,
     /// Ask for the active Material You scheme.
     Theme,
+    /// Ask for the screen and the modes it offers.
+    Outputs,
+    /// Drive the screen at `mode` (`WIDTHxHEIGHT[@HZ]` or `auto`) until the
+    /// configuration's `[output]` changes. Standalone sessions only.
+    OutputMode { mode: String },
     /// Keep the connection open and receive a [`Response::Event`] line on
     /// every state change, starting with the current state.
     Subscribe,
@@ -86,6 +91,8 @@ pub enum Response {
     Launched { name: String, command: String },
     /// Reply to [`Request::Theme`].
     Theme(ThemeReport),
+    /// Reply to [`Request::Outputs`].
+    Outputs { outputs: Vec<OutputReport> },
     /// Streamed to [`Request::Subscribe`] connections.
     Event(EventReport),
     /// The request was rejected. The message is meant for humans.
@@ -115,6 +122,14 @@ pub struct StateReport {
     pub focused: Option<u64>,
     /// Current horizontal scroll offset in logical pixels.
     pub scroll: f64,
+    /// The Larry sidebar: `fechada`, `normal` or `painel`; absent when the
+    /// compositor was built without it (and from older compositors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub larry: Option<String>,
+    /// The Larry pet cow: `passeia`, `fala`, `pendurada`, `voando`,
+    /// `tonta`, `come` or `guardada`; absent without the sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pet: Option<String>,
 }
 
 /// One window in a [`StateReport`].
@@ -239,6 +254,33 @@ pub struct ThemeReport {
     pub colors: std::collections::BTreeMap<String, String>,
     /// Where the theme files are exported, when exporting is enabled.
     pub export_dir: Option<String>,
+}
+
+/// A screen and its modes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputReport {
+    /// Connector name such as `eDP-1`.
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    /// Physical size in millimetres, `[0, 0]` when unknown.
+    pub physical_mm: [i32; 2],
+    pub current: Option<ModeReport>,
+    /// Each size and refresh once, largest first.
+    pub modes: Vec<ModeReport>,
+    /// Whether the mode can be changed (standalone sessions only).
+    pub switchable: bool,
+}
+
+/// A screen mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeReport {
+    pub width: i32,
+    pub height: i32,
+    /// Refresh rate in millihertz.
+    pub refresh_mhz: i32,
+    /// The screen's own pick.
+    pub preferred: bool,
 }
 
 /// Every workspace laid out on the sparse grid.
@@ -627,6 +669,10 @@ mod tests {
             },
             Request::Quit,
             Request::Subscribe,
+            Request::Outputs,
+            Request::OutputMode {
+                mode: "1366x768@60".into(),
+            },
             Request::Action {
                 action: "focus left".into(),
             },
@@ -639,6 +685,32 @@ mod tests {
             let decoded: Option<Request> = read_message(&mut reader).expect("reads");
             assert_eq!(decoded, Some(request));
         }
+    }
+
+    #[test]
+    fn output_reports_round_trip_over_the_wire_format() {
+        let mode = ModeReport {
+            width: 1366,
+            height: 768,
+            refresh_mhz: 60_020,
+            preferred: true,
+        };
+        let response = Response::Outputs {
+            outputs: vec![OutputReport {
+                name: "LVDS-1".into(),
+                make: "Unknown".into(),
+                model: "LVDS-1".into(),
+                physical_mm: [340, 190],
+                current: Some(mode),
+                modes: vec![mode],
+                switchable: true,
+            }],
+        };
+        let mut buffer = Vec::new();
+        write_message(&mut buffer, &response).expect("writes");
+        let mut reader = Cursor::new(buffer);
+        let decoded: Option<Response> = read_message(&mut reader).expect("reads");
+        assert_eq!(decoded, Some(response));
     }
 
     #[test]
@@ -664,6 +736,8 @@ mod tests {
             }],
             focused: Some(7),
             scroll: 12.5,
+            larry: Some("normal".into()),
+            pet: Some("passeia".into()),
         });
 
         let mut buffer = Vec::new();
@@ -879,6 +953,8 @@ mod tests {
             windows,
             focused,
             scroll: 0.0,
+            larry: None,
+            pet: None,
         }
     }
 

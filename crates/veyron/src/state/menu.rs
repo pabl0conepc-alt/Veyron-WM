@@ -124,6 +124,9 @@ pub enum MenuAction {
     /// The sphere's power panel (full edition) only.
     #[cfg(feature = "orb-shell")]
     Hibernate,
+    /// Every key binding, with a search (the settings app's shortcuts).
+    #[cfg(feature = "orb-shell")]
+    Shortcuts,
 }
 
 impl MenuAction {
@@ -151,6 +154,10 @@ impl MenuAction {
             (MenuAction::Hibernate, true) => "Hibernar",
             #[cfg(feature = "orb-shell")]
             (MenuAction::Hibernate, false) => "Hibernate",
+            #[cfg(feature = "orb-shell")]
+            (MenuAction::Shortcuts, true) => "Atalhos",
+            #[cfg(feature = "orb-shell")]
+            (MenuAction::Shortcuts, false) => "Shortcuts",
         }
     }
 
@@ -1920,7 +1927,7 @@ pub fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     Some((total.saturating_sub(available), total))
 }
 
-fn read_battery() -> Option<(u8, bool)> {
+pub(super) fn read_battery() -> Option<(u8, bool)> {
     let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
     for entry in entries.flatten() {
         let path = entry.path();

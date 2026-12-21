@@ -241,7 +241,7 @@ pub fn fulfil<E>(
 }
 
 /// The whole output, top row first, 4 bytes per pixel in `R, G, B, A` order.
-fn capture<E>(
+pub(super) fn capture<E>(
     renderer: &mut GlesRenderer,
     size: Size<i32, Physical>,
     elements: &[E],

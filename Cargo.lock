@@ -3894,8 +3894,6 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98"
 dependencies = [
  "appendlist",
  "atomic_float",
@@ -4700,7 +4698,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veyron"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "calloop 0.14.5",
  "image",
@@ -4722,18 +4720,31 @@ dependencies = [
 
 [[package]]
 name = "veyron-core"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "material-colors",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "veyron-greeter"
+version = "0.5.0"
+dependencies = [
+ "fontique",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
 ]
 
 [[package]]
 name = "veyron-ipc"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4742,14 +4753,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "veyron-settings"
-version = "0.3.0"
+name = "veyron-network"
+version = "0.5.0"
 dependencies = [
  "fontique",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
+ "zbus",
+]
+
+[[package]]
+name = "veyron-polkit"
+version = "0.5.0"
+dependencies = [
+ "async-channel",
+ "fontique",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
+ "zbus",
+]
+
+[[package]]
+name = "veyron-settings"
+version = "0.5.0"
+dependencies = [
+ "fontique",
+ "image",
+ "resvg",
  "slint",
  "slint-build",
  "toml_edit 0.22.27",
  "veyron-core",
+ "veyron-ipc",
 ]
 
 [[package]]

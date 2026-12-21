@@ -1,0 +1,37 @@
+[rice]
+name = "Neon"
+description = "Glowing magenta borders on black, a clock face and the waves."
+description_pt = "Bordas magenta brilhando sobre o preto, um relógio de ponteiros e as ondas."
+author = "Veyron"
+
+[theme]
+seed = "#ff2bd6"
+variant = "vibrant"
+mode = "dark"
+design = "neon"
+corner_radius = 10
+border_width = 2
+shadow_size = 28
+shadow_opacity = 0.5
+inactive_opacity = 0.9
+
+[shell]
+style = "veyron"
+
+[menu.orb]
+style = "siri"
+
+[osd]
+style = "expanded"
+
+[layout]
+gap = 12
+
+[wallpaper]
+shader = "waves"
+
+[[desktop.widgets]]
+kind = "analog-clock"
+x = -48
+y = 64
+style = "solid"

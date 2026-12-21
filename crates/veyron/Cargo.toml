@@ -37,6 +37,8 @@ default = [
     "foreign-toplevel",
     "wallpaper",
     "orb-shell",
+    "larry",
+    "rice",
 ]
 # Run in a window inside a Wayland or X11 session (winit).
 nested = ["smithay/backend_winit"]
@@ -71,11 +73,16 @@ wallpaper = ["dep:image", "dep:toml_edit"]
 # that the panels grow out of, three pieces fused to the top edge (sphere,
 # dashboard, clock and power) and the sphere's second menu. Never part of
 # the lite edition, which keeps the dot.
-orb-shell = ["ipc", "dep:image", "dep:resvg"]
+orb-shell = ["ipc", "dep:image", "dep:resvg", "dep:toml_edit"]
+# The Larry sidebar (antivirus and AI chat) drawn by the compositor; talks to
+# the separate `larry agente` over its socket.
+larry = ["orb-shell"]
 material-you = ["veyron-core/material-you"]
 animations = ["veyron-core/animations"]
 overview = ["veyron-core/overview"]
 session = ["veyron-core/session"]
+# Rices: whole looks applied to the configuration (`rice apply`, `veyronctl rice`).
+rice = ["veyron-core/rice"]
 
 [dependencies]
 veyron-core.workspace = true
@@ -99,6 +106,7 @@ resvg = { version = "0.49", default-features = false, optional = true }
 workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
@@ -124,9 +132,17 @@ recommends = "libegl-mesa0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcurso
 assets = [
     ["target/release/veyron", "usr/bin/", "755"],
     ["target/release/veyronctl", "usr/bin/", "755"],
-    # Built by `cargo build --release -p veyron-settings` before `cargo deb`.
+    # Built by `cargo build --release -p veyron-settings -p veyron-polkit
+    # -p veyron-network -p veyron-greeter` before `cargo deb`.
     ["target/release/veyron-settings", "usr/bin/", "755"],
+    ["target/release/veyron-polkit", "usr/bin/", "755"],
+    ["target/release/veyron-network", "usr/bin/", "755"],
+    ["target/release/veyron-greeter", "usr/bin/", "755"],
+    ["../../docs/GREETER.md", "usr/share/doc/veyron-wm/GREETER.md", "644"],
+    ["../../packaging/greetd/config.toml", "usr/share/doc/veyron-wm/greetd/config.toml", "644"],
+    ["../../packaging/greetd/veyron-greeter.conf", "usr/share/doc/veyron-wm/greetd/veyron-greeter.conf", "644"],
     ["../../packaging/veyron-settings.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/veyron-network.desktop", "usr/share/applications/", "644"],
     ["../../packaging/veyron-portals.conf", "usr/share/xdg-desktop-portal/", "644"],
     ["../../packaging/xdpw-veyron.conf", "etc/xdg/xdg-desktop-portal-wlr/Veyron", "644"],
     ["../../packaging/veyron.desktop", "usr/share/wayland-sessions/", "644"],

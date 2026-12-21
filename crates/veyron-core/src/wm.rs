@@ -51,6 +51,8 @@ pub struct Workspace {
     tree: crate::bsp::SplitTree,
     /// Tiling layout to return to when the infinite canvas is turned off.
     previous_layout: Option<LayoutKind>,
+    /// State of the dynamic canvas ([`LayoutKind::Orbit`]).
+    orbit: crate::orbit::Orbit,
 }
 
 impl Workspace {
@@ -70,6 +72,7 @@ impl Workspace {
             fullscreen: None,
             tree: crate::bsp::SplitTree::default(),
             previous_layout: None,
+            orbit: crate::orbit::Orbit::default(),
         }
     }
 
@@ -93,6 +96,11 @@ impl Workspace {
     /// Layout actually used for the current window count (`Auto` resolved).
     pub fn effective_layout(&self) -> LayoutKind {
         self.layout_mode.effective(self.layout.window_count())
+    }
+
+    /// The dynamic canvas state, used or not.
+    pub fn orbit(&self) -> &crate::orbit::Orbit {
+        &self.orbit
     }
 
     pub fn floating_windows(&self) -> &[WindowId] {
@@ -224,6 +232,24 @@ pub struct Effects {
     pub spawn_terminal: bool,
     /// Open the app launcher, or close it when it is open.
     pub toggle_launcher: bool,
+    /// Open or close the snap layouts.
+    pub snap_layouts: bool,
+    /// Open or close the shortcut sheet.
+    pub keys: bool,
+    /// Open or close the clipboard history.
+    pub clipboard: bool,
+    /// Start or end editing the desktop widgets.
+    pub desktop_edit: bool,
+    /// Show the welcome screen.
+    pub welcome: bool,
+    /// Change do not disturb.
+    pub quiet: Option<crate::action::QuietOp>,
+    /// Change the night light.
+    pub night_light: Option<crate::action::NightLightOp>,
+    /// Open or close the task view.
+    pub task_view: bool,
+    /// Open, close or switch the Larry sidebar.
+    pub larry: Option<crate::action::LarryOp>,
     /// Open or fold Veyron's menu.
     pub toggle_menu: bool,
     /// Enter or leave the menu's edit mode.
@@ -234,10 +260,14 @@ pub struct Effects {
     pub wallpaper_picker: bool,
     /// Show this picture as the wallpaper.
     pub wallpaper: Option<String>,
+    /// Apply, cycle, undo or save a rice; the compositor owns the file.
+    pub rice: Option<crate::action::RiceOp>,
     /// Zoom the view; the compositor owns the zoom level.
     pub zoom: Option<crate::action::ZoomOp>,
     /// Show a notification: title and optional description.
     pub notify: Option<(String, Option<String>)>,
+    /// Change the output volume; the compositor talks to the sound server.
+    pub volume: Option<crate::action::VolumeOp>,
 }
 
 impl Effects {
@@ -266,6 +296,10 @@ pub struct PlacementInfo {
     pub animate: bool,
     /// Whether the window is docked in a picture-in-picture corner.
     pub pip: bool,
+    /// Where the window is drawn when that differs from `rect`: the dynamic
+    /// canvas configures every window at `rect` and draws it scaled into
+    /// this rectangle (with `rect`'s proportions).
+    pub shown: Option<Rect>,
 }
 
 /// Everything the compositor needs to draw one frame.
@@ -336,6 +370,8 @@ pub struct Wm {
     next_id: u64,
     /// Windows parked in the scratchpad layer.
     scratchpad: Vec<WindowId>,
+    /// Minimized windows: out of every workspace until focused again.
+    minimized: Vec<WindowId>,
     /// Last floating geometry per app id, used by window memory.
     remembered: HashMap<String, Rect>,
     /// Window groups.
@@ -382,6 +418,7 @@ impl Wm {
             active_output: 0,
             next_id: 0,
             scratchpad: Vec::new(),
+            minimized: Vec::new(),
             remembered: HashMap::new(),
             groups: GroupSet::new(),
             focus_history: Vec::new(),
@@ -998,6 +1035,7 @@ impl Wm {
             return false;
         }
         self.scratchpad.retain(|window| *window != id);
+        self.minimized.retain(|window| *window != id);
         self.pip.remove(&id);
         self.sticky.retain(|window| *window != id);
         self.marks.retain(|_, window| *window != id);
@@ -1013,6 +1051,7 @@ impl Wm {
                 }
                 workspace.floating.retain(|window| *window != id);
                 workspace.layout.remove_window(id);
+                workspace.orbit.forget(id);
             }
         }
         self.refresh_tiled_rects();
@@ -1265,11 +1304,13 @@ impl Wm {
         if !self.windows.contains_key(&id) {
             return false;
         }
+        let previous = self.focused_window();
+        // A minimized window comes back first, on the workspace in view.
+        let restored = self.restore_minimized(id);
         let Some((output_index, workspace_index, floating)) = self.locate(id) else {
             return false;
         };
 
-        let previous = self.focused_window();
         self.active_output = output_index;
         self.outputs[output_index].active = workspace_index;
 
@@ -1283,7 +1324,7 @@ impl Wm {
             workspace.layout.focus_window(id);
         }
 
-        let changed = previous != self.focused_window();
+        let changed = restored || previous != self.focused_window();
         self.note_focus();
         self.note_affinity(id);
         changed
@@ -1322,13 +1363,24 @@ impl Wm {
             Action::ReloadConfig => effects.reload_config = true,
             Action::Spawn { command } => effects.spawn.push(command),
             Action::Notify { title, body } => effects.notify = Some((title, body)),
+            Action::Volume { op } => effects.volume = Some(op),
             Action::Terminal => effects.spawn_terminal = true,
             Action::Launcher => effects.toggle_launcher = true,
+            Action::SnapLayouts => effects.snap_layouts = true,
+            Action::Keys => effects.keys = true,
+            Action::Clipboard => effects.clipboard = true,
+            Action::DesktopEdit => effects.desktop_edit = true,
+            Action::Welcome => effects.welcome = true,
+            Action::Quiet { op } => effects.quiet = Some(op),
+            Action::NightLight { op } => effects.night_light = Some(op),
+            Action::TaskView => effects.task_view = true,
+            Action::Larry { op } => effects.larry = Some(op),
             Action::ToggleMenu => effects.toggle_menu = true,
             Action::EditMenu => effects.edit_menu = true,
             Action::OrbMenu => effects.orb_menu = true,
             Action::WallpaperPicker => effects.wallpaper_picker = true,
             Action::SetWallpaper { path } => effects.wallpaper = Some(path),
+            Action::Rice { op } => effects.rice = Some(op),
             Action::Focus { direction } => {
                 let workspace = self.active_workspace_mut();
                 workspace.focused_floating = None;
@@ -1364,6 +1416,12 @@ impl Wm {
                 effects.layout_changed = self.toggle_scratchpad();
                 effects.focus_changed = effects.layout_changed;
             }
+            Action::Minimize => {
+                if let Some(id) = self.focused_window() {
+                    effects.layout_changed = self.minimize_window(id);
+                    effects.focus_changed = effects.layout_changed;
+                }
+            }
             Action::Resize { axis, delta } => {
                 effects.layout_changed = self.resize_focused_floating(axis, delta)
                     || self.resize_focused_tiled(axis, delta);
@@ -1376,6 +1434,11 @@ impl Wm {
             }
             Action::ToggleFullscreen => effects.layout_changed = self.toggle_fullscreen(),
             Action::ToggleFloating => effects.layout_changed = self.toggle_floating(),
+            Action::OrbitFocus => {
+                let focus = self.orbit().is_some_and(|orbit| !orbit.focus());
+                effects.layout_changed = self.orbit_set_focus(focus);
+            }
+            Action::OrbitMode => effects.layout_changed = self.orbit_next_mode().is_some(),
             Action::Snap { zone } => {
                 effects.layout_changed = self.snap_focused(zone);
                 effects.focus_changed = effects.layout_changed;
@@ -1662,10 +1725,33 @@ impl Wm {
                     blur,
                     animate,
                     pip: self.pip.contains_key(&id),
+                    shown: None,
                 });
             }
             _ => {
+                // The dynamic canvas configures every window at one frame
+                // and draws each where the ring puts it.
+                let mut shown = Vec::new();
+                if layout == LayoutKind::Orbit {
+                    let order = workspace.layout.order();
+                    shown = crate::orbit::arrange(
+                        &order,
+                        workspace.focused_window(),
+                        viewport,
+                        &workspace.orbit,
+                    );
+                }
                 let tiled = match layout {
+                    LayoutKind::Orbit => {
+                        let frame = crate::orbit::frame(viewport);
+                        shown
+                            .iter()
+                            .map(|(window, _)| Placement {
+                                window: *window,
+                                rect: frame,
+                            })
+                            .collect()
+                    }
                     LayoutKind::Scroll => workspace.layout.placements_with_gap(gap),
                     // The tree is brought in line by `refresh_tiled_rects`;
                     // until then a plain dwindle keeps every window visible.
@@ -1715,6 +1801,10 @@ impl Wm {
                         blur,
                         animate,
                         pip: false,
+                        shown: shown
+                            .iter()
+                            .find(|(id, _)| *id == window)
+                            .map(|(_, rect)| *rect),
                     });
                 }
                 for id in &workspace.floating {
@@ -1728,6 +1818,7 @@ impl Wm {
                             blur: window.blur(),
                             animate: window.animate(),
                             pip: self.pip.contains_key(id),
+                            shown: None,
                         });
                     }
                 }
@@ -1940,6 +2031,76 @@ impl Wm {
         self.refresh_tiled_rects();
     }
 
+    /// Minimize a window: it leaves its workspace (the dock still lists it)
+    /// until it is focused again. Returns whether it was on screen.
+    pub fn minimize_window(&mut self, id: WindowId) -> bool {
+        if self.minimized.contains(&id) || self.locate(id).is_none() {
+            return false;
+        }
+        self.maximized.remove(&id);
+        self.detach_window(id);
+        self.minimized.push(id);
+        self.refresh_tiled_rects();
+        self.note_focus();
+        true
+    }
+
+    /// Whether a window is minimized.
+    pub fn is_minimized(&self, id: WindowId) -> bool {
+        self.minimized.contains(&id)
+    }
+
+    /// Put a minimized window back on the active workspace, where a new
+    /// window of its kind would go.
+    fn restore_minimized(&mut self, id: WindowId) -> bool {
+        if !self.minimized.contains(&id) {
+            return false;
+        }
+        self.minimized.retain(|window| *window != id);
+        let floats = self.windows.get(&id).is_some_and(Window::is_floating);
+        let output_index = self.active_output;
+        let viewport = self.viewport_of(output_index);
+        let gap = self.config.layout.gap;
+        let workspace = self.active_workspace_mut();
+        if floats {
+            workspace.floating.push(id);
+            workspace.focused_floating = Some(id);
+        } else {
+            workspace.focused_floating = None;
+            let previous = workspace.layout.focused_window();
+            workspace.layout.insert_window(id);
+            if workspace.layout_mode == LayoutKind::Tree {
+                workspace.tree.insert(id, None, previous, viewport, gap);
+            }
+        }
+        self.refresh_tiled_rects();
+        true
+    }
+
+    /// A window its client made unresizable (minimum and maximum size the
+    /// same: a password prompt, a dialog) floats centred at that size
+    /// instead of being stretched into a tile. Applied once, with the
+    /// window's first identity; a rule that tiles it still can by toggling.
+    pub fn float_dialog(&mut self, id: WindowId, size: Size) -> Effects {
+        let mut effects = Effects::default();
+        if size.w <= 0 || size.h <= 0 {
+            return effects;
+        }
+        let Some((output_index, _, floating)) = self.locate(id) else {
+            return effects;
+        };
+        if floating {
+            return effects;
+        }
+        let viewport = self.viewport_of(output_index);
+        let rect = viewport.centered(size.clamp_to(viewport.size()));
+        if self.make_floating(id, rect) {
+            effects.layout_changed = true;
+            effects.focus_changed = true;
+        }
+        effects
+    }
+
     /// Put a window in the floating layer with an explicit geometry, clamped to
     /// the viewport. Returns whether anything changed.
     fn make_floating(&mut self, id: WindowId, rect: Rect) -> bool {
@@ -2117,6 +2278,67 @@ impl Wm {
     pub fn active_layout_mode(&self) -> LayoutKind {
         let output = &self.outputs[self.active_output];
         output.workspaces[output.active].layout_mode
+    }
+
+    /// The dynamic canvas of the active workspace, when it uses one.
+    pub fn orbit(&self) -> Option<&crate::orbit::Orbit> {
+        let workspace = self.outputs[self.active_output].active_workspace();
+        (workspace.effective_layout() == LayoutKind::Orbit).then_some(&workspace.orbit)
+    }
+
+    fn orbit_mut(&mut self) -> Option<&mut crate::orbit::Orbit> {
+        let workspace = self.active_workspace_mut();
+        (workspace.effective_layout() == LayoutKind::Orbit).then_some(&mut workspace.orbit)
+    }
+
+    /// Bring the focused window up to fill the screen, or send it back to
+    /// the ring. Returns whether anything changed.
+    pub fn orbit_set_focus(&mut self, focus: bool) -> bool {
+        let has_focus = self.focused_window().is_some();
+        let Some(orbit) = self.orbit_mut() else {
+            return false;
+        };
+        let focus = focus && has_focus;
+        if orbit.focus() == focus {
+            return false;
+        }
+        orbit.set_focus(focus);
+        true
+    }
+
+    /// Switch the ring between still and turning. Returns the new mode.
+    pub fn orbit_next_mode(&mut self) -> Option<crate::orbit::OrbitMode> {
+        let orbit = self.orbit_mut()?;
+        let mode = orbit.mode().next();
+        orbit.set_mode(mode);
+        Some(mode)
+    }
+
+    /// Turn the ring by `seconds` of motion. Returns whether it moved.
+    pub fn orbit_advance(&mut self, seconds: f64) -> bool {
+        self.orbit_mut().is_some_and(|orbit| orbit.advance(seconds))
+    }
+
+    /// Make `window` bigger (`factor` > 1) or smaller on the ring.
+    pub fn orbit_grow(&mut self, window: WindowId, factor: f64) -> bool {
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.grow(window, factor))
+    }
+
+    /// Hold `window` `offset` pixels away from its seat on the ring.
+    pub fn orbit_drag(&mut self, window: WindowId, offset: (i32, i32)) -> bool {
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.drag(window, offset))
+    }
+
+    /// `window` was dropped on `target`: the two trade seats.
+    pub fn orbit_drop(&mut self, window: WindowId, target: WindowId) -> bool {
+        let order = self.outputs[self.active_output]
+            .active_workspace()
+            .layout
+            .order();
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.drop_on(window, target, &order))
     }
 
     fn active_workspace_mut(&mut self) -> &mut Workspace {
@@ -2319,6 +2541,7 @@ impl Wm {
             for workspace in &mut output.workspaces {
                 workspace.floating.retain(|window| *window != id);
                 workspace.layout.remove_window(id);
+                workspace.orbit.forget(id);
                 if workspace.focused_floating == Some(id) {
                     workspace.focused_floating = None;
                 }
@@ -2689,9 +2912,12 @@ impl Wm {
 
     /// Focus the next (`delta > 0`) or previous visible window of the active
     /// workspace in draw order, wrapping around (alt-tab).
-    fn cycle_focus(&mut self, delta: i32) -> bool {
+    /// The windows of the active workspace in the order alt-tab steps
+    /// through them: every tiled window (the ones monocle and deck hide
+    /// too), then the floating layer.
+    pub fn cycle_order(&self) -> Vec<WindowId> {
         let workspace = self.active_output().active_workspace();
-        let order: Vec<WindowId> = if workspace.fullscreen.is_some() {
+        if workspace.fullscreen.is_some() {
             self.snapshot().windows().collect()
         } else {
             // Every tiled window, including the ones monocle and deck hide,
@@ -2708,7 +2934,11 @@ impl Wm {
                         .filter(|id| self.windows.contains_key(id)),
                 )
                 .collect()
-        };
+        }
+    }
+
+    fn cycle_focus(&mut self, delta: i32) -> bool {
+        let order = self.cycle_order();
         if order.len() < 2 || delta == 0 {
             return false;
         }
@@ -3144,7 +3374,8 @@ impl Wm {
         self.toggle_fullscreen()
     }
 
-    fn is_window_fullscreen(&self, id: WindowId) -> bool {
+    /// Whether `id` fills its output (without building a snapshot).
+    pub fn is_window_fullscreen(&self, id: WindowId) -> bool {
         self.locate(id)
             .map(|(output, workspace, _)| {
                 self.outputs[output].workspaces[workspace].fullscreen == Some(id)
@@ -3297,6 +3528,7 @@ impl Wm {
     /// Each window is clamped to the viewport of the output it belongs to,
     /// including the untiled windows of floating workspaces.
     fn clamp_floating_windows(&mut self) {
+        let gap = smart_gap(&self.config.layout, 1).max(0);
         for index in 0..self.outputs.len() {
             let viewport = self.viewport_of(index);
             for workspace in &self.outputs[index].workspaces {
@@ -3304,8 +3536,14 @@ impl Wm {
                 // explicitly floating ones are kept on screen.
                 for id in &workspace.floating {
                     if let Some(window) = self.windows.get_mut(id) {
-                        let rect = window.floating_rect();
-                        window.set_floating_rect(clamp_into(rect, viewport));
+                        // A maximized window follows the usable area as it
+                        // grows or shrinks (a bar or dock coming or going).
+                        let rect = if self.maximized.contains_key(id) {
+                            SnapZone::Maximize.rect(viewport, gap)
+                        } else {
+                            clamp_into(window.floating_rect(), viewport)
+                        };
+                        window.set_floating_rect(rect);
                     }
                 }
             }
@@ -3422,6 +3660,25 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn an_unresizable_window_floats_centred_at_its_size() {
+        let mut wm = wm();
+        let tiled = open(&mut wm, 1)[0];
+        let dialog = wm.create_window(NewWindow::default());
+        let effects = wm.float_dialog(dialog, Size::new(440, 300));
+        assert!(effects.layout_changed);
+        let snapshot = wm.snapshot();
+        let placement = snapshot.placement_of(dialog).expect("placed");
+        assert_eq!((placement.rect.w, placement.rect.h), (440, 300));
+        let viewport = snapshot.viewport;
+        assert_eq!(placement.rect.x + 220, viewport.x + viewport.w / 2);
+        assert!(wm.window(dialog).expect("dialog").is_floating());
+        assert!(!wm.window(tiled).expect("tiled").is_floating());
+        // Once floating, nothing more happens; an empty size never floats.
+        assert!(!wm.float_dialog(dialog, Size::new(440, 300)).layout_changed);
+        assert!(!wm.float_dialog(tiled, Size::new(0, 300)).layout_changed);
     }
 
     #[test]
@@ -4311,6 +4568,60 @@ mod tests {
     }
 
     #[test]
+    fn the_dynamic_canvas_draws_every_window_scaled_from_one_frame() {
+        let mut wm = wm();
+        let ids = open(&mut wm, 3);
+        wm.dispatch(Action::Layout {
+            kind: LayoutKind::Orbit,
+        });
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.layout, LayoutKind::Orbit);
+        let frame = crate::orbit::frame(snapshot.viewport);
+        assert_eq!(snapshot.placements.len(), 3);
+        for placement in &snapshot.placements {
+            assert_eq!(placement.rect, frame, "configured at the frame");
+            let shown = placement.shown.expect("drawn on the ring");
+            assert!(shown.w < frame.w && crate::orbit::visible(shown));
+        }
+
+        // Focus mode brings the focused window up and sends the rest away.
+        let focused = wm.focused_window().expect("focus");
+        assert!(wm.orbit_set_focus(true));
+        assert!(!wm.orbit_set_focus(true), "already there");
+        for placement in &wm.snapshot().placements {
+            let shown = placement.shown.expect("shown");
+            if placement.window == focused {
+                assert_eq!(shown, frame);
+            } else {
+                assert!(!crate::orbit::visible(shown));
+            }
+        }
+        assert!(wm.orbit_set_focus(false));
+
+        // Dragging and dropping trade seats; growing changes sizes.
+        let before = wm.snapshot();
+        assert!(wm.orbit_grow(ids[0], 1.5));
+        assert!(wm.orbit_drop(ids[0], ids[1]));
+        assert_ne!(wm.snapshot(), before);
+        assert_eq!(wm.orbit_next_mode(), Some(crate::orbit::OrbitMode::Spin));
+        assert!(wm.orbit_advance(0.05));
+
+        // Other layouts have no ring.
+        wm.dispatch(Action::Layout {
+            kind: LayoutKind::Grid,
+        });
+        assert!(wm.orbit().is_none());
+        assert!(!wm.orbit_set_focus(true));
+        assert!(wm.snapshot().placements.iter().all(|p| p.shown.is_none()));
+        // Closing a window forgets it.
+        wm.remove_window(ids[0]);
+        assert_eq!(
+            wm.active_output().active_workspace().orbit().weight(ids[0]),
+            1.0
+        );
+    }
+
+    #[test]
     fn layout_next_visits_every_layout_and_wraps_to_scroll() {
         let mut wm = wm();
         open(&mut wm, 2);
@@ -4320,7 +4631,7 @@ mod tests {
             seen.push(wm.active_output().active_workspace().layout_mode());
         }
         assert_eq!(seen, LayoutKind::SELECTABLE.to_vec());
-        assert_eq!(seen.last(), Some(&LayoutKind::Floating));
+        assert_eq!(seen.last(), Some(&LayoutKind::Orbit));
 
         assert!(wm.dispatch(Action::LayoutNext).layout_changed);
         let snapshot = wm.snapshot();
@@ -4818,6 +5129,29 @@ mod tests {
     }
 
     #[test]
+    fn a_minimized_window_leaves_the_screen_until_focused_again() {
+        let mut wm = wm();
+        let ids = open(&mut wm, 2);
+        assert_eq!(wm.snapshot().focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        assert!(wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 1, "only the other window shows");
+        assert_eq!(snapshot.focused, Some(ids[0]));
+
+        assert!(wm.focus_window(ids[1]));
+        assert!(!wm.is_minimized(ids[1]));
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.placements.len(), 2);
+        assert_eq!(snapshot.focused, Some(ids[1]));
+
+        assert!(wm.dispatch(Action::Minimize).layout_changed);
+        wm.remove_window(ids[1]);
+        assert!(!wm.is_minimized(ids[1]));
+    }
+
+    #[test]
     fn scratchpad_rules_park_windows_out_of_the_workspace() {
         let mut wm = wm_with_rules(vec![WindowRule {
             scratchpad: Some(true),
@@ -5254,6 +5588,22 @@ mod tests {
         // The `maximize` binding still maximizes a tiled window on purpose.
         assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
         assert!(wm.is_maximized(second));
+    }
+
+    #[test]
+    fn a_maximized_window_follows_the_usable_area() {
+        let mut wm = wm();
+        let id = wm.create_window(NewWindow::default());
+        assert!(wm.dispatch(Action::ToggleMaximize).layout_changed);
+        let output = wm.active_output_index();
+        // A dock keeps 80 px at the bottom, then gives them up.
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 690)));
+        let short = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(short.y + short.h <= 720, "{short:?}");
+        assert!(wm.set_usable_area(output, Rect::new(0, 30, 1280, 770)));
+        let tall = wm.snapshot().placement_of(id).expect("placement").rect;
+        assert!(tall.h > short.h + 70, "{short:?} {tall:?}");
+        assert!(tall.y + tall.h <= 800);
     }
 
     #[test]

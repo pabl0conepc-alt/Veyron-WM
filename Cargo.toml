@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron", "crates/veyron-settings"]
+members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron", "crates/veyron-settings", "crates/veyron-polkit", "crates/veyron-network", "crates/veyron-greeter"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
@@ -73,3 +73,10 @@ opt-level = "z"
 lto = "fat"
 panic = "abort"
 codegen-units = 1
+
+# Smithay 0.7.0 with one upstream fix backported (ed563d9367: skip the layer
+# and lock surface pre-commit hooks once the role object is destroyed). Without
+# it a GTK layer-shell client that hides a window is disconnected. Drop this
+# when moving to a Smithay release that has the fix. See vendor/smithay/VEYRON.md.
+[patch.crates-io]
+smithay = { path = "vendor/smithay" }

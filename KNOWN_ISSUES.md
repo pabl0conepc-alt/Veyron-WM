@@ -1,5 +1,9 @@
 # Known issues
 
+- The Larry sidebar: keys typed into its fields do not repeat when held (the
+  compositor does not repeat keys for its own widgets yet); rows appear
+  without the entry animation the GTK version had; the Processos list does
+  not show the malware database line.
 - The standalone session (`--drm`: DRM/KMS, GBM, libinput, libseat) builds,
   passes clippy and fails cleanly when the seat is taken, but has not yet been
   started from a TTY or display manager on the target laptop. Check first:

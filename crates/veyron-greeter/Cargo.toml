@@ -1,0 +1,27 @@
+[package]
+name = "veyron-greeter"
+description = "Login screen for greetd in the VEYRON WM style"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# The Material You palette from a seed colour.
+veyron-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The settings app's Slint build, so nothing is built twice.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit-wayland",
+    "renderer-software",
+] }
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints]
+workspace = true

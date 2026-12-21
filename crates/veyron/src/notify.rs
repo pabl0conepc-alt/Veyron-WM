@@ -77,6 +77,7 @@ pub enum Message {
     Profile,
     ConfigReloaded,
     ConfigError,
+    ConfigPartial,
     ProgramMissing,
     NoTerminal,
     NoTerminalHelp,
@@ -112,6 +113,8 @@ impl Message {
             Message::ConfigReloaded => "Configuration applied",
             Message::ConfigError if pt => "Erro na configuração",
             Message::ConfigError => "Configuration error",
+            Message::ConfigPartial if pt => "Parte da configuração foi ignorada",
+            Message::ConfigPartial => "Part of the configuration was skipped",
             Message::ProgramMissing if pt => "Programa não encontrado",
             Message::ProgramMissing => "Program not found",
             Message::NoTerminal if pt => "Nenhum terminal encontrado",
@@ -576,6 +579,21 @@ impl Canvas {
     }
 }
 
+/// The body of a notification listing configuration parts that were left
+/// out: the first three, then how many more.
+pub fn config_warnings_body(warnings: &[veyron_core::ConfigWarning]) -> String {
+    let mut lines: Vec<String> = warnings.iter().take(3).map(ToString::to_string).collect();
+    if warnings.len() > 3 {
+        let more = warnings.len() - 3;
+        lines.push(if portuguese() {
+            format!("e mais {more} (veyron --check-config)")
+        } else {
+            format!("and {more} more (veyron --check-config)")
+        });
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,5 +781,24 @@ mod tests {
                 .join(format!("{name}-{}x{}.bgra", card.width, card.height));
             std::fs::write(path, &canvas.pixels).expect("write");
         }
+    }
+
+    #[test]
+    fn config_warnings_body_lists_three_and_counts_the_rest() {
+        let warnings: Vec<_> = (0..5)
+            .map(|index| veyron_core::ConfigWarning {
+                key: format!("shell.k{index}"),
+                message: "bad".to_string(),
+            })
+            .collect();
+        let body = config_warnings_body(&warnings);
+        let lines: Vec<_> = body.lines().collect();
+        assert_eq!(lines.len(), 4, "{body}");
+        assert_eq!(lines[0], "shell.k0: bad");
+        assert!(
+            lines[3].contains('2') && lines[3].contains("--check-config"),
+            "{body}"
+        );
+        assert_eq!(config_warnings_body(&warnings[..1]), "shell.k0: bad");
     }
 }
