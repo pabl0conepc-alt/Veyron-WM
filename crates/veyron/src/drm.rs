@@ -77,6 +77,16 @@ pub struct OutputSpec {
 }
 
 /// The display being driven.
+/// A mode the driven screen offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenMode {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
+    /// The screen's own pick.
+    pub preferred: bool,
+}
+
 struct Screen {
     connector: connector::Handle,
     crtc: crtc::Handle,
@@ -478,6 +488,61 @@ impl DrmBackend {
         for device in &mut self.devices {
             configure_device(device, config);
         }
+    }
+
+    /// The modes the driven screen offers, each size and refresh once, in
+    /// the kernel's order (largest first).
+    pub fn modes(&self) -> Vec<ScreenMode> {
+        let Some(screen) = &self.screen else {
+            return Vec::new();
+        };
+        let Ok(info) = self.drm.get_connector(screen.connector, false) else {
+            return Vec::new();
+        };
+        let mut modes: Vec<ScreenMode> = Vec::new();
+        for mode in info.modes() {
+            let size = OutputMode::from(*mode);
+            let entry = ScreenMode {
+                width: size.size.w,
+                height: size.size.h,
+                refresh_mhz: size.refresh,
+                preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            };
+            match modes.iter_mut().find(|known| {
+                (known.width, known.height, known.refresh_mhz)
+                    == (entry.width, entry.height, entry.refresh_mhz)
+            }) {
+                Some(known) => known.preferred |= entry.preferred,
+                None => modes.push(entry),
+            }
+        }
+        modes
+    }
+
+    /// Drive the screen at `wanted` (size and refresh, from [`Self::modes`]).
+    /// The swapchain is dropped: the caller relays out for the new size and
+    /// calls [`Self::attach_output`].
+    pub fn switch_mode(&mut self, wanted: ScreenMode) -> Result<OutputSpec> {
+        let screen = self.screen.as_mut().ok_or("no display")?;
+        let info = self.drm.get_connector(screen.connector, false)?;
+        let mode = info
+            .modes()
+            .iter()
+            .copied()
+            .filter(|mode| {
+                let size = OutputMode::from(*mode);
+                (size.size.w, size.size.h, size.refresh)
+                    == (wanted.width, wanted.height, wanted.refresh_mhz)
+            })
+            // The screen's own timing when it has one at that rate.
+            .max_by_key(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .ok_or("the screen does not offer that mode")?;
+        // The old swapchain holds the CRTC; it goes before the new one comes.
+        screen.compositor = None;
+        screen.mode = mode;
+        screen.spec.mode = OutputMode::from(mode);
+        self.pacing = Pacing::Idle;
+        Ok(screen.spec.clone())
     }
 
     /// A DRM device changed (usually a display was plugged or unplugged).

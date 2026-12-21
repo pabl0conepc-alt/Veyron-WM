@@ -31,6 +31,7 @@ mod decoration;
 mod drm;
 #[cfg(feature = "ipc")]
 mod ipc;
+mod lockscreen;
 mod notify;
 mod state;
 mod ui;

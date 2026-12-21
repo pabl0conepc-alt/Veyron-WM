@@ -341,6 +341,11 @@ impl Wallpaper {
     }
 
     /// Whether the picker is open (it takes the arrows, Enter and Escape).
+    /// The picture on the screen (or asked for), for the lock screen.
+    pub fn image(&self) -> Option<&Path> {
+        self.want.as_deref()
+    }
+
     pub fn picker_open(&self) -> bool {
         self.open
     }

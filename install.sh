@@ -675,7 +675,8 @@ build_source() {
     else
         RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
             cargo build --release --locked ${JOBS:+-j"$JOBS"} \
-            --bin veyron --bin veyronctl --bin veyron-settings
+            --bin veyron --bin veyronctl --bin veyron-settings --bin veyron-polkit \
+            --bin veyron-network
     fi
 }
 
@@ -696,8 +697,10 @@ prepare_source() {
         cp "$TARGET/release-lite/veyron" "$STAGE/"
     else
         cp "$TARGET/release/veyron" "$TARGET/release/veyronctl" \
-            "$TARGET/release/veyron-settings" "$STAGE/"
-        cp "$SRC/packaging/veyron-settings.desktop" "$SRC/packaging/veyron-portals.conf" \
+            "$TARGET/release/veyron-settings" "$TARGET/release/veyron-polkit" \
+            "$TARGET/release/veyron-network" "$STAGE/"
+        cp "$SRC/packaging/veyron-settings.desktop" "$SRC/packaging/veyron-network.desktop" \
+            "$SRC/packaging/veyron-portals.conf" \
             "$SRC/packaging/xdpw-veyron.conf" "$STAGE/"
     fi
 }
@@ -716,7 +719,7 @@ verify_binary() {
     sha256sum -c wanted.sha256 || return 1
     # Only what the archive has: older releases ship no veyron-settings.
     members=''
-    for name in $BINARIES veyron-settings.desktop veyron-portals.conf xdpw-veyron.conf; do
+    for name in $BINARIES veyron-settings.desktop veyron-network.desktop veyron-portals.conf xdpw-veyron.conf; do
         if tar -tzf "$ASSET" | grep -qx "$name"; then members="$members $name"; fi
     done
     # shellcheck disable=SC2086 # members is a list of plain names
@@ -740,12 +743,14 @@ place_binaries() {
     # The lite edition has no control socket: a veyronctl left over from the
     # full edition would only fail to connect.
     if [ "$LITE" -eq 1 ]; then rm -f "$BIN/veyronctl" || return 1; fi
-    # The settings app in the launcher, pointing at this copy.
-    if [ -e "$STAGE/veyron-settings.desktop" ] && [ -e "$BIN/veyron-settings" ]; then
-        mkdir -p "$APPS" || return 1
-        sed "s|^Exec=.*|Exec=$BIN/veyron-settings|" "$STAGE/veyron-settings.desktop" \
-            >"$APPS/veyron-settings.desktop" || return 1
-    fi
+    # The settings and network apps in the launcher, pointing at this copy.
+    for app in veyron-settings veyron-network; do
+        if [ -e "$STAGE/$app.desktop" ] && [ -e "$BIN/$app" ]; then
+            mkdir -p "$APPS" || return 1
+            sed "s|^Exec=.*|Exec=$BIN/$app|" "$STAGE/$app.desktop" \
+                >"$APPS/$app.desktop" || return 1
+        fi
+    done
     # Screen sharing through xdg-desktop-portal-wlr; a user's own portal
     # configuration is never replaced.
     portal_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -858,7 +863,7 @@ uninstall() {
     if command -v nix >/dev/null 2>&1; then entries=$(nix_entries || true); fi
     section "$(t 'Remove Veyron' 'Remover o Veyron')"
     anything=0
-    for name in veyron veyronctl veyron-settings; do
+    for name in veyron veyronctl veyron-settings veyron-polkit veyron-network; do
         if [ -e "$BIN/$name" ]; then field "$(t file arquivo)" "$BIN/$name"; anything=1; fi
     done
     for entry in $entries; do field "nix" "$entry"; anything=1; done
@@ -874,7 +879,8 @@ uninstall() {
         choose "$(t Cancel Cancelar)" "$(t Remove Remover)"
         [ "$CHOICE" = 2 ] || cancelled
     fi
-    rm -f "$BIN/veyron" "$BIN/veyronctl" "$BIN/veyron-settings" "$APPS/veyron-settings.desktop"
+    rm -f "$BIN/veyron" "$BIN/veyronctl" "$BIN/veyron-settings" "$BIN/veyron-polkit" \
+        "$BIN/veyron-network" "$APPS/veyron-settings.desktop" "$APPS/veyron-network.desktop"
     for entry in $entries; do nix_profile remove "$entry"; done
     done_step "$(t 'Removed, configuration kept' 'Removido, configuração mantida')"
 }
@@ -908,7 +914,7 @@ main() {
         shift
     done
     case $REF in *[!A-Za-z0-9._/-]*|*..*|'') die "invalid ref '$REF'" ;; esac
-    if [ "$LITE" -eq 1 ]; then BINARIES=veyron; else BINARIES='veyron veyronctl veyron-settings'; fi
+    if [ "$LITE" -eq 1 ]; then BINARIES=veyron; else BINARIES='veyron veyronctl veyron-settings veyron-polkit veyron-network'; fi
     case $PREFIX in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then

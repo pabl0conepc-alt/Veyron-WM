@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 # Material You, so the app shows (and wears) the real scheme of any seed.
 veyron-core = { workspace = true, features = ["material-you", "rice"] }
+# Asks the running Veyron for the screen's modes.
+veyron-ipc.workspace = true
 # Same version the toml crate already pulls in, so nothing is built twice.
 toml_edit = "0.22"
 # Wayland only (no X11) and the software renderer: the lightest Slint build.

@@ -695,6 +695,109 @@ impl Default for NightLightConfig {
     }
 }
 
+/// `[output]`: the screen's mode. Standalone sessions only; nested and
+/// headless sessions take the size they are given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputConfig {
+    /// `auto` (the screen's preferred mode), `WIDTHxHEIGHT` (the fastest
+    /// refresh at that size) or `WIDTHxHEIGHT@HZ`, e.g. `1920x1080@59.94`.
+    pub mode: String,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            mode: "auto".to_string(),
+        }
+    }
+}
+
+impl OutputConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.mode.trim() == "auto" || ModeWish::parse(&self.mode).is_some() {
+            Ok(())
+        } else {
+            Err(format!(
+                "output.mode is \"auto\", WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, got {:?}",
+                self.mode
+            ))
+        }
+    }
+
+    /// The mode asked for; `None` for `auto`.
+    pub fn wish(&self) -> Option<ModeWish> {
+        ModeWish::parse(&self.mode)
+    }
+}
+
+/// A mode asked for by size, and by refresh rate when given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeWish {
+    pub width: i32,
+    pub height: i32,
+    /// Millihertz; `None`: the fastest at that size.
+    pub refresh_mhz: Option<i32>,
+}
+
+impl ModeWish {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (size, refresh) = match text.split_once('@') {
+            Some((size, refresh)) => (size, Some(refresh)),
+            None => (text, None),
+        };
+        let (width, height) = size.split_once('x')?;
+        let (width, height): (i32, i32) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return None;
+        }
+        let refresh_mhz = match refresh {
+            Some(hz) => {
+                let hz: f64 = hz.trim().trim_end_matches("Hz").trim().parse().ok()?;
+                if !(1.0..=1000.0).contains(&hz) {
+                    return None;
+                }
+                Some((hz * 1000.0).round() as i32)
+            }
+            None => None,
+        };
+        Some(Self {
+            width,
+            height,
+            refresh_mhz,
+        })
+    }
+
+    /// Which of `modes` (`width`, `height`, refresh in millihertz) it means:
+    /// the same size, and the refresh nearest the one asked for (within
+    /// 1 Hz) or else the fastest.
+    pub fn pick(&self, modes: &[(i32, i32, i32)]) -> Option<usize> {
+        let sized = modes
+            .iter()
+            .enumerate()
+            .filter(|(_, (w, h, _))| *w == self.width && *h == self.height);
+        match self.refresh_mhz {
+            Some(wanted) => sized
+                .filter(|(_, (_, _, mhz))| (mhz - wanted).abs() <= 1000)
+                .min_by_key(|(_, (_, _, mhz))| (mhz - wanted).abs())
+                .map(|(index, _)| index),
+            None => sized
+                .max_by_key(|(index, (_, _, mhz))| (*mhz, std::cmp::Reverse(*index)))
+                .map(|(index, _)| index),
+        }
+    }
+}
+
+/// How a mode is written in `[output] mode`: `1366x768@60` or
+/// `1920x1080@59.94`.
+pub fn mode_text(width: i32, height: i32, refresh_mhz: i32) -> String {
+    let hz = f64::from(refresh_mhz) / 1000.0;
+    let hz = format!("{hz:.2}");
+    let hz = hz.trim_end_matches('0').trim_end_matches('.');
+    format!("{width}x{height}@{hz}")
+}
+
 /// `HH:MM` as minutes after midnight.
 pub fn parse_clock(text: &str) -> Option<u32> {
     let (hours, minutes) = text.trim().split_once(':')?;
@@ -908,6 +1011,8 @@ pub struct Config {
     pub shell: ShellConfig,
     pub desktop: DesktopConfig,
     pub night_light: NightLightConfig,
+    /// The screen's mode.
+    pub output: OutputConfig,
     pub rules: RuleSet,
     pub bindings: Vec<Binding>,
     /// Commands started once when the compositor comes up.
@@ -1053,6 +1158,7 @@ impl Default for Config {
             shell: ShellConfig::default(),
             desktop: DesktopConfig::default(),
             night_light: NightLightConfig::default(),
+            output: OutputConfig::default(),
             rules: RuleSet::default(),
             bindings: Vec::new(),
             startup: Vec::new(),
@@ -1190,6 +1296,8 @@ impl Config {
         desktop.validate().map_err(ConfigError::Invalid)?;
         let night_light = raw.night_light.unwrap_or_default();
         night_light.validate().map_err(ConfigError::Invalid)?;
+        let output = raw.output.unwrap_or_default();
+        output.validate().map_err(ConfigError::Invalid)?;
 
         Ok(Config {
             layout,
@@ -1204,6 +1312,7 @@ impl Config {
             shell,
             desktop,
             night_light,
+            output,
             rules,
             bindings,
             startup: raw.startup.unwrap_or_default(),
@@ -1363,6 +1472,7 @@ impl Config {
             shell: &'a ShellConfig,
             desktop: &'a DesktopConfig,
             night_light: &'a NightLightConfig,
+            output: &'a OutputConfig,
             default_profile: &'a Option<String>,
             rules: &'a [WindowRule],
             bindings: BTreeMap<String, String>,
@@ -1384,6 +1494,7 @@ impl Config {
             shell: &self.shell,
             desktop: &self.desktop,
             night_light: &self.night_light,
+            output: &self.output,
             default_profile: &self.default_profile,
             rules: self.rules.rules(),
             bindings,
@@ -1425,6 +1536,7 @@ struct RawConfig {
     shell: Option<ShellConfig>,
     desktop: Option<DesktopConfig>,
     night_light: Option<NightLightConfig>,
+    output: Option<OutputConfig>,
     rules: Option<Vec<WindowRule>>,
     bindings: Option<BTreeMap<String, String>>,
     startup: Option<Vec<String>>,
@@ -1471,6 +1583,7 @@ const TOLERANT_ORDER: &[&str] = &[
     "shell",
     "desktop",
     "night_light",
+    "output",
     "rules",
     "bindings",
     "startup",
@@ -2468,6 +2581,50 @@ mod tests {
             Config::load_or_default_tolerant(&dir.join("absent.toml")).expect("default");
         assert!(none.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_output_mode_parses_and_picks_the_mode_meant() {
+        assert_eq!(Config::default().output.wish(), None);
+        let config = Config::from_toml_str("[output]\nmode = \"1920x1080@59.94\"\n")
+            .expect("valid output section");
+        let wish = config.output.wish().expect("a mode");
+        assert_eq!(
+            (wish.width, wish.height, wish.refresh_mhz),
+            (1920, 1080, Some(59_940))
+        );
+        let reparsed =
+            Config::from_toml_str(&config.to_toml_string().expect("toml")).expect("reparse");
+        assert_eq!(reparsed.output, config.output);
+        for bad in [
+            "\"big\"",
+            "\"1920x\"",
+            "\"0x0\"",
+            "\"1920x1080@0\"",
+            "\"1920x1080@fast\"",
+        ] {
+            assert!(
+                Config::from_toml_str(&format!("[output]\nmode = {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+
+        let modes = [
+            (1920, 1080, 60_000),
+            (1920, 1080, 59_940),
+            (1920, 1080, 75_000),
+            (1280, 720, 60_000),
+        ];
+        let pick = |text: &str| ModeWish::parse(text).expect("wish").pick(&modes);
+        assert_eq!(pick("1920x1080"), Some(2), "the fastest at that size");
+        assert_eq!(pick("1920x1080@59.94"), Some(1));
+        assert_eq!(pick("1920x1080@60"), Some(0));
+        assert_eq!(pick("1920x1080@144"), None, "no such refresh");
+        assert_eq!(pick("1280x720@60.2"), Some(3), "within 1 Hz");
+        assert_eq!(pick("800x600"), None);
+        assert_eq!(mode_text(1920, 1080, 59_940), "1920x1080@59.94");
+        assert_eq!(mode_text(1366, 768, 60_000), "1366x768@60");
+        assert_eq!(mode_text(1366, 768, 60_020), "1366x768@60.02");
     }
 
     #[test]

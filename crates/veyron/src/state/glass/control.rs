@@ -87,7 +87,14 @@ pub enum Target {
     Mute,
     Media(MediaControl),
     Button(Button),
+    /// The "›" at the right end of the Wi-Fi and Bluetooth tiles: opens
+    /// the list of networks or devices.
+    More(Toggle),
 }
+
+/// The width at the right end of the Wi-Fi and Bluetooth tiles that opens
+/// their list instead of switching them.
+const MORE_W: i32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
@@ -120,6 +127,8 @@ pub enum ControlOutput {
     /// Switch between the dark and the light theme.
     Dark,
     Button(Button),
+    /// Open the networks (`Toggle::Wifi`) or devices (`Toggle::Bluetooth`).
+    Open(Toggle),
 }
 
 #[derive(Debug)]
@@ -558,7 +567,12 @@ impl ControlCentre {
         self.layout()
             .into_iter()
             .find(|(_, (bx, by, bw, bh))| x >= *bx && x < bx + bw && y >= *by && y < by + bh)
-            .map(|(target, (bx, by, _, bh))| match target {
+            .map(|(target, (bx, by, bw, bh))| match target {
+                Target::Tile(toggle @ (Toggle::Wifi | Toggle::Bluetooth))
+                    if x >= bx + bw - MORE_W && (!self.fluent || y < by + F_TILE) =>
+                {
+                    Target::More(toggle)
+                }
                 // The speaker at the left end of the sound slider mutes.
                 Target::Volume if self.fluent && x < bx + F_SLIDER_END - 6 => Target::Mute,
                 Target::Volume if !self.fluent && x < bx + 40 && y > by + bh / 2 - 6 => {
@@ -676,6 +690,7 @@ impl ControlCentre {
                 None
             }
             Target::Button(button) => Some(ControlOutput::Button(button)),
+            Target::More(toggle) => Some(ControlOutput::Open(toggle)),
             Target::Brightness | Target::Volume => None,
         }
     }
@@ -826,7 +841,15 @@ impl ControlCentre {
                     let ink = if on { colors.on_accent } else { colors.text };
                     toggle_icon(&mut canvas, *toggle, cx, cy, ink);
                     let text_x = x + 10 + 32 + 10;
-                    let room = bw - (text_x - x) - 8;
+                    let mut room = bw - (text_x - x) - 8;
+                    if matches!(toggle, Toggle::Wifi | Toggle::Bluetooth) {
+                        room -= MORE_W - 8;
+                        let (mx, my) = ((x + bw - MORE_W / 2 - 2) as f32, (y + bh / 2) as f32);
+                        if self.hover == Some(Target::More(*toggle)) {
+                            canvas.disc(mx, my, 13.0, faint(colors, 0.12));
+                        }
+                        chevron(&mut canvas, mx, my, colors.muted);
+                    }
                     let name = ellipsize(label, &name, room);
                     canvas.text(
                         label,
@@ -982,7 +1005,8 @@ impl ControlCentre {
                     let nx = x + (bw - body.measure(&name)) / 2;
                     canvas.text(body, &name, nx, y + bh - 12, colors.muted, font.coverage);
                 }
-                Target::Mute => {}
+                // Drawn with their tile.
+                Target::Mute | Target::More(_) => {}
             }
         }
         // The music playing: its words left of the buttons.
@@ -1116,8 +1140,30 @@ impl ControlCentre {
                             with_alpha(ink.outline, 0.7),
                         );
                     }
-                    let (cx, cy) = button.center();
+                    let (mut cx, cy) = button.center();
                     let glyph = if on { ink.on_accent } else { ink.text };
+                    if let Target::Tile(toggle @ (Toggle::Wifi | Toggle::Bluetooth)) = target {
+                        // Split: the icon switches, the "›" opens the list.
+                        let split = rect.x + rect.w - MORE_W as f32;
+                        cx = (rect.x + split) / 2.0;
+                        let line = with_alpha(glyph, 0.3);
+                        fill_in(
+                            &mut canvas,
+                            (
+                                split - 1.0,
+                                rect.y + 9.0,
+                                split + 1.0,
+                                rect.y + F_TILE as f32 - 9.0,
+                            ),
+                            line,
+                            |px, _| 0.5 - (px - split).abs() + 0.5,
+                        );
+                        let mx = split + MORE_W as f32 / 2.0;
+                        if self.hover == Some(Target::More(toggle)) {
+                            canvas.disc(mx, cy, 12.0, with_alpha(glyph, 0.16));
+                        }
+                        chevron(&mut canvas, mx, cy, glyph);
+                    }
                     let name = match target {
                         Target::Tile(toggle) => {
                             toggle_icon(&mut canvas, toggle, cx, cy, glyph);
@@ -1213,7 +1259,8 @@ impl ControlCentre {
                     let (cx, cy) = rect.center();
                     button_icon(&mut canvas, button, cx, cy, ink.text);
                 }
-                Target::Mute => {}
+                // Drawn with their tile.
+                Target::Mute | Target::More(_) => {}
             }
         }
         // The music playing: a card with its words left of the buttons.
@@ -1281,6 +1328,16 @@ fn segment(px: f32, py: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32), width: 
     let (vx, vy, wx, wy) = (bx - ax, by - ay, px - ax, py - ay);
     let t = ((wx * vx + wy * vy) / (vx * vx + vy * vy).max(0.001)).clamp(0.0, 1.0);
     (wx - vx * t).hypot(wy - vy * t) - width / 2.0
+}
+
+/// A small "›": the tile opens a list.
+fn chevron(canvas: &mut Canvas, cx: f32, cy: f32, ink: [f32; 4]) {
+    let near = (cx - 6.0, cy - 8.0, cx + 6.0, cy + 8.0);
+    fill_in(canvas, near, ink, |px, py| {
+        let upper = segment(px, py, (cx - 2.0, cy - 5.0), (cx + 2.5, cy), 1.8);
+        let lower = segment(px, py, (cx + 2.5, cy), (cx - 2.0, cy + 5.0), 1.8);
+        0.5 - upper.min(lower)
+    });
 }
 
 fn ring(px: f32, py: f32, cx: f32, cy: f32, r: f32, width: f32) -> f32 {
@@ -1463,6 +1520,38 @@ mod tests {
             parse_connection("Casa\\:5G:802-11-wireless\n"),
             Some("Casa:5G".into())
         );
+    }
+
+    #[test]
+    fn the_wifi_chevron_opens_the_list_and_leaves_the_switch_alone() {
+        for fluent in [false, true] {
+            let mut centre = ControlCentre {
+                fluent,
+                ..Default::default()
+            };
+            centre.status.wifi = Some(true);
+            let (_, (x, y, w, _)) = *centre
+                .layout()
+                .iter()
+                .find(|(target, _)| *target == Target::Tile(Toggle::Wifi))
+                .expect("wifi tile");
+            let point = (f64::from(x + w - MORE_W / 2), f64::from(y + 10));
+            assert_eq!(centre.target_at(point), Some(Target::More(Toggle::Wifi)));
+            assert!(centre.press(point));
+            assert_eq!(
+                centre.release(point),
+                Some(ControlOutput::Open(Toggle::Wifi))
+            );
+            assert_eq!(centre.status.wifi, Some(true), "fluent: {fluent}");
+            // The tiles without a list have no chevron.
+            let (_, (x, y, w, _)) = *centre
+                .layout()
+                .iter()
+                .find(|(target, _)| *target == Target::Tile(Toggle::Quiet))
+                .expect("quiet tile");
+            let point = (f64::from(x + w - MORE_W / 2), f64::from(y + 10));
+            assert_eq!(centre.target_at(point), Some(Target::Tile(Toggle::Quiet)));
+        }
     }
 
     #[test]

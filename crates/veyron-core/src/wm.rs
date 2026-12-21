@@ -2031,6 +2031,30 @@ impl Wm {
         true
     }
 
+    /// A window its client made unresizable (minimum and maximum size the
+    /// same: a password prompt, a dialog) floats centred at that size
+    /// instead of being stretched into a tile. Applied once, with the
+    /// window's first identity; a rule that tiles it still can by toggling.
+    pub fn float_dialog(&mut self, id: WindowId, size: Size) -> Effects {
+        let mut effects = Effects::default();
+        if size.w <= 0 || size.h <= 0 {
+            return effects;
+        }
+        let Some((output_index, _, floating)) = self.locate(id) else {
+            return effects;
+        };
+        if floating {
+            return effects;
+        }
+        let viewport = self.viewport_of(output_index);
+        let rect = viewport.centered(size.clamp_to(viewport.size()));
+        if self.make_floating(id, rect) {
+            effects.layout_changed = true;
+            effects.focus_changed = true;
+        }
+        effects
+    }
+
     /// Put a window in the floating layer with an explicit geometry, clamped to
     /// the viewport. Returns whether anything changed.
     fn make_floating(&mut self, id: WindowId, rect: Rect) -> bool {
@@ -3528,6 +3552,25 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn an_unresizable_window_floats_centred_at_its_size() {
+        let mut wm = wm();
+        let tiled = open(&mut wm, 1)[0];
+        let dialog = wm.create_window(NewWindow::default());
+        let effects = wm.float_dialog(dialog, Size::new(440, 300));
+        assert!(effects.layout_changed);
+        let snapshot = wm.snapshot();
+        let placement = snapshot.placement_of(dialog).expect("placed");
+        assert_eq!((placement.rect.w, placement.rect.h), (440, 300));
+        let viewport = snapshot.viewport;
+        assert_eq!(placement.rect.x + 220, viewport.x + viewport.w / 2);
+        assert!(wm.window(dialog).expect("dialog").is_floating());
+        assert!(!wm.window(tiled).expect("tiled").is_floating());
+        // Once floating, nothing more happens; an empty size never floats.
+        assert!(!wm.float_dialog(dialog, Size::new(440, 300)).layout_changed);
+        assert!(!wm.float_dialog(tiled, Size::new(0, 300)).layout_changed);
     }
 
     #[test]

@@ -32,7 +32,9 @@ optdepends=('libxkbcommon-x11: run nested in an X11 session'
             'libxi: run nested in an X11 session'
             'xwayland-satellite: run X11 applications'
             'fuzzel: app launcher on a tap of the super key'
-            'xdg-desktop-portal-wlr: screen sharing and screenshots through portals')
+            'xdg-desktop-portal-wlr: screen sharing and screenshots through portals'
+            'greetd: the login screen (veyron-greeter)'
+            'cage: the kiosk compositor the login screen runs in')
 backup=('etc/xdg/xdg-desktop-portal-wlr/Veyron')
 provides=('veyron-wm')
 conflicts=('veyron-wm')
@@ -83,6 +85,17 @@ package() {
   install -Dm755 target/release/veyron "${pkgdir}/usr/bin/veyron"
   install -Dm755 target/release/veyronctl "${pkgdir}/usr/bin/veyronctl"
   install -Dm755 target/release/veyron-settings "${pkgdir}/usr/bin/veyron-settings"
+  install -Dm755 target/release/veyron-polkit "${pkgdir}/usr/bin/veyron-polkit"
+  install -Dm755 target/release/veyron-network "${pkgdir}/usr/bin/veyron-network"
+  # The login screen: examples only, greetd is set up by hand (docs/GREETER.md).
+  install -Dm755 target/release/veyron-greeter "${pkgdir}/usr/bin/veyron-greeter"
+  install -Dm644 packaging/greetd/config.toml \
+    "${pkgdir}/usr/share/doc/${pkgname}/greetd/config.toml"
+  install -Dm644 packaging/greetd/veyron-greeter.conf \
+    "${pkgdir}/usr/share/doc/${pkgname}/greetd/veyron-greeter.conf"
+  install -Dm644 docs/GREETER.md "${pkgdir}/usr/share/doc/${pkgname}/GREETER.md"
+  install -Dm644 packaging/veyron-network.desktop \
+    "${pkgdir}/usr/share/applications/veyron-network.desktop"
   install -Dm644 packaging/veyron-settings.desktop \
     "${pkgdir}/usr/share/applications/veyron-settings.desktop"
   install -Dm644 packaging/veyron-portals.conf \

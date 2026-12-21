@@ -72,6 +72,16 @@ export struct IconThemeCard {
     icons: [image],
 }
 
+// A screen mode on the Display page.
+export struct ModeCard {
+    title: string,
+    detail: string,
+    // "Recommended" and the like; empty for none.
+    badge: string,
+    // The one `[output] mode` asks for.
+    active: bool,
+}
+
 export struct PresetCard {
     name: string,
     // "Rice" for a whole look (shell, wallpaper, widgets); empty for a preset.
@@ -399,6 +409,14 @@ export component App inherits Window {
     in property <bool> focus-filter;
     in property <[PresetCard]> presets;
     in property <[IconThemeCard]> icon-themes;
+    // Display page: the modes, a line above them, and the question asked
+    // after a change (shown while `confirm-left` > 0).
+    in property <[ModeCard]> modes;
+    in property <string> modes-note;
+    in property <int> confirm-left;
+    in property <string> confirm-text;
+    in property <string> keep-label;
+    in property <string> revert-label;
     in property <string> in-use-label;
     in property <string> apply-label;
     in property <int> preview-radius;
@@ -436,6 +454,9 @@ export component App inherits Window {
     callback icon-theme-picked(int);
     callback icon-theme-install();
     callback icon-themes-installed(string);
+    callback mode-picked(int);
+    callback mode-kept();
+    callback mode-reverted();
 
     background: root.theme.background;
 
@@ -984,6 +1005,112 @@ export component App inherits Window {
                                         primary: !card.active;
                                         theme: root.theme;
                                         clicked => { root.icon-theme-picked(card-index); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Display: the question after a change, then one card per mode.
+                    if root.list-mode == 6 && !root.searching: VerticalLayout {
+                        spacing: 10px;
+                        if root.confirm-left > 0: Rectangle {
+                            border-radius: 22px;
+                            background: root.theme.surface-high;
+                            border-width: 2px;
+                            border-color: root.theme.primary;
+                            HorizontalLayout {
+                                padding: 16px;
+                                padding-left: 20px;
+                                spacing: 12px;
+                                Text {
+                                    text: root.confirm-text;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    color: root.theme.on-surface;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: root.revert-label;
+                                        theme: root.theme;
+                                        clicked => { root.mode-reverted(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: root.keep-label;
+                                        primary: true;
+                                        theme: root.theme;
+                                        clicked => { root.mode-kept(); }
+                                    }
+                                }
+                            }
+                        }
+                        if root.modes-note != "": Text {
+                            text: root.modes-note;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                            color: root.theme.on-surface-variant;
+                        }
+                        for card[card-index] in root.modes: Rectangle {
+                            height: 64px;
+                            border-radius: 20px;
+                            background: mode-touch.has-hover && !card.active ? root.theme.surface.mix(root.theme.primary, 92%) : root.theme.surface;
+                            border-width: card.active ? 2px : 0px;
+                            border-color: root.theme.primary;
+                            animate background { duration: 150ms; easing: ease-out; }
+                            mode-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.mode-picked(card-index); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 16px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: card.title;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                        color: root.theme.on-surface;
+                                    }
+                                    if card.detail != "": Text {
+                                        text: card.detail;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                        color: root.theme.on-surface-variant;
+                                    }
+                                }
+                                if card.badge != "": VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 26px;
+                                        width: badge-text.preferred-width + 20px;
+                                        border-radius: 13px;
+                                        background: root.theme.primary.transparentize(80%);
+                                        badge-text := Text {
+                                            text: card.badge;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: root.theme.primary;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 104px;
+                                    PillButton {
+                                        text: card.active ? root.in-use-label : root.apply-label;
+                                        primary: !card.active;
+                                        theme: root.theme;
+                                        clicked => { root.mode-picked(card-index); }
                                     }
                                 }
                             }

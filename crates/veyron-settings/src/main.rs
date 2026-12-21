@@ -28,7 +28,9 @@ use store::{Setting, Store};
 mod ui {
     slint::include_modules!();
 }
-use ui::{App, FieldRow, IconThemeCard, PageInfo, Pair, PresetCard, Row, TableItem, Theme};
+use ui::{
+    App, FieldRow, IconThemeCard, ModeCard, PageInfo, Pair, PresetCard, Row, TableItem, Theme,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Lang {
@@ -74,6 +76,189 @@ struct Shared {
     /// The installed icon themes and their sample icons, read the first time
     /// the Icons page opens (the first entry follows the desktop).
     icon_themes: std::cell::OnceCell<Vec<(String, String, Vec<slint::Image>)>>,
+    /// What the Display page's cards stand for, as last shown.
+    display: RefCell<DisplayModes>,
+    /// A mode change not yet kept: it goes back by itself.
+    revert: Option<Revert>,
+}
+
+/// The Display page's cards: the `[output] mode` text of each ("auto"
+/// first), and whether this session switches modes at all.
+#[derive(Debug, Default)]
+struct DisplayModes {
+    texts: Vec<String>,
+    switchable: bool,
+}
+
+/// How long a new mode waits for "Keep" before going back.
+const REVERT_SECONDS: u32 = 15;
+
+/// A mode change waiting for "Keep": what to put back (`None`: no
+/// `[output] mode`, i.e. auto) and the seconds left.
+#[derive(Debug, Clone)]
+struct Revert {
+    previous: Option<String>,
+    left: u32,
+}
+
+/// `60.02` as "60.02 Hz" or "60,02 Hz".
+fn hertz(refresh_mhz: i32, lang: Lang) -> String {
+    let text = format!("{:.2}", f64::from(refresh_mhz) / 1000.0);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = if lang == Lang::Pt {
+        text.replace('.', ",")
+    } else {
+        text.to_string()
+    };
+    format!("{text} Hz")
+}
+
+/// The Display page: "Automatic", then every mode the running Veyron's
+/// screen offers, and a line above them.
+fn display_cards(state: &Shared) -> (Vec<ModeCard>, String) {
+    let lang = state.lang;
+    let wanted = match state.store.get(&["output", "mode"]) {
+        Some(Setting::Text(text)) if !text.trim().is_empty() => text.trim().to_string(),
+        _ => "auto".to_string(),
+    };
+    let wish = veyron_core::config::ModeWish::parse(&wanted);
+    let output = match veyron_ipc::request_default(&veyron_ipc::Request::Outputs) {
+        Ok(veyron_ipc::Response::Outputs { outputs }) => outputs.into_iter().next(),
+        _ => None,
+    };
+    let mut cards = Vec::new();
+    let mut texts = Vec::new();
+    let preferred = output
+        .as_ref()
+        .and_then(|output| output.modes.iter().find(|mode| mode.preferred).copied());
+    cards.push(ModeCard {
+        title: lang.pick(("Automatic", "Automático")).into(),
+        detail: match preferred {
+            Some(mode) => format!(
+                "{} · {} × {} · {}",
+                lang.pick(("What the screen recommends", "O que a tela recomenda")),
+                mode.width,
+                mode.height,
+                hertz(mode.refresh_mhz, lang)
+            ),
+            None => lang
+                .pick(("What the screen recommends", "O que a tela recomenda"))
+                .to_string(),
+        }
+        .into(),
+        badge: SharedString::new(),
+        active: wish.is_none(),
+    });
+    texts.push("auto".to_string());
+
+    let Some(output) = output else {
+        // Not under Veyron: at least the mode the file asks for.
+        if let Some(wish) = wish {
+            cards.push(ModeCard {
+                title: format!("{} × {}", wish.width, wish.height).into(),
+                detail: wish
+                    .refresh_mhz
+                    .map(|mhz| hertz(mhz, lang))
+                    .unwrap_or_default()
+                    .into(),
+                badge: SharedString::new(),
+                active: true,
+            });
+            texts.push(wanted);
+        }
+        *state.display.borrow_mut() = DisplayModes {
+            texts,
+            switchable: false,
+        };
+        let note = lang.pick((
+            "Veyron is not running here: open this page in a Veyron session to see the screen's modes.",
+            "O Veyron não está rodando aqui: abra esta página numa sessão do Veyron para ver os modos da tela.",
+        ));
+        return (cards, note.to_string());
+    };
+
+    let sizes: Vec<(i32, i32, i32)> = output
+        .modes
+        .iter()
+        .map(|mode| (mode.width, mode.height, mode.refresh_mhz))
+        .collect();
+    let picked = wish.and_then(|wish| wish.pick(&sizes));
+    for (index, mode) in output.modes.iter().enumerate() {
+        let current = output.current.is_some_and(|current| {
+            (current.width, current.height, current.refresh_mhz)
+                == (mode.width, mode.height, mode.refresh_mhz)
+        });
+        let mut detail = hertz(mode.refresh_mhz, lang);
+        if current {
+            detail.push_str(lang.pick((" · on screen now", " · na tela agora")));
+        }
+        cards.push(ModeCard {
+            title: format!("{} × {}", mode.width, mode.height).into(),
+            detail: detail.into(),
+            badge: if mode.preferred {
+                lang.pick(("Recommended", "Recomendado")).into()
+            } else {
+                SharedString::new()
+            },
+            active: picked == Some(index),
+        });
+        texts.push(veyron_core::config::mode_text(
+            mode.width,
+            mode.height,
+            mode.refresh_mhz,
+        ));
+    }
+    let mut note = format!("{} · {} {}", output.name, output.make, output.model);
+    if wish.is_some() && picked.is_none() {
+        note.push_str(lang.pick((
+            ". The mode in the file is not one this screen offers; it runs at the recommended one.",
+            ". O modo no arquivo não é um que esta tela oferece; ela usa o recomendado.",
+        )));
+    }
+    if !output.switchable {
+        note = lang
+            .pick((
+                "This session cannot change the mode (it runs in a window): the choice applies in a Veyron session started from a TTY.",
+                "Esta sessão não muda o modo (roda numa janela): a escolha vale numa sessão do Veyron iniciada pelo TTY.",
+            ))
+            .to_string();
+    }
+    *state.display.borrow_mut() = DisplayModes {
+        texts,
+        switchable: output.switchable,
+    };
+    (cards, note)
+}
+
+/// Show the question after a mode change, or hide it.
+fn show_revert(app: &App, state: &Shared) {
+    let lang = state.lang;
+    match &state.revert {
+        Some(revert) => {
+            app.set_confirm_left(revert.left as i32);
+            app.set_confirm_text(
+                format!(
+                    "{} {} s.",
+                    lang.pick((
+                        "Keep this mode? Going back to the previous one in",
+                        "Manter este modo? Voltando ao anterior em",
+                    )),
+                    revert.left
+                )
+                .into(),
+            );
+        }
+        None => app.set_confirm_left(0),
+    }
+}
+
+/// Put `[output] mode` back as it was before the change.
+fn put_back_mode(app: &App, state: &mut Shared, previous: Option<String>) {
+    match previous {
+        Some(text) => state.store.set(&["output", "mode"], &Setting::Text(text)),
+        None => state.store.reset(&["output", "mode"]),
+    }
+    commit(app, state);
 }
 
 /// Veyron's mark for the sidebar.
@@ -576,6 +761,7 @@ fn refresh(app: &App, state: &Shared) {
             ("", ""),
             ("Add", "Adicionar"),
         ),
+        List::Modes => (6, Vec::new(), Vec::new(), ("", ""), ("", ""), ("", "")),
         List::IconThemes => (
             5,
             Vec::new(),
@@ -683,6 +869,14 @@ fn refresh(app: &App, state: &Shared) {
     } else {
         Vec::new()
     })));
+    let (modes, modes_note) = if mode == 6 {
+        display_cards(state)
+    } else {
+        (Vec::new(), String::new())
+    };
+    app.set_modes(ModelRc::new(VecModel::from(modes)));
+    app.set_modes_note(modes_note.into());
+    show_revert(app, state);
     app.set_icon_themes(ModelRc::new(VecModel::from(if mode == 5 {
         icon_theme_cards(state)
     } else {
@@ -962,6 +1156,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         lang,
         icon_themes: std::cell::OnceCell::new(),
+        display: RefCell::default(),
+        revert: None,
     }));
     let snapshot = std::env::var_os("VEYRON_SETTINGS_SNAPSHOT").map(PathBuf::from);
     let snapshot_window = match snapshot {
@@ -992,6 +1188,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_search_hint(lang.pick(("Search settings", "Buscar ajustes")).into());
     app.set_nothing_found(lang.pick(("Nothing found.", "Nada encontrado.")).into());
     app.set_in_use_label(lang.pick(("In use", "Em uso")).into());
+    app.set_keep_label(lang.pick(("Keep", "Manter")).into());
+    app.set_revert_label(lang.pick(("Go back", "Voltar")).into());
     app.set_apply_label(lang.pick(("Use", "Usar")).into());
     app.set_empty_label(
         lang.pick((
@@ -1399,6 +1597,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         refresh(&app, state);
     });
 
+    on!(on_mode_picked, |app, state, index| {
+        let (text, switchable) = {
+            let display = state.display.borrow();
+            let Some(text) = display.texts.get(index.max(0) as usize).cloned() else {
+                return;
+            };
+            (text, display.switchable)
+        };
+        let previous = match state.store.get(&["output", "mode"]) {
+            Some(Setting::Text(previous)) if !previous.trim().is_empty() => {
+                Some(previous.trim().to_string())
+            }
+            _ => None,
+        };
+        if previous.as_deref().unwrap_or("auto") == text {
+            return;
+        }
+        if text == "auto" {
+            state.store.reset(&["output", "mode"]);
+        } else {
+            state.store.set(&["output", "mode"], &Setting::Text(text));
+        }
+        // A screen that goes dark cannot answer: without "Keep" it comes back.
+        // An earlier change still waiting keeps its own way back.
+        if switchable {
+            let previous = state
+                .revert
+                .take()
+                .map_or(previous, |revert| revert.previous);
+            state.revert = Some(Revert {
+                previous,
+                left: REVERT_SECONDS,
+            });
+        }
+        commit(&app, state);
+    });
+
+    on!(on_mode_kept, |app, state| {
+        state.revert = None;
+        refresh(&app, state);
+    });
+
+    on!(on_mode_reverted, |app, state| {
+        if let Some(revert) = state.revert.take() {
+            put_back_mode(&app, state, revert.previous);
+        }
+    });
+
     on!(on_icon_theme_picked, |app, state, index| {
         let Some((id, ..)) = state
             .icon_themes
@@ -1495,6 +1741,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     });
+
+    // The Display page's countdown after a mode change.
+    let countdown = slint::Timer::default();
+    {
+        let weak = app.as_weak();
+        let shared = state.clone();
+        countdown.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                let Some(app) = weak.upgrade() else { return };
+                let state = &mut *shared.borrow_mut();
+                let Some(revert) = &mut state.revert else {
+                    return;
+                };
+                revert.left = revert.left.saturating_sub(1);
+                if revert.left == 0 {
+                    let previous = state.revert.take().and_then(|revert| revert.previous);
+                    put_back_mode(&app, state, previous);
+                } else {
+                    // Also picks up the mode once Veyron switched to it.
+                    refresh(&app, state);
+                }
+            },
+        );
+    }
 
     if let (Some(path), Some(window)) = (snapshot, snapshot_window) {
         app.show()?;
@@ -1600,6 +1872,8 @@ mod tests {
             },
             lang: Lang::Pt,
             icon_themes: std::cell::OnceCell::new(),
+            display: RefCell::default(),
+            revert: None,
         };
         let found = rows(&state, 0);
         assert!(found.iter().any(|row| row.label == "Animações"));

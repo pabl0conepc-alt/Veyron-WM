@@ -186,6 +186,7 @@ mod menu_layout;
 #[cfg(feature = "orb-shell")]
 mod orb;
 mod osd;
+mod output_management;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 mod wallpaper;
@@ -585,6 +586,9 @@ pub struct Veyron {
     /// Keyboard settings last applied, to recompile the keymap only when a
     /// reload changes it.
     applied_input: InputConfig,
+    /// `[output]` last applied, so a reload switches modes only when it
+    /// changed (a mode set by an output tool stays until then).
+    applied_output: veyron_core::config::OutputConfig,
 
     wm: Wm,
     windows: HashMap<WindowId, Window>,
@@ -641,6 +645,8 @@ pub struct Veyron {
     /// Taskbars (`wlr-foreign-toplevel-management`) and what they were told.
     #[cfg(feature = "foreign-toplevel")]
     foreign_toplevels: foreign_toplevel::ForeignToplevels,
+    /// `wlr-output-management` managers and what they were told.
+    output_management: output_management::OutputManagement,
     /// `wlr-screencopy` copies waiting for the next rendered frame.
     #[cfg(feature = "screencopy")]
     screencopy: Vec<screencopy::PendingCopy>,
@@ -799,6 +805,8 @@ impl Veyron {
         if let Backend::Drm(drm) = &mut state.backend {
             drm.attach_output(&state.output)?;
         }
+        state.advertise_modes();
+        state.apply_output_config();
         Ok(state)
     }
 
@@ -917,6 +925,10 @@ impl Veyron {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
+        dh.create_global::<Self, smithay::reexports::wayland_protocols_wlr::output_management::v1::server::zwlr_output_manager_v1::ZwlrOutputManagerV1, ()>(
+            output_management::VERSION,
+            (),
+        );
         #[cfg(feature = "foreign-toplevel")]
         dh.create_global::<Self, smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1, ()>(
             foreign_toplevel::VERSION,
@@ -996,6 +1008,7 @@ impl Veyron {
             cursor_status: CursorImageStatus::default_named(),
             cursors,
             applied_input: input,
+            applied_output: veyron_core::config::OutputConfig::default(),
             wm,
             windows: HashMap::new(),
             mapped: HashMap::new(),
@@ -1028,6 +1041,7 @@ impl Veyron {
             screencopy: Vec::new(),
             #[cfg(feature = "foreign-toplevel")]
             foreign_toplevels: Default::default(),
+            output_management: Default::default(),
             exit: false,
             super_armed: false,
             super_tapped: false,
@@ -1110,6 +1124,14 @@ impl Veyron {
                  WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE{}",
                 if display { " DISPLAY" } else { "" }
             ));
+        }
+        // The admin password dialog. Not when the user starts an agent of
+        // their own; with one already serving, veyron-polkit exits quietly.
+        if matches!(state.backend, Backend::Drm(_))
+            && on_path("veyron-polkit")
+            && !startup.iter().any(|command| command.contains("polkit"))
+        {
+            spawn("veyron-polkit");
         }
         for command in startup {
             spawn(&command);
@@ -1281,6 +1303,10 @@ impl Veyron {
                 if self.glass.tick(now, info) {
                     self.needs_redraw = true;
                 }
+                if let Some(output) = self.glass.due(now) {
+                    self.needs_redraw = true;
+                    self.glass_output(Some(output));
+                }
                 // A maximized window takes the dock's strip (and gives it
                 // back): the usable area changes.
                 if self.glass.reserve() != reserved {
@@ -1433,6 +1459,7 @@ impl Veyron {
         }
         #[cfg(feature = "foreign-toplevel")]
         self.refresh_foreign_toplevels();
+        self.refresh_output_heads();
         #[cfg(feature = "ipc")]
         self.publish_events();
         Ok(())
@@ -1823,8 +1850,173 @@ impl Veyron {
                 tracing::error!(%error, "could not drive the new display");
             }
         }
+        // The new screen gets the configured mode when it has it.
+        self.applied_output = veyron_core::config::OutputConfig::default();
+        self.apply_output_config();
         self.sync_layout();
         self.force_full_redraw();
+    }
+
+    /// The modes the screen offers. Nested and headless sessions have one:
+    /// the size they were given.
+    pub fn screen_modes(&self) -> Vec<crate::drm::ScreenMode> {
+        if let Backend::Drm(drm) = &self.backend {
+            return drm.modes();
+        }
+        self.output
+            .current_mode()
+            .map(|mode| crate::drm::ScreenMode {
+                width: mode.size.w,
+                height: mode.size.h,
+                refresh_mhz: mode.refresh,
+                preferred: true,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Tell clients (`wl_output`) every mode the screen offers and which
+    /// one it prefers.
+    fn advertise_modes(&mut self) {
+        let modes = self.screen_modes();
+        let as_mode = |mode: &crate::drm::ScreenMode| Mode {
+            size: (mode.width, mode.height).into(),
+            refresh: mode.refresh_mhz,
+        };
+        let current = self.output.current_mode();
+        for old in self.output.modes() {
+            if Some(old) != current && !modes.iter().any(|mode| as_mode(mode) == old) {
+                self.output.delete_mode(old);
+            }
+        }
+        for mode in &modes {
+            self.output.add_mode(as_mode(mode));
+        }
+        self.output_management.mark_dirty();
+        match modes.iter().find(|mode| mode.preferred) {
+            Some(preferred) => self.output.set_preferred(as_mode(preferred)),
+            None => {
+                if let Some(current) = current {
+                    self.output.set_preferred(current);
+                }
+            }
+        }
+    }
+
+    /// The mode the screen runs at.
+    pub fn screen_mode(&self) -> Option<crate::drm::ScreenMode> {
+        let current = self.output.current_mode()?;
+        let preferred = self.output.preferred_mode() == Some(current);
+        Some(crate::drm::ScreenMode {
+            width: current.size.w,
+            height: current.size.h,
+            refresh_mhz: current.refresh,
+            preferred,
+        })
+    }
+
+    /// Apply `[output]` when it changed since the last time.
+    fn apply_output_config(&mut self) {
+        let wanted = self.wm.config().output.clone();
+        if wanted == self.applied_output {
+            return;
+        }
+        self.applied_output = wanted.clone();
+        let modes = self.screen_modes();
+        let sizes: Vec<(i32, i32, i32)> = modes
+            .iter()
+            .map(|mode| (mode.width, mode.height, mode.refresh_mhz))
+            .collect();
+        let target = match wanted.wish() {
+            Some(wish) => match wish.pick(&sizes) {
+                Some(index) => modes[index],
+                None => {
+                    tracing::warn!(mode = wanted.mode, "the screen does not offer this mode");
+                    self.notify_always(
+                        if crate::notify::portuguese() {
+                            "A tela não tem esse modo"
+                        } else {
+                            "The screen has no such mode"
+                        },
+                        Some(&wanted.mode),
+                    );
+                    return;
+                }
+            },
+            None => match modes.iter().find(|mode| mode.preferred).or(modes.first()) {
+                Some(mode) => *mode,
+                None => return,
+            },
+        };
+        if let Err(error) = self.set_screen_mode(target) {
+            self.notify_always(
+                if crate::notify::portuguese() {
+                    "Não foi possível mudar o modo da tela"
+                } else {
+                    "Could not change the screen mode"
+                },
+                Some(&error),
+            );
+        }
+    }
+
+    /// Drive the screen at `target`; on failure the previous mode comes
+    /// back. Only standalone sessions can switch.
+    pub fn set_screen_mode(&mut self, target: crate::drm::ScreenMode) -> Result<(), String> {
+        let current = self.screen_mode();
+        let same = |mode: Option<crate::drm::ScreenMode>| {
+            mode.is_some_and(|mode| {
+                (mode.width, mode.height, mode.refresh_mhz)
+                    == (target.width, target.height, target.refresh_mhz)
+            })
+        };
+        if same(current) {
+            return Ok(());
+        }
+        let Backend::Drm(drm) = &mut self.backend else {
+            return Err("only a standalone session can change the screen mode".into());
+        };
+        let switched = drm
+            .switch_mode(target)
+            .map_err(|error| error.to_string())
+            .and_then(|spec| {
+                // The swapchain follows the output's mode: set it first.
+                self.output
+                    .change_current_state(Some(spec.mode), None, None, None);
+                drm.attach_output(&self.output)
+                    .map(|()| spec)
+                    .map_err(|error| error.to_string())
+            });
+        match switched {
+            Ok(spec) => {
+                tracing::info!(
+                    width = target.width,
+                    height = target.height,
+                    refresh_mhz = target.refresh_mhz,
+                    "screen mode changed"
+                );
+                self.update_output(spec.mode);
+                self.sync_layout();
+                self.force_full_redraw();
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not change the screen mode, going back");
+                if let (Some(previous), Backend::Drm(drm)) = (current, &mut self.backend) {
+                    if let Ok(spec) = drm.switch_mode(previous) {
+                        self.output
+                            .change_current_state(Some(spec.mode), None, None, None);
+                        if let Err(error) = drm.attach_output(&self.output) {
+                            tracing::error!(%error, "could not go back to the previous mode");
+                        }
+                        self.update_output(spec.mode);
+                    }
+                }
+                self.sync_layout();
+                self.force_full_redraw();
+                Err(error)
+            }
+        }
     }
 
     fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
@@ -3820,16 +4012,39 @@ impl Veyron {
         }
     }
 
+    /// Lock the session: hyprlock dressed as Caelestia's lock when it is
+    /// installed, else swaylock, else whatever answers logind.
+    fn lock_screen(&mut self) {
+        if on_path("hyprlock") {
+            let size = self.output_logical_size();
+            match crate::lockscreen::prepare(
+                &self.palette,
+                self.wallpaper.image(),
+                (size.w, size.h),
+                crate::notify::portuguese(),
+            ) {
+                Ok(config) => {
+                    spawn(&format!(
+                        "hyprlock --config {}",
+                        crate::lockscreen::shell_quote(&config)
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not write the lock screen; hyprlock uses its own look");
+                    spawn("hyprlock");
+                }
+            }
+        } else if on_path("swaylock") {
+            spawn("swaylock");
+        } else {
+            spawn("loginctl lock-session");
+        }
+    }
+
     /// Carry out a power action picked in the menu.
     fn run_menu_action(&mut self, action: menu::MenuAction) {
         match action {
-            menu::MenuAction::Lock => {
-                if on_path("swaylock") {
-                    spawn("swaylock");
-                } else {
-                    spawn("loginctl lock-session");
-                }
-            }
+            menu::MenuAction::Lock => self.lock_screen(),
             menu::MenuAction::Suspend => {
                 spawn("systemctl suspend");
             }
@@ -4213,8 +4428,30 @@ impl Veyron {
                 })
                 .unwrap_or_default()
         });
+        // The first identity is when rules apply; an unresizable window
+        // (a dialog) floats then too, once, so the user can still tile it.
+        let first = self
+            .wm
+            .window(id)
+            .is_some_and(|window| window.app_id().is_empty() && window.title().is_empty());
+        let sizes = with_states(toplevel.wl_surface(), |states| {
+            let mut cached = states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let current = cached.current();
+            (current.min_size, current.max_size)
+        });
         let effects = self.wm.set_window_identity(id, &app_id, &title);
         self.apply_effects(effects);
+        if first && !(app_id.is_empty() && title.is_empty()) {
+            let (min, max) = sizes;
+            if min.w > 0 && min.h > 0 && min == max {
+                let effects = self
+                    .wm
+                    .float_dialog(id, veyron_core::Size::new(min.w, min.h));
+                self.apply_effects(effects);
+            }
+        }
     }
 
     /// Regenerate the Material palette from `[theme]` and, in a real session,
@@ -4299,6 +4536,7 @@ impl Veyron {
                 self.wallpaper.configure(&wallpaper_config);
                 self.livewall.configure(&wallpaper_config);
                 self.apply_input_config(input);
+                self.apply_output_config();
                 self.refresh_theme();
                 let own_write = std::mem::take(&mut self.own_write);
                 if !warnings.is_empty() {
@@ -4385,7 +4623,7 @@ impl Veyron {
         self.livewall.set_output(mode.size.w, mode.size.h);
         self.output
             .change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
+        self.advertise_modes();
         self.space.map_output(&self.output, (0, 0));
         self.damage_tracker =
             OutputDamageTracker::new(mode.size, 1.0, self.backend.render_transform());

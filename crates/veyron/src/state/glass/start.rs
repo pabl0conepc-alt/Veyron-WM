@@ -45,12 +45,19 @@ const RECENT_MAX: usize = 4;
 const FOOTER_H: f32 = 60.0;
 const POWER_ROW: f32 = 34.0;
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
+/// Three clicks on the power button, each within this of the one before,
+/// start the shutdown countdown.
+const TRIPLE_GAP: Duration = Duration::from_millis(500);
+/// How long the countdown runs before the machine shuts down. Any click on
+/// the menu, Escape or closing the menu stops it.
+const COUNTDOWN: Duration = Duration::from_secs(3);
 const OPEN: SpringConfig = SpringConfig::GENTLE;
 const SCROLL: SpringConfig = SpringConfig::QUICK;
-const POWER: [MenuAction; 5] = [
+const POWER: [MenuAction; 6] = [
     MenuAction::Lock,
     MenuAction::Suspend,
     MenuAction::Logout,
+    MenuAction::Hibernate,
     MenuAction::Reboot,
     MenuAction::PowerOff,
 ];
@@ -115,6 +122,12 @@ pub struct Start {
     held: Option<Target>,
     power_open: bool,
     confirm: Option<(MenuAction, Instant)>,
+    /// When the last clicks on the power button came, and how many in a row.
+    power_clicks: Option<(u8, Instant)>,
+    /// A running shutdown countdown: when it ends.
+    shutdown_at: Option<Instant>,
+    /// The whole seconds the countdown showed when last drawn.
+    shutdown_shown: u64,
     user: String,
     shown: Spring,
     buffer: MemoryRenderBuffer,
@@ -141,6 +154,9 @@ impl Default for Start {
             held: None,
             power_open: false,
             confirm: None,
+            power_clicks: None,
+            shutdown_at: None,
+            shutdown_shown: 0,
             user: user_name(),
             shown: Spring::new(0.0),
             buffer: empty_buffer(),
@@ -234,6 +250,8 @@ impl Start {
             self.power_open = false;
             self.confirm = None;
         }
+        self.shutdown_at = None;
+        self.power_clicks = None;
         self.hover = None;
         self.held = None;
         self.dirty = true;
@@ -471,6 +489,12 @@ impl Start {
         if self.target_at(point) != Some(held) {
             return None;
         }
+        // During the countdown any click on the menu stops it, and does
+        // nothing else.
+        if self.shutdown_at.take().is_some() {
+            self.power_clicks = None;
+            return None;
+        }
         match held {
             Target::Toggle => {
                 self.view = if self.view == View::Home {
@@ -489,8 +513,20 @@ impl Start {
                 Row::Letter(_) => None,
             },
             Target::Power => {
-                self.power_open = !self.power_open;
+                let clicks = match self.power_clicks {
+                    Some((count, at)) if now.duration_since(at) <= TRIPLE_GAP => count + 1,
+                    _ => 1,
+                };
                 self.confirm = None;
+                if clicks >= 3 {
+                    self.power_clicks = None;
+                    self.power_open = true;
+                    self.shutdown_at = Some(now + COUNTDOWN);
+                    self.shutdown_shown = COUNTDOWN.as_secs();
+                } else {
+                    self.power_clicks = Some((clicks, now));
+                    self.power_open = !self.power_open;
+                }
                 None
             }
             Target::PowerItem(index) => {
@@ -539,7 +575,9 @@ impl Start {
                 None
             }
             Key::Escape => {
-                if self.power_open {
+                if self.shutdown_at.take().is_some() {
+                    self.power_clicks = None;
+                } else if self.power_open {
                     self.power_open = false;
                 } else if !self.query.is_empty() {
                     self.query.clear();
@@ -597,6 +635,22 @@ impl Start {
         self.dirty = true;
     }
 
+    /// The countdown ran out: close the menu and shut down.
+    pub fn due(&mut self, now: Instant) -> Option<StartOutput> {
+        let at = self.shutdown_at?;
+        if now < at {
+            return None;
+        }
+        self.set_open(false);
+        Some(StartOutput::Power(MenuAction::PowerOff))
+    }
+
+    /// Whole seconds left on the countdown, rounded up.
+    fn shutdown_left(&self, now: Instant) -> Option<u64> {
+        let left = self.shutdown_at?.saturating_duration_since(now);
+        Some(left.as_millis().div_ceil(1000) as u64)
+    }
+
     pub fn tick(&mut self, dt: f64) -> bool {
         let mut changed = false;
         let target = if self.open { 100.0 } else { 0.0 };
@@ -623,6 +677,12 @@ impl Start {
             self.confirm = None;
             self.dirty = true;
         }
+        if let Some(left) = self.shutdown_left(Instant::now()) {
+            if left != self.shutdown_shown {
+                self.shutdown_shown = left;
+                self.dirty = true;
+            }
+        }
         changed
     }
 
@@ -633,6 +693,7 @@ impl Start {
                 .scroll_spring
                 .is_settled(f64::from(self.scroll), &SCROLL)
             || (self.dirty && self.visible())
+            || self.shutdown_at.is_some()
     }
 
     pub fn prepare(
@@ -973,7 +1034,41 @@ impl Start {
                 1.0,
                 with_alpha(ink.outline, 0.8),
             );
-            for (index, action) in POWER.iter().enumerate() {
+            // The countdown takes the whole menu: a red band with the
+            // seconds left, and how to stop it.
+            if self.shutdown_at.is_some() {
+                let band = Rect::new(menu.x + 6.0, menu.y + 6.0, menu.w - 12.0, menu.h - 12.0);
+                fill_rounded(&mut canvas, band, radius::SMALL, ink.danger);
+                let seconds = self.shutdown_shown;
+                let (title, hint) = if pt {
+                    (format!("Desligando em {seconds} s"), "Clique para cancelar")
+                } else {
+                    (format!("Shutting down in {seconds} s"), "Click to cancel")
+                };
+                let middle = band.y + band.h / 2.0;
+                kit::text_centered(
+                    &mut canvas,
+                    font,
+                    body,
+                    &title,
+                    Rect::new(band.x, middle - 26.0, band.w, 26.0),
+                    ink.on_danger,
+                );
+                kit::text_centered(
+                    &mut canvas,
+                    font,
+                    label,
+                    hint,
+                    Rect::new(band.x, middle + 2.0, band.w, 22.0),
+                    with_alpha(ink.on_danger, 0.85),
+                );
+            }
+            let rows: &[MenuAction] = if self.shutdown_at.is_some() {
+                &[]
+            } else {
+                &POWER
+            };
+            for (index, action) in rows.iter().enumerate() {
                 let rect = at(self.power_item_rect(index));
                 let item_state = state(Target::PowerItem(index));
                 let asking = self.confirm.is_some_and(|(asked, _)| asked == *action);
@@ -1275,6 +1370,79 @@ mod tests {
             start.release(lock, now),
             Some(StartOutput::Power(MenuAction::Lock))
         );
+    }
+
+    #[test]
+    fn three_quick_clicks_on_power_count_down_to_a_shutdown() {
+        let mut start = start();
+        let now = Instant::now();
+        let power = screen(&start, start.power_rect().center());
+        let click = |start: &mut Start, at: Instant| {
+            start.press(power);
+            start.release(power, at)
+        };
+        // One click opens the options, as before.
+        assert_eq!(click(&mut start, now), None);
+        assert!(start.power_open);
+        assert!(start.shutdown_at.is_none());
+        // Three in a row start the countdown, without shutting down yet.
+        let gap = Duration::from_millis(200);
+        assert_eq!(click(&mut start, now + gap), None);
+        assert_eq!(click(&mut start, now + gap * 2), None);
+        assert!(start.power_open, "the countdown shows in the open menu");
+        let end = now + gap * 2 + COUNTDOWN;
+        assert_eq!(start.due(end - Duration::from_millis(1)), None);
+        assert_eq!(
+            start.due(end),
+            Some(StartOutput::Power(MenuAction::PowerOff))
+        );
+        assert!(!start.open, "the menu closes as it shuts down");
+    }
+
+    #[test]
+    fn a_click_or_escape_stops_the_countdown() {
+        let mut start = start();
+        let now = Instant::now();
+        let power = screen(&start, start.power_rect().center());
+        let triple = |start: &mut Start, at: Instant| {
+            for step in 0..3 {
+                start.press(power);
+                start.release(power, at + Duration::from_millis(100 * step));
+            }
+        };
+        triple(&mut start, now);
+        assert!(start.shutdown_at.is_some());
+        // A click anywhere on the menu cancels and does nothing else.
+        let lock = screen(&start, start.power_item_rect(0).center());
+        start.press(lock);
+        assert_eq!(start.release(lock, now + COUNTDOWN), None);
+        assert_eq!(start.due(now + COUNTDOWN * 2), None);
+        assert!(start.open);
+
+        let later = now + Duration::from_secs(10);
+        triple(&mut start, later);
+        assert!(start.shutdown_at.is_some());
+        assert_eq!(start.key(Key::Escape), None);
+        assert_eq!(start.due(later + COUNTDOWN * 2), None);
+
+        // Closing the menu cancels as well.
+        let later = later + Duration::from_secs(10);
+        triple(&mut start, later);
+        start.set_open(false);
+        assert_eq!(start.due(later + COUNTDOWN * 2), None);
+    }
+
+    #[test]
+    fn slow_clicks_only_toggle_the_options() {
+        let mut start = start();
+        let now = Instant::now();
+        let power = screen(&start, start.power_rect().center());
+        for step in 0..3u32 {
+            start.press(power);
+            start.release(power, now + TRIPLE_GAP * 2 * step);
+        }
+        assert!(start.shutdown_at.is_none());
+        assert!(start.power_open, "open, closed, open");
     }
 
     #[test]

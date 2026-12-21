@@ -20,6 +20,9 @@ Usage:
   veyronctl theme [--json]        Show the Material You colours
   veyronctl theme <OP>            toggle, dark, light, next, seed <#hex|preset>,
                                   variant <name|next>
+  veyronctl outputs [--json]      Show the screen and the modes it offers
+  veyronctl output-mode <MODE>    Drive the screen at WIDTHxHEIGHT[@HZ] or auto
+                                  until [output] in the configuration changes
   veyronctl rice list             Show the rices (built in and in ~/.local/share/veyron/rices)
   veyronctl rice <OP>             apply <name>, next, random, undo, save <name>
   veyronctl rice export <NAME> [FILE]  Pack a rice as .tar.gz to share
@@ -103,6 +106,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         },
         "launch" => return Err("usage: veyronctl launch <NAME>".into()),
         "theme" if words.len() == 1 => Request::Theme,
+        "outputs" if words.len() == 1 => Request::Outputs,
+        "output-mode" if words.len() == 2 => Request::OutputMode {
+            mode: words[1].clone(),
+        },
+        "output-mode" => return Err("usage: veyronctl output-mode <WIDTHxHEIGHT[@HZ]|auto>".into()),
         "ping" if words.len() == 1 => Request::Ping,
         "reload" if words.len() == 1 => Request::Reload,
         "quit" if words.len() == 1 => Request::Quit,
@@ -153,6 +161,40 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Response::Launched { name, command } => {
             println!("launched {name} ({command})");
+            Ok(())
+        }
+        Response::Outputs { outputs } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outputs)?);
+            } else {
+                for output in &outputs {
+                    println!(
+                        "{} ({} {}) {}x{} mm{}",
+                        output.name,
+                        output.make,
+                        output.model,
+                        output.physical_mm[0],
+                        output.physical_mm[1],
+                        if output.switchable { "" } else { "  (fixed)" }
+                    );
+                    for mode in &output.modes {
+                        let current = output.current.is_some_and(|current| {
+                            (current.width, current.height, current.refresh_mhz)
+                                == (mode.width, mode.height, mode.refresh_mhz)
+                        });
+                        println!(
+                            "  {} {}{}",
+                            if current { "*" } else { " " },
+                            veyron_core::config::mode_text(
+                                mode.width,
+                                mode.height,
+                                mode.refresh_mhz
+                            ),
+                            if mode.preferred { "  preferred" } else { "" }
+                        );
+                    }
+                }
+            }
             Ok(())
         }
         Response::Theme(report) => {

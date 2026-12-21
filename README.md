@@ -551,6 +551,19 @@ start = "20:00"
 end = "06:30"           # earlier than start: the next morning
 ```
 
+The screen's mode (resolution and refresh rate) is set on the Display page
+of `veyron-settings`, which asks to keep a new mode and goes back by itself
+after 15 seconds without an answer. `veyronctl outputs` lists the modes and
+`veyronctl output-mode 1920x1080@60` switches until the configuration changes.
+Output tools that speak `wlr-output-management` (`wlr-randr`, `wdisplays`,
+`kanshi`) work too. Veyron drives one screen at scale 1; standalone sessions
+only.
+
+```toml
+[output]
+mode = "auto"           # or "1920x1080" (fastest refresh) or "1920x1080@59.94"
+```
+
 The welcome screen comes once, on the first login in a real session; a
 file in `~/.local/state/veyron/welcomed` remembers it. `veyronctl welcome`
 opens it again.

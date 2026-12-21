@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Veyron Network
+Name[pt_BR]=Rede do Veyron
+Comment=Wi-Fi networks and Bluetooth devices
+Comment[pt_BR]=Redes Wi-Fi e dispositivos Bluetooth
+Exec=veyron-network
+Icon=network-wireless
+Categories=Settings;HardwareSettings;Network;
+Keywords=veyron;wifi;wi-fi;wireless;bluetooth;network;rede;
+StartupWMClass=veyron-network

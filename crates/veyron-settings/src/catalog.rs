@@ -60,6 +60,8 @@ pub enum List {
     Presets,
     /// The installed icon themes, each with a few of its icons.
     IconThemes,
+    /// The screen's modes (`[output] mode`), read from the running Veyron.
+    Modes,
     /// A list of strings (commands, folders).
     Strings {
         key: &'static [&'static str],
@@ -1246,6 +1248,13 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "display",
+        icon: "▭",
+        title: ("Display", "Tela"),
+        list: List::Modes,
+        entries: &[],
+    },
+    Page {
         id: "night-light",
         icon: "☾",
         title: ("Night light", "Luz noturna"),
@@ -1471,6 +1480,7 @@ mod tests {
             match page.list {
                 List::Strings { key, .. } | List::Tables { key, .. } => covered.push(key.join(".")),
                 List::Bindings => covered.push("bindings".into()),
+                List::Modes => covered.push("output.mode".into()),
                 List::None | List::Presets | List::IconThemes => {}
             }
         }

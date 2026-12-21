@@ -18,6 +18,10 @@ impl Veyron {
         let response = match job.request {
             veyron_ipc::Request::Ping => Response::Pong,
             veyron_ipc::Request::Theme => self.theme_report(),
+            veyron_ipc::Request::Outputs => Response::Outputs {
+                outputs: vec![self.output_report()],
+            },
+            veyron_ipc::Request::OutputMode { mode } => self.output_mode_request(&mode),
             veyron_ipc::Request::State => Response::State(self.state_report()),
             veyron_ipc::Request::Overview => Response::Overview(self.overview_report()),
             veyron_ipc::Request::CaptureSession => match self.wm.capture_session().to_toml() {
@@ -296,6 +300,68 @@ impl Veyron {
                         .collect(),
                 })
                 .collect(),
+        }
+    }
+
+    fn output_report(&self) -> veyron_ipc::OutputReport {
+        let report = |mode: crate::drm::ScreenMode| veyron_ipc::ModeReport {
+            width: mode.width,
+            height: mode.height,
+            refresh_mhz: mode.refresh_mhz,
+            preferred: mode.preferred,
+        };
+        let modes = self.screen_modes();
+        // The current mode carries its own preferred flag from the list.
+        let current = self.screen_mode().map(|current| {
+            modes
+                .iter()
+                .find(|mode| {
+                    (mode.width, mode.height, mode.refresh_mhz)
+                        == (current.width, current.height, current.refresh_mhz)
+                })
+                .copied()
+                .unwrap_or(current)
+        });
+        let physical = self.output.physical_properties();
+        veyron_ipc::OutputReport {
+            name: self.output.name(),
+            make: physical.make,
+            model: physical.model,
+            physical_mm: [physical.size.w, physical.size.h],
+            current: current.map(report),
+            modes: modes.into_iter().map(report).collect(),
+            switchable: matches!(self.backend, super::Backend::Drm(_)),
+        }
+    }
+
+    fn output_mode_request(&mut self, text: &str) -> Response {
+        let modes = self.screen_modes();
+        let target = if text.trim() == "auto" {
+            modes
+                .iter()
+                .find(|mode| mode.preferred)
+                .or(modes.first())
+                .copied()
+        } else {
+            let Some(wish) = veyron_core::config::ModeWish::parse(text) else {
+                return Response::Error {
+                    message: format!("not a mode: {text:?} (WIDTHxHEIGHT[@HZ] or auto)"),
+                };
+            };
+            let sizes: Vec<(i32, i32, i32)> = modes
+                .iter()
+                .map(|mode| (mode.width, mode.height, mode.refresh_mhz))
+                .collect();
+            wish.pick(&sizes).map(|index| modes[index])
+        };
+        let Some(target) = target else {
+            return Response::Error {
+                message: format!("the screen does not offer {text}"),
+            };
+        };
+        match self.set_screen_mode(target) {
+            Ok(()) => Response::Ok,
+            Err(message) => Response::Error { message },
         }
     }
 

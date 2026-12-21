@@ -4731,6 +4731,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "veyron-greeter"
+version = "0.5.0"
+dependencies = [
+ "fontique",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
+]
+
+[[package]]
 name = "veyron-ipc"
 version = "0.5.0"
 dependencies = [
@@ -4738,6 +4750,31 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "veyron-network"
+version = "0.5.0"
+dependencies = [
+ "fontique",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
+ "zbus",
+]
+
+[[package]]
+name = "veyron-polkit"
+version = "0.5.0"
+dependencies = [
+ "async-channel",
+ "fontique",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "veyron-core",
+ "zbus",
 ]
 
 [[package]]
@@ -4751,6 +4788,7 @@ dependencies = [
  "slint-build",
  "toml_edit 0.22.27",
  "veyron-core",
+ "veyron-ipc",
 ]
 
 [[package]]

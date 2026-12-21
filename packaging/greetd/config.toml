@@ -1,0 +1,12 @@
+# greetd with Veyron's login screen. Copy to /etc/greetd/config.toml only
+# after trying it on a spare VT (see docs/GREETER.md).
+
+[terminal]
+# The VT greetd runs on. 1 replaces the console login there.
+vt = 1
+
+[default_session]
+# cage: a kiosk compositor that shows one app full screen, with no
+# shortcuts, bars or launcher to reach a shell before logging in.
+command = "cage -s -- veyron-greeter"
+user = "greeter"

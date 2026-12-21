@@ -1224,6 +1224,12 @@ impl Glass {
             || self.switcher.holding()
     }
 
+    /// Something that came due on its own: the Start menu's shutdown
+    /// countdown ran out.
+    pub fn due(&mut self, now: Instant) -> Option<GlassOutput> {
+        self.start.due(now).map(start_output)
+    }
+
     /// The button came up.
     pub fn release(&mut self, point: Point<f64, Logical>, now: Instant) -> Option<GlassOutput> {
         if self.switcher.holding() {
@@ -1284,6 +1290,22 @@ impl Glass {
                 control::ControlOutput::Quiet(quiet) => Some(GlassOutput::Quiet(quiet)),
                 control::ControlOutput::Dark => {
                     Action::parse("theme toggle").ok().map(GlassOutput::Action)
+                }
+                control::ControlOutput::Open(toggle) => {
+                    self.set_control(false, now);
+                    let wifi = toggle == control::Toggle::Wifi;
+                    let command = if crate::state::on_path("veyron-network") {
+                        if wifi {
+                            "veyron-network --page wifi"
+                        } else {
+                            "veyron-network --page bluetooth"
+                        }
+                    } else if wifi {
+                        "nm-connection-editor"
+                    } else {
+                        "blueman-manager"
+                    };
+                    Some(GlassOutput::Spawn(command.into()))
                 }
                 control::ControlOutput::Button(button) => {
                     self.set_control(false, now);
