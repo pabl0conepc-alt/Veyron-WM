@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Veryon Settings
+Name[pt_BR]=Configurações do Veryon
+Comment=Appearance, windows, behaviour and input of VERYON DE
+Comment[pt_BR]=Aparência, janelas, comportamento e entrada do VERYON DE
+Exec=veryon-settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Keywords=veryon;theme;layout;keyboard;mouse;

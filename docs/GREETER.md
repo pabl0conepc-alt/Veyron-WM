@@ -1,10 +1,10 @@
-# The login screen (veyron-greeter)
+# The login screen (veryon-greeter)
 
-`veyron-greeter` is a login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/)
-in Veyron's style. It shows the clock, the people who can log in, a password
+`veryon-greeter` is a login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/)
+in Veryon's style. It shows the clock, the people who can log in, a password
 field, the installed Wayland sessions, and buttons to suspend, restart and
 power off. It runs inside `cage`, a kiosk compositor that shows one app full
-screen. A greeter running inside Veyron would bring the bars, the launcher and
+screen. A greeter running inside Veryon would bring the bars, the launcher and
 `super+return`, which would open a terminal before anyone has logged in.
 
 Nothing here replaces your login manager on its own. Try the screen first,
@@ -13,7 +13,7 @@ then on a spare VT, and only then switch.
 ## 1. Look at it (no greetd)
 
 ```sh
-veyron-greeter --demo --windowed
+veryon-greeter --demo --windowed
 ```
 
 Any user and the password `demo` log in. The demo prints the session it would
@@ -24,13 +24,13 @@ start and exits.
 ```sh
 sudo pacman -S greetd cage
 # Only when not installed from the package (which puts it in /usr/bin):
-sudo install -Dm755 target/release/veyron-greeter /usr/local/bin/veyron-greeter
+sudo install -Dm755 target/release/veryon-greeter /usr/local/bin/veryon-greeter
 # Where it remembers the last user and session:
-sudo install -d -o greeter -g greeter /var/cache/veyron-greeter
+sudo install -d -o greeter -g greeter /var/cache/veryon-greeter
 ```
 
-Settings are optional, in `/etc/veyron/greeter.conf`. The example is
-`packaging/greetd/veyron-greeter.conf`: background, seed colour, dark or light,
+Settings are optional, in `/etc/veryon/greeter.conf`. The example is
+`packaging/greetd/veryon-greeter.conf`: background, seed colour, dark or light,
 and the first session.
 
 ## 3. Try it on a spare VT

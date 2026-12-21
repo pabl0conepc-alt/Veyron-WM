@@ -1,0 +1,22 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=nonixinstall
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Nonix system installer — guided and manual modes'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=('gptfdisk' 'btrfs-progs' 'dosfstools' 'cryptsetup' 'grub' 'efibootmgr')
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p nonixinstall
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/nonixinstall "$pkgdir/usr/bin/nonixinstall"
+}

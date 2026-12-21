@@ -1,5 +1,5 @@
 {
-  description = "VEYRON WM Wayland compositor and control client";
+  description = "VERYON DE Wayland compositor and control client";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -21,8 +21,8 @@
       ];
       runtimeLibPath = pkgs.lib.makeLibraryPath runtimeLibs;
 
-      veyron = pkgs.rustPlatform.buildRustPackage {
-        pname = "veyron-wm";
+      veryon = pkgs.rustPlatform.buildRustPackage {
+        pname = "veryon-wm";
         version = "0.5.0";
         src = self;
 
@@ -41,35 +41,35 @@
 
         # MIT requires shipping the copyright notice.
         postInstall = ''
-          install -Dm644 LICENSE "$out/share/licenses/veyron-wm/LICENSE"
-          install -Dm644 crates/veyron/assets/OFL-Inter.txt \
-            "$out/share/licenses/veyron-wm/OFL-Inter.txt"
+          install -Dm644 LICENSE "$out/share/licenses/veryon-wm/LICENSE"
+          install -Dm644 crates/veryon/assets/OFL-Inter.txt \
+            "$out/share/licenses/veryon-wm/OFL-Inter.txt"
         '';
 
-        # The default cargo install hook installs both binaries (`veyron`,
-        # `veyronctl`) from the target-specific release directory.
+        # The default cargo install hook installs both binaries (`veryon`,
+        # `veryonctl`) from the target-specific release directory.
         postFixup = ''
-          patchelf --add-rpath "${runtimeLibPath}" "$out/bin/veyron"
+          patchelf --add-rpath "${runtimeLibPath}" "$out/bin/veryon"
         '';
 
         meta = {
           description = "A lightweight, scrollable tiling Wayland compositor";
-          homepage = "https://github.com/pabl0conepc-alt/Veyron-WM";
+          homepage = "https://github.com/pabl0conepc-alt/Veryon-WM";
           license = pkgs.lib.licenses.mit;
-          mainProgram = "veyron";
+          mainProgram = "veryon";
           platforms = [ system ];
         };
       };
     in {
       packages.${system} = {
-        default = veyron;
-        veyron-wm = veyron;
+        default = veryon;
+        veryon-wm = veryon;
       };
 
       # `nix develop`: cargo with clippy and rustfmt, and the runtime libraries
       # on LD_LIBRARY_PATH so `cargo test --workspace` runs the headless suite.
       devShells.${system}.default = pkgs.mkShell {
-        inputsFrom = [ veyron ];
+        inputsFrom = [ veryon ];
         packages = [ pkgs.clippy pkgs.rustfmt ];
         LD_LIBRARY_PATH = runtimeLibPath;
       };

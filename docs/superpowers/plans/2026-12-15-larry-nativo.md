@@ -1,12 +1,12 @@
-# Larry dentro do Veyron — plano de implementação
+# Larry dentro do Veryon — plano de implementação
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** a barra do Larry passa a ser desenhada e controlada pelo próprio Veyron, sem processo GTK, conversando com o `larry agente` pelo socket.
+**Goal:** a barra do Larry passa a ser desenhada e controlada pelo próprio Veryon, sem processo GTK, conversando com o `larry agente` pelo socket.
 
 **Architecture:** módulo `state/larry/` atrás da feature `larry`, no mesmo formato de `Orb`/`Glass`. O estado da barra e o desenho em `Canvas` ficam na thread do compositor. A conversa com o agente roda em duas threads que falam com o loop por `calloop::channel`. O `State` encaminha ponteiro, roda, teclas e ações para a barra antes do shell.
 
-**Tech Stack:** Rust, Smithay 0.7 (vendored), calloop, serde_json, `crate::ui::Canvas` e o atlas de fonte do Veyron.
+**Tech Stack:** Rust, Smithay 0.7 (vendored), calloop, serde_json, `crate::ui::Canvas` e o atlas de fonte do Veryon.
 
 **Spec:** `docs/superpowers/specs/2026-12-15-larry-nativo-design.md`
 
@@ -29,7 +29,7 @@
 - Linha do agente maior que 1 MiB ou JSON inválido: descarta.
 - Colar: no máximo 64 KiB; timeout de 1 s.
 - Cores só de `Colors::from_palette` (`state/menu.rs`). Os textos da interface são os da barra GTK atual (`~/anexo 1/Shooter/crates/barra/src/main.rs`).
-- CI: `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p veyron-core -p veyron --no-default-features --all-targets --locked -- -D warnings` e `cargo fmt --all -- --check`. Build com `-j2`.
+- CI: `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p veryon-core -p veryon --no-default-features --all-targets --locked -- -D warnings` e `cargo fmt --all -- --check`. Build com `-j2`.
 - Commits terminam com `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Sem push.
 
 ## Review Focus
@@ -45,10 +45,10 @@
 ### Task 1: feature, ação `larry` e esqueleto ligado ao State
 
 **Files:**
-- Modify: `crates/veyron/Cargo.toml` (feature `larry`, no `default`)
-- Modify: `crates/veyron-core/src/action.rs` (`Action::Larry { op: LarryOp }`, parse, Display, teste de ida e volta)
-- Create: `crates/veyron/src/state/larry/mod.rs`
-- Modify: `crates/veyron/src/state.rs`:
+- Modify: `crates/veryon/Cargo.toml` (feature `larry`, no `default`)
+- Modify: `crates/veryon-core/src/action.rs` (`Action::Larry { op: LarryOp }`, parse, Display, teste de ida e volta)
+- Create: `crates/veryon/src/state/larry/mod.rs`
+- Modify: `crates/veryon/src/state.rs`:
   - campo `larry: larry::Larry` sob `#[cfg(feature = "larry")]`;
   - `apply_action`;
   - `shell_elements!`.
@@ -73,19 +73,19 @@
         l.acao(LarryOp::Close, t); assert_eq!(l.modo(), Modo::Fechada);
     }
     ```
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron-core every_action && cargo test -j2 -p veyron larry::`. Esperado: não compila (`LarryOp` não existe).
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon-core every_action && cargo test -j2 -p veryon larry::`. Esperado: não compila (`LarryOp` não existe).
 - [ ] **Step 3: Implementar.**
   - `Action::Larry` segue o padrão de `Action::Zoom { op }`.
   - `apply_action` chama `self.larry.acao(op, Instant::now())` e marca `needs_redraw`.
   - Na lite, `Action::Larry` é ignorada com um `tracing::debug!`.
   - `pub enum Aba { Processos, Chat, Config }`, com `aba()`.
-- [ ] **Step 4: Rodar** os testes acima, mais `cargo clippy -j2 -p veyron-core -p veyron --no-default-features --all-targets --locked -- -D warnings`. Esperado: passa.
+- [ ] **Step 4: Rodar** os testes acima, mais `cargo clippy -j2 -p veryon-core -p veryon --no-default-features --all-targets --locked -- -D warnings`. Esperado: passa.
 - [ ] **Step 5: Commit** `feat(larry): action and empty sidebar module`
 
 ### Task 2: modelo de dados (`dados.rs`)
 
 **Files:**
-- Create: `crates/veyron/src/state/larry/dados.rs`
+- Create: `crates/veryon/src/state/larry/dados.rs`
 
 **Interfaces:**
 - Produces:
@@ -114,7 +114,7 @@
   - `resumir_corta`: 10 linhas resultam em 6 linhas mais "…"; 5 linhas curtas resultam em `None`.
   - `limites`: 500 eventos de chat deixam `chat.len()==300`.
   - `json_estranho_nao_quebra`: `{"tipo":5}` e `{}` resultam em `Mudou::Nada`.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron larry::dados`. Esperado: falha (`Dados` não existe).
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon larry::dados`. Esperado: falha (`Dados` não existe).
 - [ ] **Step 3: Implementar** com `serde_json::Value`, sem tipos `Deserialize` rígidos: campo ausente vira padrão.
 - [ ] **Step 4: Rodar** de novo. Esperado: passa.
 - [ ] **Step 5: Commit** `feat(larry): agent data model`
@@ -122,8 +122,8 @@
 ### Task 3: conversa com o agente (`agente.rs`)
 
 **Files:**
-- Create: `crates/veyron/src/state/larry/agente.rs`
-- Modify: `crates/veyron/src/main.rs` (registrar o canal no loop, junto do `Control::start`)
+- Create: `crates/veryon/src/state/larry/agente.rs`
+- Modify: `crates/veryon/src/main.rs` (registrar o canal no loop, junto do `Control::start`)
 
 **Interfaces:**
 - Consumes: `Dados` (Task 2).
@@ -146,7 +146,7 @@
   - `reconecta_quando_o_agente_volta`: o falso fecha; chega `Caiu`; um novo listener no mesmo caminho manda a foto em ≤ 4 s.
   - `pedido_sem_resposta_nao_trava`: o falso aceita e não responde. `pedir` retorna na hora, e `Resposta{v: None}` chega entre 4,5 e 6 s.
   - `linha_gigante_descartada`: 2 MiB sem `\n`, depois uma foto válida; só a foto chega.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron larry::agente`. Esperado: falha.
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon larry::agente`. Esperado: falha.
 - [ ] **Step 3: Implementar.** Em `main.rs`, `channel::<DoAgente>()` com `insert_source` que chama `state.larry.do_agente(m, Instant::now())` e marca `needs_redraw`. A `Larry` guarda `Option<Agente>`, iniciado no começo do loop.
 - [ ] **Step 4: Rodar.** Esperado: passa, e o teste completo leva < 15 s.
 - [ ] **Step 5: Commit** `feat(larry): agent socket off the compositor thread`
@@ -154,7 +154,7 @@
 ### Task 4: campo de texto (`campo.rs`)
 
 **Files:**
-- Create: `crates/veyron/src/state/larry/campo.rs`
+- Create: `crates/veryon/src/state/larry/campo.rs`
 
 **Interfaces:**
 - Produces:
@@ -177,7 +177,7 @@
   - `colar_respeita_limite`: limite 10, colar 20 caracteres, sobra `len()==10`.
   - `mascarado_mostra_bolinhas`.
   - `ctrl_a_substitui`.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron larry::campo`. Esperado: falha.
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon larry::campo`. Esperado: falha.
 - [ ] **Step 3: Implementar.**
 - [ ] **Step 4: Rodar.** Esperado: passa.
 - [ ] **Step 5: Commit** `feat(larry): text field`
@@ -185,8 +185,8 @@
 ### Task 5: comportamento (abrir, fechar, hover, cliques)
 
 **Files:**
-- Modify: `crates/veyron/src/state/larry/mod.rs`
-- Create: `crates/veyron/src/state/larry/layout.rs` (retângulos)
+- Modify: `crates/veryon/src/state/larry/mod.rs`
+- Create: `crates/veryon/src/state/larry/layout.rs` (retângulos)
 
 **Interfaces:**
 - Consumes: `Campo`, `Dados`, `Agente`.
@@ -228,16 +228,16 @@
   - `esc_fecha`.
   - `reabrir_logo_apos_fechar_nao_abre_por_hover`.
   - `quer_teclado_so_com_campo`: painel no Chat, aberto por clique, quer teclado; visão normal não.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron larry::tests`. Esperado: falha.
-- [ ] **Step 3: Implementar.** Molas de `veyron_core::motion::Spring` com as configs do orb: abrir 300/25, fechar 460/43.
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon larry::tests`. Esperado: falha.
+- [ ] **Step 3: Implementar.** Molas de `veryon_core::motion::Spring` com as configs do orb: abrir 300/25, fechar 460/43.
 - [ ] **Step 4: Rodar.** Esperado: passa.
 - [ ] **Step 5: Commit** `feat(larry): open/close behaviour`
 
 ### Task 6: desenho (`desenho.rs`) e prévias
 
 **Files:**
-- Create: `crates/veyron/src/state/larry/desenho.rs`
-- Modify: `crates/veyron/src/state/larry/mod.rs` (`elements` de verdade, buffers em cache)
+- Create: `crates/veryon/src/state/larry/desenho.rs`
+- Modify: `crates/veryon/src/state/larry/mod.rs` (`elements` de verdade, buffers em cache)
 
 **Interfaces:**
 - Consumes:
@@ -257,10 +257,10 @@
   - `peca_tem_cantos_concavos`: no canvas 304×254, o pixel (303,0) é opaco (colado na borda) e o (0,0) transparente.
   - `texto_fora_do_atlas_nao_quebra`: chat com `"ok 🚀 你好"` desenha sem pânico.
   - `vistas_desenham_sem_panico`: normal vazia, normal com 5 vereditos, e as quatro vistas do painel, com dados de exemplo.
-  - `preview_larry`: com `VEYRON_PREVIEW=dir`, salva `larry-normal.png`, `larry-processos.png`, `larry-detalhe.png`, `larry-chat.png` e `larry-config.png`, como no `mod preview` do orb.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron larry::desenho`. Esperado: falha.
+  - `preview_larry`: com `VERYON_PREVIEW=dir`, salva `larry-normal.png`, `larry-processos.png`, `larry-detalhe.png`, `larry-chat.png` e `larry-config.png`, como no `mod preview` do orb.
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon larry::desenho`. Esperado: falha.
 - [ ] **Step 3: Implementar.**
-- [ ] **Step 4: Rodar,** depois `VEYRON_PREVIEW=/tmp/claude-1000/s/496089960947/scratchpad/larry-prev cargo test -j2 -p veyron preview_larry`, e conferir os PNGs lendo cada um. Esperado:
+- [ ] **Step 4: Rodar,** depois `VERYON_PREVIEW=/tmp/claude-1000/s/496089960947/scratchpad/larry-prev cargo test -j2 -p veryon preview_larry`, e conferir os PNGs lendo cada um. Esperado:
   - forma igual às peças do shell;
   - cores do tema;
   - nada espremido nem cortado.
@@ -269,14 +269,14 @@
 ### Task 7: ligar ao compositor (entrada, colar, camadas) e testes headless
 
 **Files:**
-- Modify: `crates/veyron/src/state.rs`:
+- Modify: `crates/veryon/src/state.rs`:
   - `pointer_moved`, `pointer_button`, eixo do ponteiro;
   - filtro de teclado com `KeyAction::Larry(Tecla)`;
   - `tick` e `next_wake`;
   - `restyle`, `set_output`;
   - esconder com o bloqueio e com fullscreen.
-- Modify: `crates/veyron/src/state/control.rs` (o hook ganha `debug-key text <s>|escape|enter|backspace|paste <s>`, também só com `VEYRON_DEBUG_INPUT`)
-- Modify: `crates/veyron/tests/headless.rs` (`Harness::start_with_env`)
+- Modify: `crates/veryon/src/state/control.rs` (o hook ganha `debug-key text <s>|escape|enter|backspace|paste <s>`, também só com `VERYON_DEBUG_INPUT`)
+- Modify: `crates/veryon/tests/headless.rs` (`Harness::start_with_env`)
 
 **Interfaces:**
 - Consumes: Tasks 1–6.
@@ -293,12 +293,12 @@
 
 - [ ] **Step 1: Testes que falham:**
   - Unitário `tecla_de_mapeia`: `ctrl+v` → colar; `a` → `Char('a')`; `super+l` → `None`.
-  - Headless em `headless.rs`, com `VEYRON_DEBUG_INPUT=1` e `LARRY_SOCK` apontando para um agente falso do próprio teste, que manda a foto e grava as linhas recebidas:
-    - `larry_hover_e_clique_fora`: mover para (1279, 400) na saída 1280×800 → a barra abre (lê `veyronctl state`, campo novo `larry: "normal"` no `StateReport`); clicar dentro, mover para fora, clicar → `"fechada"`.
+  - Headless em `headless.rs`, com `VERYON_DEBUG_INPUT=1` e `LARRY_SOCK` apontando para um agente falso do próprio teste, que manda a foto e grava as linhas recebidas:
+    - `larry_hover_e_clique_fora`: mover para (1279, 400) na saída 1280×800 → a barra abre (lê `veryonctl state`, campo novo `larry: "normal"` no `StateReport`); clicar dentro, mover para fora, clicar → `"fechada"`.
     - `clique_fora_fecha_e_nao_vaza`: uma janela de teste embaixo; aberta por clique, o clique fora fecha e a janela não recebe `wl_pointer.button`; aberta por hover, recebe.
     - `larry_chat_manda`: ação `larry chat`, `debug-key text oi`, `debug-key enter` → o falso recebe `{"tipo":"chat","texto":"oi"}`.
     - `bloqueio_esconde_a_barra`: com a tela bloqueada, `larry open` deixa `"fechada"` e as teclas vão para o bloqueio.
-- [ ] **Step 2: Rodar** `cargo test -j2 -p veyron --test headless larry`. Esperado: falha.
+- [ ] **Step 2: Rodar** `cargo test -j2 -p veryon --test headless larry`. Esperado: falha.
 - [ ] **Step 3: Implementar.** `StateReport` ganha `larry: Option<String>` (serde default, compatível com clientes antigos).
 - [ ] **Step 4: Rodar** a suíte inteira, os dois clippy e o fmt do CI. Esperado: tudo verde.
 - [ ] **Step 5: Commit** `feat(larry): wire the sidebar into input and rendering`
@@ -306,14 +306,14 @@
 ### Task 8: troca na sessão real
 
 **Files:**
-- Modify: `~/.config/veyron/veyron.toml`, com backup `veyron.toml.bak-larry-nativo`:
+- Modify: `~/.config/veryon/veryon.toml`, com backup `veryon.toml.bak-larry-nativo`:
   - tirar `/home/pablo/.local/bin/larry-barra` do `startup`;
   - `"super+l" = "larry toggle"`.
 - Modify: `DEVELOPMENT_LOG.md` e `KNOWN_ISSUES.md` (a barra nativa e o que falta).
-- Modify: `~/.cache/veyron-pkg/PKGBUILD` (branch `feat/larry-nativo`).
+- Modify: `~/.cache/veryon-pkg/PKGBUILD` (branch `feat/larry-nativo`).
 
-- [ ] **Step 1:** `veyron --check-config` com a config nova. Esperado: `ok`.
-- [ ] **Step 2:** `makepkg -f --nocheck` em `~/.cache/veyron-pkg`. Esperado: pacote `r…` novo.
+- [ ] **Step 1:** `veryon --check-config` com a config nova. Esperado: `ok`.
+- [ ] **Step 2:** `makepkg -f --nocheck` em `~/.cache/veryon-pkg`. Esperado: pacote `r…` novo.
 - [ ] **Step 3:** **Pedir OK ao Pablo** e instalar com `SUDO_ASKPASS=/usr/bin/ksshaskpass sudo -A pacman -U`. Avisar que vale depois de relogar e que a `larry-barra` GTK não sobe mais.
 - [ ] **Step 4:** Depois de ele relogar, conferir com `grim`: alça visível, `larry open` / `larry close`, e `pgrep -x larry-barra` vazio.
 - [ ] **Step 5: Commit** `docs: Larry sidebar is native` e nota de sessão no Obsidian.

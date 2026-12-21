@@ -1,0 +1,23 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=veryon-network
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Wi-Fi and Bluetooth manager for Veryon DE'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=('networkmanager' 'bluez')
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p veryon-network
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/veryon-network "$pkgdir/usr/bin/veryon-network"
+    install -Dm644 packaging/veryon-network.desktop "$pkgdir/usr/share/applications/veryon-network.desktop"
+}

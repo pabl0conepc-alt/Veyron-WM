@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build and Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev \
+            libinput-dev \
+            libudev-dev \
+            libgbm-dev \
+            libdrm-dev \
+            libseat-dev \
+            libxkbcommon-dev \
+            libpixman-1-dev \
+            libegl-dev \
+            libgles2-mesa-dev \
+            libdbus-1-dev \
+            libpam0g-dev \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package binaries
+        run: |
+          mkdir -p dist
+          for bin in veryon veryonctl veryon-greeter veryon-settings veryon-network veryon-polkit \
+                     nonix-store nonix-welcome nonix-backup nonix-drivers nonixinstall; do
+            if [ -f "target/release/$bin" ]; then
+              cp "target/release/$bin" "dist/"
+            fi
+          done
+          cd dist && tar czf ../nonix-${{ github.ref_name }}-x86_64.tar.gz *
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: nonix-${{ github.ref_name }}-x86_64.tar.gz
+          generate_release_notes: true
+          body: |
+            ## Nonix ${{ github.ref_name }}
+
+            ### Components
+            - Veryon DE (compositor + desktop tools)
+            - nonix-store, nonix-welcome, nonix-backup, nonix-drivers, nonixinstall
+
+            ### Installation
+            Download the tarball and extract binaries to `/usr/bin/`, or use the PKGBUILDs from the repo.

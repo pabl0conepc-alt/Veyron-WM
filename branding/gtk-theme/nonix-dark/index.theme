@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Nonix Dark
+Comment=Aggressive dark red theme for Nonix Linux
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=nonix-dark
+MetacityTheme=nonix-dark
+IconTheme=Papirus-Dark
+CursorTheme=default
+ButtonLayout=close,minimize,maximize:menu

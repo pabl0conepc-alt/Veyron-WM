@@ -1,0 +1,30 @@
+[package]
+name = "veryon-polkit"
+description = "Polkit authentication agent for VERYON DE: the admin password dialog, in the theme's colours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# The default palette when the compositor has not exported one.
+veryon-core.workspace = true
+serde_json.workspace = true
+# The system bus (polkitd), blocking API on zbus' own executor thread.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# One answer from the dialog back to the D-Bus call waiting for it.
+async-channel = "2"
+# The settings app's Slint build, so nothing is built twice.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit-wayland",
+    "renderer-software",
+] }
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints]
+workspace = true

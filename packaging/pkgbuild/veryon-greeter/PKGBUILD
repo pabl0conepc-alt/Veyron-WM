@@ -1,0 +1,22 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=veryon-greeter
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Login screen for greetd in the Veryon DE style'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=('greetd' 'wayland')
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p veryon-greeter
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/veryon-greeter "$pkgdir/usr/bin/veryon-greeter"
+}

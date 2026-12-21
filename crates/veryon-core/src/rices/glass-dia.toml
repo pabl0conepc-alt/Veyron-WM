@@ -1,0 +1,38 @@
+[rice]
+name = "Glass Dia"
+description = "The glass shell in daylight: a dock, frosted panels, a calendar and the weather."
+description_pt = "O shell de vidro à luz do dia: dock, painéis foscos, calendário e o clima."
+author = "Veryon"
+
+[theme]
+seed = "#0a84ff"
+variant = "content"
+mode = "light"
+design = "glass"
+corner_radius = 16
+border_width = 1
+shadow_size = 40
+shadow_opacity = 0.3
+inactive_opacity = 0.96
+
+[shell]
+style = "glass"
+
+[osd]
+style = "expanded"
+
+[layout]
+gap = 10
+
+[wallpaper]
+shader = "flow"
+
+[[desktop.widgets]]
+kind = "calendar"
+x = -40
+y = 72
+
+[[desktop.widgets]]
+kind = "weather"
+x = -40
+y = 430

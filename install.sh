@@ -1,7 +1,7 @@
 #!/bin/sh
-# VEYRON WM installer.
+# VERYON DE installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veyron-WM/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/pabl0conepc-alt/Veryon-WM/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- [options]
 #   ./install.sh [options]       from a checkout: builds that checkout
 #
@@ -17,14 +17,14 @@
 # shellcheck disable=SC2317,SC2329
 set -eu
 
-REPO=pabl0conepc-alt/Veyron-WM
+REPO=pabl0conepc-alt/Veryon-WM
 MIN_RUST_MINOR=97     # material-colors
 MIN_GLIBC_MINOR=35    # release binaries are built on Ubuntu 22.04
 LOW_MEMORY_KIB=6000000
 
 usage() {
     cat <<EOF
-VEYRON WM installer
+VERYON DE installer
 
   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- [options]
 
@@ -37,8 +37,8 @@ VEYRON WM installer
       --prefix DIR    install to DIR/bin (default ~/.local)
       --no-deps       do not install system packages
       --lite          install the lite edition: standalone session only, no
-                      veyronctl, animations or Material You (lighter)
-      --uninstall     remove Veyron (the configuration is kept)
+                      veryonctl, animations or Material You (lighter)
+      --uninstall     remove Veryon (the configuration is kept)
   -h, --help          show this help
 EOF
 }
@@ -302,7 +302,7 @@ os_value() {
 }
 
 detect_system() {
-    [ "$(uname -s)" = Linux ] || die "$(t 'Veyron only runs on Linux' 'o Veyron só roda em Linux')"
+    [ "$(uname -s)" = Linux ] || die "$(t 'Veryon only runs on Linux' 'o Veryon só roda em Linux')"
 
     OS_NAME=$(os_value PRETTY_NAME)
     OS_NAME=${OS_NAME:-Linux}
@@ -344,7 +344,7 @@ detect_system() {
         *install.sh)
             if [ -f "$0" ]; then
                 here=$(cd "$(dirname "$0")" && pwd)
-                if [ -f "$here/Cargo.toml" ] && [ -d "$here/crates/veyron" ]; then CHECKOUT=$here; fi
+                if [ -f "$here/Cargo.toml" ] && [ -d "$here/crates/veryon" ]; then CHECKOUT=$here; fi
             fi ;;
     esac
 }
@@ -355,9 +355,9 @@ fetch() {
 
 choose_method() {
     if [ "$LITE" -eq 1 ]; then
-        ASSET="veyron-wm-lite-linux-${CPU}.tar.gz"
+        ASSET="veryon-wm-lite-linux-${CPU}.tar.gz"
     else
-        ASSET="veyron-wm-linux-${CPU}.tar.gz"
+        ASSET="veryon-wm-linux-${CPU}.tar.gz"
     fi
     METHOD=source WHY=''
     if [ "$FAMILY" = nixos ]; then
@@ -542,7 +542,7 @@ show_plan() {
     if [ "$LITE" -eq 1 ]; then
         warn "$(t 'the lite edition only runs as its own session: start it from a TTY or a display manager' 'a edição lite só roda como sessão própria: abra pelo TTY ou por um gerenciador de login')"
     else
-        warn "$(t 'from a TTY or a display manager Veyron is its own session; inside a desktop it opens as a window' 'pelo TTY ou gerenciador de login o Veyron é a sessão; dentro de um desktop ele abre numa janela')"
+        warn "$(t 'from a TTY or a display manager Veryon is its own session; inside a desktop it opens as a window' 'pelo TTY ou gerenciador de login o Veryon é a sessão; dentro de um desktop ele abre numa janela')"
     fi
     printf '\n'
 }
@@ -671,12 +671,12 @@ build_source() {
     if [ "$LITE" -eq 1 ]; then
         RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
             cargo build --profile release-lite --locked ${JOBS:+-j"$JOBS"} \
-            -p veyron --no-default-features --bin veyron
+            -p veryon --no-default-features --bin veryon
     else
         RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$TARGET" \
             cargo build --release --locked ${JOBS:+-j"$JOBS"} \
-            --bin veyron --bin veyronctl --bin veyron-settings --bin veyron-polkit \
-            --bin veyron-network
+            --bin veryon --bin veryonctl --bin veryon-settings --bin veryon-polkit \
+            --bin veryon-network
     fi
 }
 
@@ -694,14 +694,14 @@ prepare_source() {
     BUILD_TOTAL=$(grep -c '^name = ' "$SRC/Cargo.lock" || true)
     step "$(t 'Building' 'Compilando')" build_source
     if [ "$LITE" -eq 1 ]; then
-        cp "$TARGET/release-lite/veyron" "$STAGE/"
+        cp "$TARGET/release-lite/veryon" "$STAGE/"
     else
-        cp "$TARGET/release/veyron" "$TARGET/release/veyronctl" \
-            "$TARGET/release/veyron-settings" "$TARGET/release/veyron-polkit" \
-            "$TARGET/release/veyron-network" "$STAGE/"
-        cp "$SRC/packaging/veyron-settings.desktop" "$SRC/packaging/veyron-network.desktop" \
-            "$SRC/packaging/veyron-portals.conf" \
-            "$SRC/packaging/xdpw-veyron.conf" "$STAGE/"
+        cp "$TARGET/release/veryon" "$TARGET/release/veryonctl" \
+            "$TARGET/release/veryon-settings" "$TARGET/release/veryon-polkit" \
+            "$TARGET/release/veryon-network" "$STAGE/"
+        cp "$SRC/packaging/veryon-settings.desktop" "$SRC/packaging/veryon-network.desktop" \
+            "$SRC/packaging/veryon-portals.conf" \
+            "$SRC/packaging/xdpw-veryon.conf" "$STAGE/"
     fi
 }
 
@@ -717,9 +717,9 @@ verify_binary() {
     cd "$WORK" || return 1
     grep " [* ]$ASSET\$" SHA256SUMS >wanted.sha256 || return 1
     sha256sum -c wanted.sha256 || return 1
-    # Only what the archive has: older releases ship no veyron-settings.
+    # Only what the archive has: older releases ship no veryon-settings.
     members=''
-    for name in $BINARIES veyron-settings.desktop veyron-network.desktop veyron-portals.conf xdpw-veyron.conf; do
+    for name in $BINARIES veryon-settings.desktop veryon-network.desktop veryon-portals.conf xdpw-veryon.conf; do
         if tar -tzf "$ASSET" | grep -qx "$name"; then members="$members $name"; fi
     done
     # shellcheck disable=SC2086 # members is a list of plain names
@@ -727,11 +727,11 @@ verify_binary() {
 }
 
 prepare_binary() {
-    step "$(t 'Downloading Veyron' 'Baixando o Veyron')" download_binary
+    step "$(t 'Downloading Veryon' 'Baixando o Veryon')" download_binary
     step "$(t 'Checking the file' 'Conferindo o arquivo')" verify_binary
 }
 
-# Replace by rename, so updating works while Veyron is running.
+# Replace by rename, so updating works while Veryon is running.
 place_binaries() {
     mkdir -p "$BIN" || return 1
     for name in $BINARIES; do
@@ -740,11 +740,11 @@ place_binaries() {
         chmod 755 "$BIN/.$name.new" || return 1
         mv -f "$BIN/.$name.new" "$BIN/$name" || return 1
     done
-    # The lite edition has no control socket: a veyronctl left over from the
+    # The lite edition has no control socket: a veryonctl left over from the
     # full edition would only fail to connect.
-    if [ "$LITE" -eq 1 ]; then rm -f "$BIN/veyronctl" || return 1; fi
+    if [ "$LITE" -eq 1 ]; then rm -f "$BIN/veryonctl" || return 1; fi
     # The settings and network apps in the launcher, pointing at this copy.
-    for app in veyron-settings veyron-network; do
+    for app in veryon-settings veryon-network; do
         if [ -e "$STAGE/$app.desktop" ] && [ -e "$BIN/$app" ]; then
             mkdir -p "$APPS" || return 1
             sed "s|^Exec=.*|Exec=$BIN/$app|" "$STAGE/$app.desktop" \
@@ -754,13 +754,13 @@ place_binaries() {
     # Screen sharing through xdg-desktop-portal-wlr; a user's own portal
     # configuration is never replaced.
     portal_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
-    if [ -e "$STAGE/veyron-portals.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal/veyron-portals.conf" ]; then
+    if [ -e "$STAGE/veryon-portals.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal/veryon-portals.conf" ]; then
         mkdir -p "$portal_dir/xdg-desktop-portal" || return 1
-        cp "$STAGE/veyron-portals.conf" "$portal_dir/xdg-desktop-portal/" || return 1
+        cp "$STAGE/veryon-portals.conf" "$portal_dir/xdg-desktop-portal/" || return 1
     fi
-    if [ -e "$STAGE/xdpw-veyron.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal-wlr/Veyron" ]; then
+    if [ -e "$STAGE/xdpw-veryon.conf" ] && [ ! -e "$portal_dir/xdg-desktop-portal-wlr/Veryon" ]; then
         mkdir -p "$portal_dir/xdg-desktop-portal-wlr" || return 1
-        cp "$STAGE/xdpw-veyron.conf" "$portal_dir/xdg-desktop-portal-wlr/Veyron" || return 1
+        cp "$STAGE/xdpw-veryon.conf" "$portal_dir/xdg-desktop-portal-wlr/Veryon" || return 1
     fi
 }
 
@@ -769,17 +769,17 @@ run_nix() { nix --extra-experimental-features 'nix-command flakes' "$@"; }
 nix_profile() {
     op=$1
     shift
-    if [ -n "${VEYRON_NIX_PROFILE:-}" ]; then
-        run_nix profile "$op" --profile "$VEYRON_NIX_PROFILE" "$@"
+    if [ -n "${VERYON_NIX_PROFILE:-}" ]; then
+        run_nix profile "$op" --profile "$VERYON_NIX_PROFILE" "$@"
     else
         run_nix profile "$op" "$@"
     fi
 }
 
-# Names of the profile entries that hold Veyron.
+# Names of the profile entries that hold Veryon.
 nix_entries() {
     nix_profile list 2>/dev/null | sed "s/${ESC}\[[0-9;]*m//g" |
-        awk '$1 == "Name:" {name = $2} /^Store paths:/ && /-veyron-wm-/ {print name}'
+        awk '$1 == "Name:" {name = $2} /^Store paths:/ && /-veryon-wm-/ {print name}'
 }
 
 nix_build() {
@@ -795,7 +795,7 @@ nix_install() {
     nix_profile install "$FLAKE"
 }
 
-install_veyron() {
+install_veryon() {
     STAGE="$WORK/stage"
     mkdir "$STAGE"
     if [ "$METHOD" = nix ]; then
@@ -805,13 +805,13 @@ install_veyron() {
         dependencies
         if [ "$METHOD" = binary ]; then prepare_binary; else prepare_source; fi
     fi
-    step "$(t 'Testing the binary' 'Testando o binário')" "$STAGE/veyron" --version
+    step "$(t 'Testing the binary' 'Testando o binário')" "$STAGE/veryon" --version
     if [ "$METHOD" = nix ]; then
         step "$(t 'Installing in your profile' 'Instalando no seu perfil')" nix_install
-        VEYRON="$STAGE/veyron"
+        VERYON="$STAGE/veryon"
     else
         step "$(t 'Installing' 'Instalando')" place_binaries
-        VEYRON="$BIN/veyron"
+        VERYON="$BIN/veryon"
         if [ "$METHOD" = source ] && [ -z "$CHECKOUT" ]; then rm -rf "$TARGET"; fi
     fi
 }
@@ -819,29 +819,29 @@ install_veyron() {
 setup_config() {
     if [ -e "$CONFIG" ]; then
         done_step "$(t 'Configuration kept' 'Configuração mantida')"
-        "$VEYRON" --check-config --config "$CONFIG" >"$WORK/config.log" 2>&1 || {
+        "$VERYON" --check-config --config "$CONFIG" >"$WORK/config.log" 2>&1 || {
             warn "$(t 'your configuration has errors:' 'sua configuração tem erros:')"
             cat "$WORK/config.log" >&2
         }
         return 0
     fi
     mkdir -p "${CONFIG%/*}"
-    "$VEYRON" --print-config >"$WORK/veyron.toml"
-    mv "$WORK/veyron.toml" "$CONFIG"
+    "$VERYON" --print-config >"$WORK/veryon.toml"
+    mv "$WORK/veryon.toml" "$CONFIG"
     done_step "$(t 'Configuration created' 'Configuração criada')"
 }
 
 finish() {
-    printf '\n  %s%s%s\n\n' "$GOOD" "$(t 'VEYRON IS INSTALLED' 'VEYRON INSTALADO')" "$RESET"
+    printf '\n  %s%s%s\n\n' "$GOOD" "$(t 'VERYON IS INSTALLED' 'VERYON INSTALADO')" "$RESET"
     section "$(t 'Next' 'Agora')"
-    field "$(t Start Abrir)" "veyron"
+    field "$(t Start Abrir)" "veryon"
     field Terminal "super+return"
     field Design "super+alt+t"
     field "$(t Quit Sair)" "super+shift+e"
     field Config "$(tilde "$CONFIG")"
     section_end
 
-    found=$(command -v veyron || true)
+    found=$(command -v veryon || true)
     if [ "$METHOD" != nix ]; then
         case ":$START_PATH:" in
             *":$BIN:"*) ;;
@@ -850,10 +850,10 @@ finish() {
                 # shellcheck disable=SC2016 # printed for the user's shell to expand
                 printf '      export PATH="%s:$PATH"\n' "$BIN" >&2 ;;
         esac
-        if [ -n "$found" ] && [ "$found" != "$BIN/veyron" ]; then
-            warn "$(t "another veyron comes first on PATH: $found" "outro veyron vem antes no PATH: $found")"
+        if [ -n "$found" ] && [ "$found" != "$BIN/veryon" ]; then
+            warn "$(t "another veryon comes first on PATH: $found" "outro veryon vem antes no PATH: $found")"
         fi
-    elif [ -e "$BIN/veyron" ] && [ "$found" = "$BIN/veyron" ]; then
+    elif [ -e "$BIN/veryon" ] && [ "$found" = "$BIN/veryon" ]; then
         warn "$(t "an older copy at $found hides the Nix one; delete it" "uma cópia antiga em $found esconde a do Nix; apague-a")"
     fi
 }
@@ -861,9 +861,9 @@ finish() {
 uninstall() {
     entries=''
     if command -v nix >/dev/null 2>&1; then entries=$(nix_entries || true); fi
-    section "$(t 'Remove Veyron' 'Remover o Veyron')"
+    section "$(t 'Remove Veryon' 'Remover o Veryon')"
     anything=0
-    for name in veyron veyronctl veyron-settings veyron-polkit veyron-network; do
+    for name in veryon veryonctl veryon-settings veryon-polkit veryon-network; do
         if [ -e "$BIN/$name" ]; then field "$(t file arquivo)" "$BIN/$name"; anything=1; fi
     done
     for entry in $entries; do field "nix" "$entry"; anything=1; done
@@ -879,8 +879,8 @@ uninstall() {
         choose "$(t Cancel Cancelar)" "$(t Remove Remover)"
         [ "$CHOICE" = 2 ] || cancelled
     fi
-    rm -f "$BIN/veyron" "$BIN/veyronctl" "$BIN/veyron-settings" "$BIN/veyron-polkit" \
-        "$BIN/veyron-network" "$APPS/veyron-settings.desktop" "$APPS/veyron-network.desktop"
+    rm -f "$BIN/veryon" "$BIN/veryonctl" "$BIN/veryon-settings" "$BIN/veryon-polkit" \
+        "$BIN/veryon-network" "$APPS/veryon-settings.desktop" "$APPS/veryon-network.desktop"
     for entry in $entries; do nix_profile remove "$entry"; done
     done_step "$(t 'Removed, configuration kept' 'Removido, configuração mantida')"
 }
@@ -914,7 +914,7 @@ main() {
         shift
     done
     case $REF in *[!A-Za-z0-9._/-]*|*..*|'') die "invalid ref '$REF'" ;; esac
-    if [ "$LITE" -eq 1 ]; then BINARIES=veyron; else BINARIES='veyron veyronctl veyron-settings veyron-polkit veyron-network'; fi
+    if [ "$LITE" -eq 1 ]; then BINARIES=veryon; else BINARIES='veryon veryonctl veryon-settings veryon-polkit veryon-network'; fi
     case $PREFIX in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
@@ -923,14 +923,14 @@ main() {
 
     BIN="$PREFIX/bin"
     APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-    CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/veyron/install"
-    CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/veyron/veyron.toml"
+    CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/veryon/install"
+    CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/veryon/veryon.toml"
     START_PATH=$PATH
 
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
-    WORK=$(mktemp -d "${TMPDIR:-/tmp}/veyron-install.XXXXXX")
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/veryon-install.XXXXXX")
 
     banner
     if [ "$UNINSTALL" -eq 1 ]; then
@@ -955,7 +955,7 @@ main() {
         return 0
     fi
     confirm
-    install_veyron
+    install_veryon
     setup_config
     finish
 }

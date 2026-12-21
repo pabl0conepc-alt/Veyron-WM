@@ -1,4 +1,4 @@
-# Larry dentro do Veyron (barra nativa)
+# Larry dentro do Veryon (barra nativa)
 
 Data: 2026-12-15. Branch: `feat/larry-nativo` (parte de `dev/debug-pointer`,
 que já tem o backport do Smithay e o hook de clique para testes).
@@ -7,11 +7,11 @@ que já tem o backport do Smithay e o hook de clique para testes).
 
 A barra do Larry (antivírus + chat com a IA) hoje é um app GTK à parte
 (`larry-barra`). Ela travava, morria e dava para matar com `pkill`. O Pablo
-quer que ela seja parte do Veyron: desenhada pelo compositor, como a pílula,
+quer que ela seja parte do Veryon: desenhada pelo compositor, como a pílula,
 o relógio e o launcher, sem processo próprio para finalizar.
 
 Sucesso: a barra abre e fecha sempre, não some com `pkill`, segue o tema do
-Veyron e tem o mesmo conteúdo da barra GTK atual.
+Veryon e tem o mesmo conteúdo da barra GTK atual.
 
 ## Objetivos
 
@@ -30,8 +30,8 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
   quando abriu pelo hover.
 - Forma igual à das peças do shell: corpo de raio 20 fundido à borda direita
   com cantos côncavos de 14 (o `hanging` do orb, girado para a borda direita).
-- Cores do `Palette` do Veyron (`Colors::from_palette`), trocando junto com
-  o tema; fonte do atlas do Veyron.
+- Cores do `Palette` do Veryon (`Colors::from_palette`), trocando junto com
+  o tema; fonte do atlas do Veryon.
 - Animações com as molas do shell: a peça sai da borda, as linhas entram
   em sequência, as abas deslizam, a alça cresce no hover e pulsa em alerta.
 - Ações de IPC/atalho: `larry toggle`, `larry open`, `larry chat`,
@@ -55,9 +55,9 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
 
 ## Abordagens consideradas
 
-- **A. Barra desenhada pelo Veyron** (escolhida pelo Pablo): sem processo
+- **A. Barra desenhada pelo Veryon** (escolhida pelo Pablo): sem processo
   da barra; precisa de campo de texto no compositor.
-- B. O Veyron supervisiona a barra GTK (reabre se morrer): barato, mas
+- B. O Veryon supervisiona a barra GTK (reabre se morrer): barato, mas
   continua sendo um app que dá para matar.
 - C. Meio a meio (visão normal nativa, chat/config em GTK): menos código,
   mas duas interfaces diferentes para manter.
@@ -66,9 +66,9 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
 
 ### Módulos
 
-- Feature nova `larry` em `crates/veyron/Cargo.toml`, ligada no `default`,
+- Feature nova `larry` em `crates/veryon/Cargo.toml`, ligada no `default`,
   dependendo de `orb-shell` (que traz `ipc` e `serde_json`).
-- `crates/veyron/src/state/larry/`:
+- `crates/veryon/src/state/larry/`:
   - `mod.rs` (struct `Larry`): o estado da barra (modo, aba, por clique,
     molas, rolagem) e a API que `State` chama, no mesmo formato de
     `Orb`/`Glass`: `pointer_moved`, `press`, `release`, `scroll`, `key`,
@@ -98,7 +98,7 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
   conteúdo muda; a animação mexe na posição e na opacidade dos elementos
   já desenhados, sem redesenhar texto a cada quadro.
 - A vaca em pixel art vem da mesma matriz da TUI (`art::larry`, copiada como
-  constante no módulo, para o Veyron não depender do repo do Larry).
+  constante no módulo, para o Veryon não depender do repo do Larry).
 
 ### Entrada
 
@@ -109,13 +109,13 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
   para a barra (como `KeyAction::Launchpad`): caracteres, Backspace, Delete,
   setas, Home/End, Enter (manda), Esc (fecha), `ctrl+v` (cola), `ctrl+a`.
   Sem campo focado, só Esc vai para a barra; o resto vai para a janela.
-- Colar: o Veyron pede a seleção atual em `text/plain;charset=utf-8` por um
+- Colar: o Veryon pede a seleção atual em `text/plain;charset=utf-8` por um
   pipe, lido numa thread com limite de 64 KiB e timeout de 1 s.
 - Rolagem: roda do mouse nas listas e no chat.
 
 ### Saída do GTK
 
-- `larry-barra` sai do `startup` do `veyron.toml`, e `super+l` passa a
+- `larry-barra` sai do `startup` do `veryon.toml`, e `super+l` passa a
   `larry toggle`. O crate `barra` fica no repo do Larry até a barra nativa
   ser aprovada na sessão real; depois é removido.
 
@@ -142,4 +142,4 @@ Veyron e tem o mesmo conteúdo da barra GTK atual.
 2. Colar com `ctrl+v` entra já na primeira versão (as chaves de API são
    coladas).
 3. A barra GTK fica no repo até a nativa ser aprovada; depois é apagada.
-4. A barra fica acima do shell e abaixo das notificações do Veyron.
+4. A barra fica acima do shell e abaixo das notificações do Veryon.

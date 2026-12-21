@@ -1,16 +1,31 @@
 [workspace]
 resolver = "2"
-members = ["crates/veyron-core", "crates/veyron-ipc", "crates/veyron", "crates/veyron-settings", "crates/veyron-polkit", "crates/veyron-network", "crates/veyron-greeter"]
+members = [
+    # Veryon DE (compositor + desktop tools)
+    "crates/veryon-core",
+    "crates/veryon-ipc",
+    "crates/veryon",
+    "crates/veryon-settings",
+    "crates/veryon-polkit",
+    "crates/veryon-network",
+    "crates/veryon-greeter",
+    # Nonix distro tools
+    "crates/nonix-store",
+    "crates/nonix-welcome",
+    "crates/nonix-backup",
+    "crates/nonix-drivers",
+    "crates/nonixinstall",
+]
 
 [workspace.package]
 version = "0.5.0"
 edition = "2021"
 rust-version = "1.97"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-veyron-core = { path = "crates/veyron-core", default-features = false }
-veyron-ipc = { path = "crates/veyron-ipc" }
+veryon-core = { path = "crates/veryon-core", default-features = false }
+veryon-ipc = { path = "crates/veryon-ipc" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -18,7 +33,7 @@ toml = "0.8"
 thiserror = "2.0"
 tracing = "0.1"
 # `env-filter`, colours and the `log` bridge come with the `rich-logging`
-# feature of the veyron crate; the lite build filters without regex.
+# feature of the veryon crate; the lite build filters without regex.
 tracing-subscriber = { version = "0.3", default-features = false, features = [
     "fmt",
     "std",
@@ -27,7 +42,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
 
 smithay = { version = "0.7", default-features = false, features = [
     # `backend_winit` (nested session) is enabled by the `nested` feature of
-    # the veyron crate, so the lite build does not link winit and X11.
+    # the veryon crate, so the lite build does not link winit and X11.
     # Standalone session: DRM/KMS output, GBM buffers, libinput, udev hotplug
     # and seat access through libseat (seatd or logind).
     "backend_drm",
@@ -46,7 +61,7 @@ calloop = "0.14"
 [workspace.lints.rust]
 # `deny`, not `forbid`: the DRM backend needs two audited unsafe calls
 # (EGL display and GLES renderer creation). Crates without a need forbid it
-# themselves (`#![forbid(unsafe_code)]` in veyron-core and veyron-ipc).
+# themselves (`#![forbid(unsafe_code)]` in veryon-core and veryon-ipc).
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 
@@ -62,7 +77,7 @@ lto = "thin"
 # Smaller binary and less mapped memory; panics still print a message.
 strip = true
 
-# Lite edition: `cargo build --profile release-lite -p veyron --no-default-features`.
+# Lite edition: `cargo build --profile release-lite -p veryon --no-default-features`.
 # Smallest binary: size optimization, whole-program (fat) LTO, one codegen
 # unit and abort on panic (no unwinding tables). Measured on a 4 GiB laptop:
 # 2.95 MB binary, ~1.2 GB peak compiler memory with -j2, so it still builds
@@ -77,6 +92,6 @@ codegen-units = 1
 # Smithay 0.7.0 with one upstream fix backported (ed563d9367: skip the layer
 # and lock surface pre-commit hooks once the role object is destroyed). Without
 # it a GTK layer-shell client that hides a window is disconnected. Drop this
-# when moving to a Smithay release that has the fix. See vendor/smithay/VEYRON.md.
+# when moving to a Smithay release that has the fix. See vendor/smithay/VERYON.md.
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }

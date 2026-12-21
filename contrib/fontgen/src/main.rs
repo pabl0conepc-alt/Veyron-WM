@@ -1,6 +1,6 @@
 //! Rasterize the characters notifications use into a compact alpha atlas.
 //!
-//! Format (little endian), read by `crates/veyron/src/notify/font.rs`:
+//! Format (little endian), read by `crates/veryon/src/notify/font.rs`:
 //!
 //! ```text
 //! "VFN1"  u8 face count
@@ -39,7 +39,7 @@ fn main() {
     let big = args.iter().any(|arg| arg == "--big");
     args.retain(|arg| arg != "--big");
     let [_, regular, medium, semibold, out] = args.as_slice() else {
-        eprintln!("usage: veyron-fontgen [--big] <regular.ttf> <medium.ttf> <semibold.ttf> <out.bin>");
+        eprintln!("usage: veryon-fontgen [--big] <regular.ttf> <medium.ttf> <semibold.ttf> <out.bin>");
         std::process::exit(2);
     };
     let faces: Vec<(usize, f32, bool)> = if big {

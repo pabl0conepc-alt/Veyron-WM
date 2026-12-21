@@ -1,0 +1,36 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=veryon
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Veryon DE — a scrollable tiling Wayland compositor written in Rust'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=(
+    'wayland'
+    'libinput'
+    'mesa'
+    'libseat'
+    'libdrm'
+    'libgbm'
+    'libegl'
+    'libxkbcommon'
+    'pixman'
+    'xcursor'
+)
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p veryon
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/veryon "$pkgdir/usr/bin/veryon"
+    install -Dm755 target/release/veryonctl "$pkgdir/usr/bin/veryonctl" 2>/dev/null || true
+    install -Dm644 packaging/veryon.desktop "$pkgdir/usr/share/wayland-sessions/veryon.desktop"
+    install -Dm644 packaging/veryon-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/portals/veryon.conf"
+}

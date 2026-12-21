@@ -1,12 +1,12 @@
-# Regenerates crates/veyron/assets/notify-font.bin, the small glyph atlas the
+# Regenerates crates/veryon/assets/notify-font.bin, the small glyph atlas the
 # compositor draws notification text with. Not part of the workspace and not
-# needed to build Veyron:
+# needed to build Veryon:
 #
 #   cargo run --release --manifest-path contrib/fontgen/Cargo.toml -- \
 #       Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf \
-#       crates/veyron/assets/notify-font.bin
+#       crates/veryon/assets/notify-font.bin
 [package]
-name = "veyron-fontgen"
+name = "veryon-fontgen"
 version = "0.1.0"
 edition = "2021"
 publish = false

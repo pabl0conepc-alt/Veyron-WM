@@ -1,0 +1,6 @@
+[terminal]
+vt = 1
+
+[default_session]
+command = "tuigreet --remember --remember-session --time --cmd veryon"
+user = "greeter"

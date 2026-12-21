@@ -1,0 +1,22 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=nonix-drivers
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Nonix hardware driver manager — GPU, Wi-Fi, Bluetooth'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=('pciutils')
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p nonix-drivers
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/nonix-drivers "$pkgdir/usr/bin/nonix-drivers"
+}

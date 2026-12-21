@@ -1,0 +1,20 @@
+[package]
+name = "nonix-backup"
+description = "Nonix backup tool — btrfs snapshots and rsync-based backup/restore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nonix-backup"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono = "0.4"

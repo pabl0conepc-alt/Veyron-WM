@@ -1,0 +1,61 @@
+# Veryon DE default configuration for Nonix
+
+[general]
+# Terminal emulator launched by Super+Return
+terminal = "kitty"
+# Application launcher
+launcher = ""
+# Cursor theme
+cursor-theme = "default"
+cursor-size = 24
+
+[appearance]
+# Gap between windows in pixels
+gaps-inner = 6
+gaps-outer = 8
+# Border width
+border-width = 2
+# Colors (Nonix red theme)
+border-active = "#CC1E1E"
+border-inactive = "#3A0A0A"
+background = "#0A0A0A"
+
+[input]
+# Keyboard
+repeat-delay = 300
+repeat-rate = 50
+# Mouse
+natural-scroll = false
+accel-speed = 0.0
+
+[keybinds]
+# Window management
+"Super+Return" = "spawn-terminal"
+"Super+Q" = "close-window"
+"Super+F" = "toggle-fullscreen"
+"Super+Space" = "toggle-float"
+"Super+H" = "focus-left"
+"Super+L" = "focus-right"
+"Super+K" = "focus-up"
+"Super+J" = "focus-down"
+"Super+Shift+H" = "move-left"
+"Super+Shift+L" = "move-right"
+"Super+Shift+K" = "move-up"
+"Super+Shift+J" = "move-down"
+# Workspaces
+"Super+1" = "workspace-1"
+"Super+2" = "workspace-2"
+"Super+3" = "workspace-3"
+"Super+4" = "workspace-4"
+"Super+5" = "workspace-5"
+"Super+Shift+1" = "move-to-workspace-1"
+"Super+Shift+2" = "move-to-workspace-2"
+"Super+Shift+3" = "move-to-workspace-3"
+"Super+Shift+4" = "move-to-workspace-4"
+"Super+Shift+5" = "move-to-workspace-5"
+# Screenshot
+"Print" = "exec grim"
+"Super+Print" = "exec grim -g \"$(slurp)\""
+# Apps
+"Super+E" = "exec dolphin"
+"Super+S" = "exec nonix-settings"

@@ -47,22 +47,22 @@ if installer --from-dir /dist </dev/null; then
     echo "the installer went ahead without confirmation" >&2
     exit 1
 fi
-test ! -e "$home/.local/bin/veyron"
+test ! -e "$home/.local/bin/veryon"
 
 if [ "$mode" = lite ]; then
     echo "== install the lite edition over the full one"
     installer --yes --from-dir /dist
-    test -x "$home/.local/bin/veyronctl"
+    test -x "$home/.local/bin/veryonctl"
     installer --yes --lite --from-dir /dist
-    veyron="$home/.local/bin/veyron"
-    "$veyron" --version | grep -q '(lite)'
-    "$veyron" --check-config --config "$home/.config/veyron/veyron.toml"
-    # No control socket in the lite edition, so no stale veyronctl either.
-    test ! -e "$home/.local/bin/veyronctl"
+    veryon="$home/.local/bin/veryon"
+    "$veryon" --version | grep -q '(lite)'
+    "$veryon" --check-config --config "$home/.config/veryon/veryon.toml"
+    # No control socket in the lite edition, so no stale veryonctl either.
+    test ! -e "$home/.local/bin/veryonctl"
     # A standalone DRM session cannot start in a container: stop here.
     echo "== uninstall"
     installer --yes --uninstall
-    test ! -e "$veyron"
+    test ! -e "$veryon"
     exit 0
 fi
 
@@ -72,13 +72,13 @@ if [ "$mode" = source ]; then
 else
     installer --yes --from-dir /dist
 fi
-veyron="$home/.local/bin/veyron"
-ctl="$home/.local/bin/veyronctl"
-"$veyron" --version
-"$veyron" --check-config --config "$home/.config/veyron/veyron.toml"
-"$home/.local/bin/veyron-settings" --version
-grep -q "^Exec=$home/.local/bin/veyron-settings\$" \
-    "$home/.local/share/applications/veyron-settings.desktop"
+veryon="$home/.local/bin/veryon"
+ctl="$home/.local/bin/veryonctl"
+"$veryon" --version
+"$veryon" --check-config --config "$home/.config/veryon/veryon.toml"
+"$home/.local/bin/veryon-settings" --version
+grep -q "^Exec=$home/.local/bin/veryon-settings\$" \
+    "$home/.local/share/applications/veryon-settings.desktop"
 
 # smoke NAME VAR=VALUE: start the nested compositor on one kind of host.
 smoke() {
@@ -87,7 +87,7 @@ smoke() {
     runtime=$(mktemp -d)
     chmod 700 "$runtime"
     env -u DISPLAY -u WAYLAND_DISPLAY "$@" XDG_RUNTIME_DIR="$runtime" \
-        "$veyron" --socket "$runtime/control.sock" >"$runtime/log" 2>&1 &
+        "$veryon" --socket "$runtime/control.sock" >"$runtime/log" 2>&1 &
     pid=$!
     tries=0
     until "$ctl" --socket "$runtime/control.sock" ping >/dev/null 2>&1; do
@@ -106,28 +106,28 @@ smoke() {
 
 echo "== nested compositor"
 smoke X11 DISPLAY="$DISPLAY"
-smoke Wayland WAYLAND_DISPLAY=/display/veyron-host
+smoke Wayland WAYLAND_DISPLAY=/display/veryon-host
 
 if [ "$mode" != source ]; then
     echo "== update keeps the configuration"
-    echo '# edited by the test' >>"$home/.config/veyron/veyron.toml"
+    echo '# edited by the test' >>"$home/.config/veryon/veryon.toml"
     installer --yes --from-dir /dist
-    grep -q 'edited by the test' "$home/.config/veyron/veyron.toml"
+    grep -q 'edited by the test' "$home/.config/veryon/veryon.toml"
 
     echo "== a tampered archive is refused and the installed copy survives"
     bad=$(mktemp -d)
     cp /dist/* "$bad/"
     for archive in "$bad"/*.tar.gz; do echo tampered >>"$archive"; done
     chmod -R a+rX "$bad"
-    before=$(sha256sum "$veyron")
+    before=$(sha256sum "$veryon")
     if installer --yes --from-dir "$bad"; then
         echo "a tampered archive was installed" >&2
         exit 1
     fi
-    test "$before" = "$(sha256sum "$veyron")"
+    test "$before" = "$(sha256sum "$veryon")"
 fi
 
 echo "== uninstall"
 installer --yes --uninstall
-test ! -e "$veyron"
-test -e "$home/.config/veyron/veyron.toml"
+test ! -e "$veryon"
+test -e "$home/.config/veryon/veryon.toml"

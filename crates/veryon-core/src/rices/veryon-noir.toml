@@ -1,0 +1,37 @@
+[rice]
+name = "Veryon Noir"
+description = "The sphere and its bars over a purple aurora, a big clock on the desktop."
+description_pt = "A esfera e suas barras sobre uma aurora roxa, um relógio grande na área de trabalho."
+author = "Veryon"
+
+[theme]
+seed = "#7c5cff"
+variant = "tonal-spot"
+mode = "dark"
+design = "material"
+corner_radius = 12
+border_width = 2
+shadow_size = 32
+shadow_opacity = 0.4
+inactive_opacity = 0.94
+
+[shell]
+style = "veryon"
+
+[menu.orb]
+style = "liquid"
+
+[osd]
+style = "expanded"
+
+[layout]
+gap = 10
+
+[wallpaper]
+shader = "aurora"
+
+[[desktop.widgets]]
+kind = "clock"
+x = 56
+y = 72
+style = "none"

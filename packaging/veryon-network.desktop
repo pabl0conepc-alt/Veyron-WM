@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Veryon Network
+Name[pt_BR]=Rede do Veryon
+Comment=Wi-Fi networks and Bluetooth devices
+Comment[pt_BR]=Redes Wi-Fi e dispositivos Bluetooth
+Exec=veryon-network
+Icon=network-wireless
+Categories=Settings;HardwareSettings;Network;
+Keywords=veryon;wifi;wi-fi;wireless;bluetooth;network;rede;
+StartupWMClass=veryon-network

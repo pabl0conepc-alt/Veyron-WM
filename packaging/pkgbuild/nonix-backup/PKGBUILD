@@ -1,0 +1,37 @@
+# Maintainer: Pablo Arraes <muniz.iq@gmail.com>
+pkgname=nonix-backup
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='Nonix snapshot manager — btrfs and rsync backup/restore'
+arch=('x86_64')
+url='https://github.com/pabl0conepc-alt/Nonix'
+license=('GPL-3.0-or-later')
+depends=('btrfs-progs' 'rsync')
+makedepends=('rust' 'cargo' 'git')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd Nonix
+    cargo build --release -p nonix-backup
+}
+
+package() {
+    cd Nonix
+    install -Dm755 target/release/nonix-backup "$pkgdir/usr/bin/nonix-backup"
+    # Pacman hook for auto snapshots before upgrades
+    install -dm755 "$pkgdir/etc/pacman.d/hooks"
+    cat > "$pkgdir/etc/pacman.d/hooks/nonix-backup.hook" << 'HOOK'
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Creating Nonix pre-transaction snapshot...
+When = PreTransaction
+Exec = /usr/bin/nonix-backup auto
+HOOK
+}

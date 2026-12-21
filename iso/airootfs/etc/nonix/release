@@ -1,0 +1,8 @@
+NAME="Nonix"
+PRETTY_NAME="Nonix Linux"
+ID=nonix
+ID_LIKE=arch artix
+BUILD_ID=rolling
+ANSI_COLOR="0;31"
+HOME_URL="https://github.com/pabl0conepc-alt/Nonix"
+BUG_REPORT_URL="https://github.com/pabl0conepc-alt/Nonix/issues"

@@ -1,0 +1,16 @@
+[package]
+name = "veryon-ipc"
+description = "Versioned control protocol for VERYON DE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

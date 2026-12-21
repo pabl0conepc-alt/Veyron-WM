@@ -9,7 +9,7 @@ barra. Ela anda pela tela, avisa quando algo acontece e dá para mexer nela.
 
 ## O que o Pablo decidiu
 
-- Ela vive dentro do Veyron, como a barra (feature `larry`). Não é processo à
+- Ela vive dentro do Veryon, como a barra (feature `larry`). Não é processo à
   parte, então não trava e não precisa de `pkill`.
 - Clique nela: ela reclama.
 - Vírus atacando (veredito vermelho ou preto): ela fica brava.
@@ -57,7 +57,7 @@ barra. Ela anda pela tela, avisa quando algo acontece e dá para mexer nela.
 
 ## Restrições
 
-- Mesmo módulo da barra (`crates/veyron/src/state/larry/`), feature `larry`;
+- Mesmo módulo da barra (`crates/veryon/src/state/larry/`), feature `larry`;
   a edição lite não muda.
 - A fonte da interface (Noto Sans, atlas em `assets/notify-font.bin`) não é
   mono e não tem `ж`. Cada caractere vai numa grade fixa e o vírus usa
@@ -67,7 +67,7 @@ barra. Ela anda pela tela, avisa quando algo acontece e dá para mexer nela.
 
 ## Abordagens
 
-1. **Dentro do Veyron (escolhida):** não pode ser finalizada, fica por cima
+1. **Dentro do Veryon (escolhida):** não pode ser finalizada, fica por cima
    da tela cheia quando precisa e já tem o canal com o agente.
 2. App separado em GTK: descartado. Foi o que travava a barra antiga.
 3. No terminal: descartado. Não anda por cima das janelas.

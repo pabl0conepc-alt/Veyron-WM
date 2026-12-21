@@ -1,0 +1,12 @@
+# Wayland session entry for display managers, installed to
+# /usr/share/wayland-sessions/veryon.desktop.
+#
+# Started without WAYLAND_DISPLAY or DISPLAY (as a display manager or a TTY
+# login does), Veryon runs as a standalone session on the GPU: DRM/KMS output,
+# libinput devices and seat access through libseat (logind or seatd).
+[Desktop Entry]
+Type=Application
+Name=Veryon
+Comment=Scrollable tiling Wayland compositor
+Exec=veryon --drm
+TryExec=veryon

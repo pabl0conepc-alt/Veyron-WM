@@ -25,7 +25,7 @@ headless Wayland tests alone cannot establish X11 compatibility.
 - Integrate it as an optional capability around Smithay's XWayland helpers,
   preserving the current Wayland-only baseline and avoiding X11 dependencies
   for users/builds that do not request the capability.
-- Reuse Veyron's core window identity and layout policy for X11 surfaces, but
+- Reuse Veryon's core window identity and layout policy for X11 surfaces, but
   keep X11 protocol operations in the compositor crate behind an adapter.
 - Run XWayland only as the user's unprivileged compositor child process. Route
   its readiness, XWM events and shutdown through the existing calloop loop.

@@ -1,0 +1,198 @@
+/* Nonix Dark — aggressive red + deep black GTK3 theme */
+
+/* Base colors */
+@define-color theme_bg_color #0A0A0A;
+@define-color theme_fg_color #E0E0E0;
+@define-color theme_base_color #111111;
+@define-color theme_text_color #E0E0E0;
+@define-color theme_selected_bg_color #CC1E1E;
+@define-color theme_selected_fg_color #FFFFFF;
+@define-color insensitive_bg_color #1A1A1A;
+@define-color insensitive_fg_color #666666;
+@define-color theme_unfocused_bg_color #0A0A0A;
+@define-color theme_unfocused_fg_color #999999;
+@define-color borders #2A0808;
+@define-color unfocused_borders #1A0505;
+@define-color warning_color #FF6B35;
+@define-color error_color #FF1744;
+@define-color success_color #00E676;
+@define-color destructive_color #FF1744;
+@define-color accent_color #CC1E1E;
+
+/* Global */
+* {
+    -gtk-icon-theme: "Papirus-Dark";
+    outline-color: alpha(@accent_color, 0.5);
+}
+
+/* Window */
+window, .background {
+    background-color: @theme_bg_color;
+    color: @theme_fg_color;
+}
+
+/* Header bars */
+headerbar, .titlebar {
+    background-color: #111111;
+    border-bottom: 1px solid @borders;
+    color: @theme_fg_color;
+    min-height: 36px;
+    padding: 0 6px;
+}
+
+headerbar:backdrop {
+    background-color: #0D0D0D;
+    color: @theme_unfocused_fg_color;
+}
+
+/* Buttons */
+button {
+    background-color: #1A1A1A;
+    border: 1px solid @borders;
+    border-radius: 4px;
+    color: @theme_fg_color;
+    min-height: 24px;
+    padding: 4px 12px;
+    transition: all 150ms ease;
+}
+
+button:hover {
+    background-color: #2A0808;
+    border-color: @accent_color;
+}
+
+button:active, button:checked {
+    background-color: @accent_color;
+    color: white;
+}
+
+button.suggested-action {
+    background-color: @accent_color;
+    color: white;
+    border-color: shade(@accent_color, 0.8);
+}
+
+button.destructive-action {
+    background-color: @destructive_color;
+    color: white;
+}
+
+/* Entries */
+entry {
+    background-color: #111111;
+    border: 1px solid @borders;
+    border-radius: 4px;
+    color: @theme_fg_color;
+    padding: 4px 8px;
+    min-height: 24px;
+}
+
+entry:focus {
+    border-color: @accent_color;
+    box-shadow: 0 0 0 1px alpha(@accent_color, 0.3);
+}
+
+/* Lists */
+list, listview {
+    background-color: @theme_base_color;
+}
+
+row {
+    padding: 4px 8px;
+}
+
+row:hover {
+    background-color: #1A0808;
+}
+
+row:selected {
+    background-color: @accent_color;
+    color: white;
+}
+
+/* Scrollbars */
+scrollbar slider {
+    background-color: #3A0A0A;
+    border-radius: 100px;
+    min-width: 6px;
+    min-height: 6px;
+}
+
+scrollbar slider:hover {
+    background-color: @accent_color;
+}
+
+/* Menus */
+menu, .menu, popover.menu {
+    background-color: #111111;
+    border: 1px solid @borders;
+    border-radius: 6px;
+    padding: 4px 0;
+}
+
+menuitem:hover {
+    background-color: @accent_color;
+    color: white;
+}
+
+/* Switch */
+switch {
+    background-color: #2A2A2A;
+    border-radius: 100px;
+}
+
+switch:checked {
+    background-color: @accent_color;
+}
+
+/* Progress bar */
+progressbar progress {
+    background-color: @accent_color;
+    border-radius: 100px;
+}
+
+progressbar trough {
+    background-color: #1A1A1A;
+    border-radius: 100px;
+}
+
+/* Tooltips */
+tooltip, tooltip.background {
+    background-color: #1A1A1A;
+    border: 1px solid @borders;
+    border-radius: 4px;
+    color: @theme_fg_color;
+}
+
+/* Selection */
+*:selected {
+    background-color: @accent_color;
+    color: white;
+}
+
+/* Links */
+*:link {
+    color: #FF4444;
+}
+
+/* Sidebar */
+.sidebar {
+    background-color: #0D0D0D;
+    border-right: 1px solid @borders;
+}
+
+.sidebar row:selected {
+    background-color: @accent_color;
+}
+
+/* Notebook tabs */
+notebook header tab {
+    background-color: transparent;
+    border-bottom: 2px solid transparent;
+    padding: 4px 12px;
+}
+
+notebook header tab:checked {
+    border-bottom-color: @accent_color;
+    color: @accent_color;
+}

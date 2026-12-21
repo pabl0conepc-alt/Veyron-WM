@@ -1,6 +1,6 @@
-# VEYRON WM — Architecture
+# VERYON DE — Architecture
 
-This document records the design of Veyron as implemented, the invariants the
+This document records the design of Veryon as implemented, the invariants the
 code relies on, and the reasoning behind the choices. It is meant to be updated
 with the code: an undocumented invariant is a future bug.
 
@@ -8,16 +8,16 @@ with the code: an undocumented invariant is a future bug.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ crates/veyron (Smithay, Wayland, winit, calloop)             │
+│ crates/veryon (Smithay, Wayland, winit, calloop)             │
 │   protocol handlers · input · scene graph · rendering · IPC   │
 └───────────────┬──────────────────────────────────────────────┘
                 │ WindowId, NewWindow, Action, Snapshot
 ┌───────────────▼──────────────────────────────────────────────┐
-│ crates/veyron-core (no I/O, no protocols, no GPU)            │
+│ crates/veryon-core (no I/O, no protocols, no GPU)            │
 │   geometry · layouts · motion · rules · workspaces · config   │
 └──────────────────────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────────────────────┐
-│ crates/veyron-ipc (serde, Unix sockets)                      │
+│ crates/veryon-ipc (serde, Unix sockets)                      │
 │   request/response protocol · framing · server/client helpers │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -30,7 +30,7 @@ The two directions of the core boundary are deliberate:
   workspace — plus `Effects` describing what the compositor still has to do
   (ask a client to close, spawn a command, reload, quit).
 
-Nothing in `veyron-core` knows what a Wayland surface is. That is what makes the
+Nothing in `veryon-core` knows what a Wayland surface is. That is what makes the
 window-management model verifiable in milliseconds with `cargo test` instead of a
 GPU session, and it is why the tests can pin down behaviours such as "the focused
 column is always fully visible".
@@ -218,7 +218,7 @@ tile. Coordinates are normalised so the top-left workspace starts at the origin,
 which keeps the grid stable when the user navigates into negative coordinates.
 `build_snapshot` takes a workspace index for this, so inactive workspaces can be
 inspected without switching to them. The compositor exposes the same structure
-as `veyronctl overview [--json]`; drawing it is left to an overview client.
+as `veryonctl overview [--json]`; drawing it is left to an overview client.
 
 ### Smart placement and the canvas
 
@@ -251,7 +251,7 @@ to each other while preserving column ratios. Groups hold ids, never geometry,
 and dead windows are pruned on removal.
 
 `session.rs` defines the serialisable session (workspace names plus one record
-per window) used by Veyron Recall. Capture reads only public window-manager
+per window) used by Veryon Recall. Capture reads only public window-manager
 state; restore goes through `Wm::create_window_in` and the same floating-layer
 helpers as the interactive actions, so both paths share their invariants.
 
@@ -297,7 +297,7 @@ features.
 - **Backend:** nested `winit` output; window resize events are forwarded to
   `Wm::set_output_size`, so the whole strip reflows.
 - **Scene graph:** Smithay's `Space<Window>` handles clipping to the output,
-  z-order and popup rendering. Veyron sets positions from its own snapshot; the
+  z-order and popup rendering. Veryon sets positions from its own snapshot; the
   space never decides geometry. Windows are only remapped when their position
   actually changes, which avoids reordering the stack on every frame.
 - **Configures:** tiled windows are sent a `xdg_toplevel.configure` only when
@@ -331,7 +331,7 @@ features.
   bounded 50 ms wait to retry clients whose socket buffers were full.
 - **Spatial indicator:** nested window decorations show the active signed
   workspace coordinate; the same coordinate is part of the version 2 IPC state
-  report and `veyronctl state` output.
+  report and `veryonctl state` output.
 
 ## 5. Configuration
 
@@ -351,7 +351,7 @@ geometry is pushed to clients on the next sync.
 
 ## 6. Control protocol
 
-`veyron-ipc` is deliberately small:
+`veryon-ipc` is deliberately small:
 
 - one JSON object per line, hard limit 64 KiB on both directions;
 - one request → exactly one response;
@@ -361,7 +361,7 @@ geometry is pushed to clients on the next sync.
 - read/write timeouts so a stuck client cannot pin a thread forever.
 
 Because actions are text in the same grammar as keybindings, there is a single
-parser (`Action::parse`) and no second source of truth for "what can Veyron do".
+parser (`Action::parse`) and no second source of truth for "what can Veryon do".
 State reports carry the active workspace, layout, gap and scroll offset plus one
 entry per window with its geometry, floating/fullscreen state and the app id,
 title and rule opacity the core knows; identity comes from the client's first
@@ -389,17 +389,17 @@ feature alone must not be presented as application compatibility.
 
 ## 7. Testing strategy
 
-- `veyron-core` unit tests cover geometry, the action grammar, configuration
+- `veryon-core` unit tests cover geometry, the action grammar, configuration
   validation, layout invariants, workspace isolation, floating/fullscreen
   round-trips and zero-sized outputs.
-- `veyron-ipc` tests cover wire round-trips, oversized and malformed messages,
+- `veryon-ipc` tests cover wire round-trips, oversized and malformed messages,
   stale/unsafe socket handling, and a real socket request/response exchange.
-- `crates/veyron/tests/headless.rs` runs the real `veyron --headless` binary
+- `crates/veryon/tests/headless.rs` runs the real `veryon --headless` binary
   (no display, GPU or DRM) and connects to it with `wayland-client` over the
   socket it publishes. Each test is a genuine client: it binds
   `wl_compositor`/`xdg_wm_base`/`wl_shm`/`wl_seat`/`wl_output`, creates
   xdg-toplevels with SHM buffers, commits and acks configures, then asserts on
-  Veyron's own state through the control protocol (`Request::State`) and on what
+  Veryon's own state through the control protocol (`Request::State`) and on what
   the client observed (configure size, activation states, viewport scrolling).
   The suite covers mapping, layout-driven configure size and re-configure,
   focus/activation following the model, horizontal scroll offsets, 2D workspace
@@ -434,7 +434,7 @@ performance → architecture → compatibility → features → effects).
 - No `unsafe` code in any crate.
 - Untrusted input boundaries: configuration files (strict validation), IPC
   (size limits, UTF-8 checks, no path deletion unless it is a socket), Wayland
-  clients (all surface state owned by Smithay; Veyron never indexes client data
+  clients (all surface state owned by Smithay; Veryon never indexes client data
   directly).
 - Spawned commands come from the user's own configuration or control socket; the
   socket lives in `$XDG_RUNTIME_DIR` and is only as private as that directory.

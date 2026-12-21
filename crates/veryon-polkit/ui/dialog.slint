@@ -1,0 +1,207 @@
+// The admin password dialog. Colours come from the theme Veryon exported;
+// Inter is the settings app's own copy, so both look the same.
+
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import "../../veryon-settings/ui/fonts/Inter-VariableFont.ttf";
+
+export struct Theme {
+    background: color,
+    surface: color,
+    surface-high: color,
+    primary: color,
+    on-primary: color,
+    on-surface: color,
+    on-surface-variant: color,
+    outline: color,
+    error: color,
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    in property <Theme> theme;
+    callback clicked();
+    height: 40px;
+    min-width: 112px;
+    border-radius: 20px;
+    background: !root.enabled ? root.theme.surface-high
+        : root.filled ? (touch.has-hover ? root.theme.primary.brighter(10%) : root.theme.primary)
+        : (touch.has-hover ? root.theme.surface-high : transparent);
+    border-width: root.filled ? 0px : 1px;
+    border-color: root.theme.outline;
+    Text {
+        text: root.text;
+        color: root.filled && root.enabled ? root.theme.on-primary : root.theme.on-surface;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component Dialog inherits Window {
+    in property <Theme> theme;
+    in property <string> heading;
+    in property <string> message;
+    in property <string> action;
+    in property <[string]> users;
+    in-out property <int> user-index: 0;
+    in property <string> user-label;
+    in property <string> password-hint;
+    in property <string> cancel-label;
+    in property <string> ok-label;
+    in property <string> error;
+    in property <bool> busy;
+    callback authenticate(int, string);
+    callback cancel();
+    // Clear the field after a wrong password.
+    public function clear() {
+        password.text = "";
+        password.focus();
+    }
+
+    title: root.heading;
+    icon: @image-url("lock.svg");
+    // Fixed size (minimum = maximum): Veryon floats it as a dialog.
+    min-width: 440px;
+    max-width: 440px;
+    min-height: content.preferred-height;
+    max-height: content.preferred-height;
+    background: root.theme.background;
+    default-font-family: "Inter";
+    forward-focus: password;
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+
+        content := VerticalLayout {
+            padding: 28px;
+            spacing: 16px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: root.theme.primary;
+                    Image {
+                        source: @image-url("lock.svg");
+                        width: 24px;
+                        height: 24px;
+                        colorize: root.theme.on-primary;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.heading;
+                        color: root.theme.on-surface;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.action;
+                        color: root.theme.on-surface-variant;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Text {
+                text: root.message;
+                color: root.theme.on-surface;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                background: root.theme.surface;
+                border-radius: 16px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: root.user-label;
+                            color: root.theme.on-surface-variant;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        if root.users.length <= 1: Text {
+                            text: root.users.length == 1 ? root.users[0] : "";
+                            color: root.theme.on-surface;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if root.users.length > 1: ComboBox {
+                            model: root.users;
+                            current-index <=> root.user-index;
+                            horizontal-stretch: 1;
+                            enabled: !root.busy;
+                        }
+                    }
+                    password := LineEdit {
+                        input-type: InputType.password;
+                        placeholder-text: root.password-hint;
+                        enabled: !root.busy;
+                        accepted(text) => {
+                            if (!root.busy && text != "") {
+                                root.authenticate(root.user-index, text);
+                            }
+                        }
+                    }
+                    if root.error != "": Text {
+                        text: root.error;
+                        color: root.theme.error;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    theme: root.theme;
+                    text: root.cancel-label;
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+                Button {
+                    theme: root.theme;
+                    filled: true;
+                    enabled: !root.busy && password.text != "";
+                    text: root.ok-label;
+                    clicked => {
+                        root.authenticate(root.user-index, password.text);
+                    }
+                }
+            }
+        }
+    }
+}

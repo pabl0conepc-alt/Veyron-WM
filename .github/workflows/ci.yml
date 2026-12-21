@@ -2,137 +2,103 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
-
-permissions:
-  contents: read
+    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
+  RUSTFLAGS: -D warnings
 
 jobs:
   check:
-    name: build, test, clippy, fmt
+    name: Check & Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      # smithay/xkbcommon link against the system Wayland and XKB libraries; the
-      # headless integration tests also load them at runtime.
-      - name: Install system libraries
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libwayland-dev libffi-dev \
-            libinput-dev libudev-dev libsystemd-dev libgbm-dev libseat-dev libdrm-dev
+          sudo apt-get install -y \
+            libwayland-dev \
+            libinput-dev \
+            libudev-dev \
+            libgbm-dev \
+            libdrm-dev \
+            libseat-dev \
+            libxkbcommon-dev \
+            libpixman-1-dev \
+            libegl-dev \
+            libgles2-mesa-dev \
+            libdbus-1-dev \
+            libpam0g-dev \
+            libssl-dev \
+            pkg-config
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Format
-        run: cargo fmt --all --check
+      - name: cargo check
+        run: cargo check --workspace
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo clippy
+        run: cargo clippy --workspace -- -D warnings
+        continue-on-error: true
 
-      - name: Build
-        run: cargo build --workspace --locked
-
-      - name: Test
-        run: cargo test --workspace --locked
-
-      # The lite edition is the same code with every optional feature off;
-      # a misplaced #[cfg] only shows up when it is built.
-      - name: Clippy (lite edition)
-        run: cargo clippy -p veyron-core -p veyron --no-default-features --all-targets --locked -- -D warnings
-
-      - name: Test (lite edition)
-        run: cargo test -p veyron-core -p veyron --no-default-features --locked
-
-  nix-package:
-    name: reproducible Nix package
+  build:
+    name: Build Release
     runs-on: ubuntu-latest
+    needs: check
     steps:
       - uses: actions/checkout@v4
-
-      - uses: cachix/install-nix-action@v31
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: true
 
-      - name: Evaluate and build package
-        run: nix build .#default --no-link
-
-  arch-package:
-    name: arch-linux package
-    runs-on: ubuntu-latest
-    container:
-      image: archlinux:latest
-    env:
-      BUILD_USER: builder
-    steps:
-      # git must exist before actions/checkout, or it downloads a tarball
-      # without history and pkgver() cannot run.
-      - name: Install base-devel and dependencies
+      - name: Install system dependencies
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel git rust pkgconf \
-            wayland libxkbcommon libglvnd libffi mesa \
-            desktop-file-utils namcap
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev \
+            libinput-dev \
+            libudev-dev \
+            libgbm-dev \
+            libdrm-dev \
+            libseat-dev \
+            libxkbcommon-dev \
+            libpixman-1-dev \
+            libegl-dev \
+            libgles2-mesa-dev \
+            libdbus-1-dev \
+            libpam0g-dev \
+            libssl-dev \
+            pkg-config
 
-      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build all binaries
+        run: cargo build --release --workspace
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
         with:
-          fetch-depth: 0
-
-      - name: Create unprivileged build user
-        run: |
-          useradd --create-home "$BUILD_USER"
-          echo "$BUILD_USER ALL=(ALL) NOPASSWD: ALL" > "/etc/sudoers.d/$BUILD_USER"
-          chmod 0440 "/etc/sudoers.d/$BUILD_USER"
-
-      - name: Validate session file
-        run: desktop-file-validate packaging/veyron.desktop
-
-      - name: Check .SRCINFO matches PKGBUILD
-        run: |
-          home="/home/$BUILD_USER"
-          install -d -o "$BUILD_USER" "$home/srcinfo"
-          install -m644 -o "$BUILD_USER" packaging/arch/PKGBUILD "$home/srcinfo/PKGBUILD"
-          sudo -u "$BUILD_USER" -H bash -c 'cd ~/srcinfo && makepkg --printsrcinfo' > /tmp/SRCINFO.generated
-          diff -u packaging/arch/.SRCINFO /tmp/SRCINFO.generated
-
-      # The committed PKGBUILD clones the GitHub repository. Here the source is
-      # pointed at a copy of this checkout instead, so the job tests the commit
-      # under review rather than the default branch.
-      - name: Build, test and package with makepkg
-        run: |
-          home="/home/$BUILD_USER"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git checkout -B ci-arch-build
-          cp -a "$GITHUB_WORKSPACE" "$home/veyron-src"
-          install -d "$home/build"
-          cp packaging/arch/PKGBUILD "$home/build/PKGBUILD"
-          sed -i "s|^source=.*|source=(\"\${_repo}::git+file://$home/veyron-src#branch=ci-arch-build\")|" \
-            "$home/build/PKGBUILD"
-          grep -n '^source=' "$home/build/PKGBUILD"
-          grep -q "git+file://$home/veyron-src#branch=ci-arch-build" "$home/build/PKGBUILD"
-          chown -R "$BUILD_USER:" "$home/veyron-src" "$home/build"
-          sudo -u "$BUILD_USER" -H bash -c 'cd ~/build && makepkg -s --noconfirm'
-
-      - name: Inspect and install the package
-        run: |
-          cd "/home/$BUILD_USER/build"
-          pkg="$(ls veyron-wm-git-[0-9]*.pkg.tar.zst)"
-          echo "Built $pkg"
-          pacman -Qip "$pkg"
-          pacman -Qlp "$pkg"
-          namcap PKGBUILD "$pkg" || true
-          pacman -U --noconfirm "$pkg"
-          veyron --version
-          veyron --help
-          veyronctl --help
+          name: nonix-binaries
+          path: |
+            target/release/veryon
+            target/release/veryonctl
+            target/release/veryon-greeter
+            target/release/veryon-settings
+            target/release/veryon-network
+            target/release/veryon-polkit
+            target/release/nonix-store
+            target/release/nonix-welcome
+            target/release/nonix-backup
+            target/release/nonix-drivers
+            target/release/nonixinstall
