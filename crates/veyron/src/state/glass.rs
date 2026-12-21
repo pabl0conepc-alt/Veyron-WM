@@ -1940,6 +1940,7 @@ fn layout_name(kind: LayoutKind, pt: bool) -> String {
         LayoutKind::Monocle => ("Uma janela", "Monocle"),
         LayoutKind::Floating => ("Flutuante", "Floating"),
         LayoutKind::Auto => ("Automático", "Automatic"),
+        LayoutKind::Orbit => ("Canvas dinâmico", "Dynamic canvas"),
     };
     if pt { pt_name } else { en_name }.to_string()
 }

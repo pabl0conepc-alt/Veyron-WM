@@ -1046,6 +1046,8 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+minus", "column-width -10"),
     ("super+equal", "column-width 10"),
     ("super+c", "center-column"),
+    ("super+a", "orbit-focus"),
+    ("super+shift+a", "orbit-mode"),
     ("super+f", "toggle-fullscreen"),
     ("super+space", "toggle-floating"),
     ("super+shift+l", "layout next"),
@@ -1124,6 +1126,7 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super+alt+6", "layout deck"),
     ("super+alt+7", "layout monocle"),
     ("super+alt+8", "layout scroll"),
+    ("super+alt+9", "layout orbit"),
     ("super+alt+0", "layout tree"),
     ("super+m", "maximize"),
     // The wallpaper picker opens only with this shortcut.

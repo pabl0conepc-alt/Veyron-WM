@@ -313,6 +313,14 @@ const BTN_RIGHT: u32 = 0x111;
 
 /// Pixel offset applied per wheel notch when the backend reports discrete steps.
 const AXIS_STEP_PIXELS: f64 = 15.0;
+
+/// Longest step an animation takes in one frame, in seconds.
+const MAX_ANIMATION_STEP: f64 = 0.05;
+
+/// How often a turning ring of the dynamic canvas steps. It is slow (about
+/// half a pixel per step at 30 steps a second): drawing it at the full
+/// refresh rate would only cost CPU.
+const ORBIT_STEP: Duration = Duration::from_millis(33);
 /// Touchpad scrolling that counts as one wheel-binding step.
 const WHEEL_STEP_PIXELS: f64 = 60.0;
 
@@ -399,6 +407,18 @@ fn vt_for(sym: xkb::Keysym) -> Option<i32> {
     (first..=last)
         .contains(&raw)
         .then(|| (raw - first + 1) as i32)
+}
+
+/// A window of the dynamic canvas dragged with the right button, until
+/// `button` is released.
+#[derive(Debug, Clone, Copy)]
+struct OrbitDrag {
+    window: WindowId,
+    button: u32,
+    /// Pointer position where the drag began.
+    from: Point<f64, Logical>,
+    /// The window's offset from its seat when the drag began.
+    start: (i32, i32),
 }
 
 /// A floating window following the pointer until `button` is released.
@@ -617,6 +637,16 @@ pub struct Veyron {
     pinch_zoom: Option<f64>,
     /// Floating window being moved or resized with the pointer.
     grab: Option<PointerGrab>,
+    /// Dynamic canvas: a window dragged around the ring.
+    orbit_drag: Option<OrbitDrag>,
+    /// Dynamic canvas: `sync_layout` follows a turn of the ring, which moves
+    /// the windows straight to their places instead of easing there.
+    orbit_turning: bool,
+    /// When the ring last turned: it turns in steps of [`ORBIT_STEP`].
+    orbit_turned: Instant,
+    /// Dynamic canvas: a button whose press brought a window up or sent it
+    /// back; its release is not sent to any client either.
+    orbit_button: Option<u32>,
     /// Corner the pointer fired last; it fires again only after leaving.
     #[cfg(feature = "overview")]
     hot_corner: Option<Corner>,
@@ -1022,6 +1052,10 @@ impl Veyron {
             pan_from: None,
             pinch_zoom: None,
             grab: None,
+            orbit_drag: None,
+            orbit_turning: false,
+            orbit_turned: Instant::now(),
+            orbit_button: None,
             #[cfg(feature = "overview")]
             hot_corner: None,
             last_motion: Instant::now(),
@@ -1199,17 +1233,45 @@ impl Veyron {
         // switched by a profile.
         veyron_core::motion::set_reduced_motion(self.wm.config().motion.reduce_motion);
         let now = Instant::now();
-        let dt = now.duration_since(self.last_animation_frame).as_secs_f64();
+        // The loop sleeps while nothing moves, so the time since the last
+        // tick can be seconds. A transition starting now must not take all
+        // of it as its first step (it would end before its first frame):
+        // one step is at most a slow frame.
+        let dt = now
+            .duration_since(self.last_animation_frame)
+            .as_secs_f64()
+            .min(MAX_ANIMATION_STEP);
         self.last_animation_frame = now;
 
         // Draw the frame that finishes a transition too, so the last drawn
         // rectangle is the exact target and not one frame short of it.
         let mut animating = false;
+        // A turning ring moves its windows' targets a little every frame.
+        // Clients answering frame callbacks wake the loop at the full
+        // refresh rate; the ring only steps every ORBIT_STEP.
+        let since = now.duration_since(self.orbit_turned);
+        if since >= ORBIT_STEP {
+            self.orbit_turned = now;
+            if self.wm.orbit_advance(since.as_secs_f64()) {
+                self.orbit_turning = true;
+                self.sync_layout();
+                self.orbit_turning = false;
+                self.needs_redraw = true;
+            }
+        }
+        let mut settled = false;
         for animator in self.animations.values_mut() {
             if animator.is_running() {
                 animating = true;
                 animator.advance(dt);
+                settled |= !animator.is_running();
             }
+        }
+        // On the dynamic canvas a window can grow under a pointer that does
+        // not move: once it is in place, it is what the pointer is over.
+        if settled && self.wm.orbit().is_some() && !self.lock.is_locked() {
+            let time = self.start.elapsed().as_millis() as u32;
+            self.on_pointer_moved(self.pointer_location, time);
         }
         // The frame that finishes an open animation is drawn fully opaque.
         let animations = &self.animations;
@@ -1554,8 +1616,15 @@ impl Veyron {
             (Some(wait), Some(wallpaper)) => Some(wait.min(wallpaper)),
             (wait, wallpaper) => wait.or(wallpaper),
         };
+        const TURN_INTERVAL: Duration = ORBIT_STEP;
+        let turning = self
+            .wm
+            .orbit()
+            .is_some_and(veyron_core::orbit::Orbit::moving);
         if self.animations.values().any(RectAnimator::is_running) {
             Some(idle_wait.map_or(FRAME_INTERVAL, |wait| wait.min(FRAME_INTERVAL)))
+        } else if turning {
+            Some(idle_wait.map_or(TURN_INTERVAL, |wait| wait.min(TURN_INTERVAL)))
         } else {
             idle_wait
         }
@@ -2417,6 +2486,17 @@ impl Veyron {
             self.pan_view(location - from);
             return;
         }
+        if let Some(drag) = self.orbit_drag {
+            let offset = (
+                drag.start.0 + (location.x - drag.from.x).round() as i32,
+                drag.start.1 + (location.y - drag.from.y).round() as i32,
+            );
+            if self.wm.orbit_drag(drag.window, offset) {
+                self.sync_layout();
+                self.needs_redraw = true;
+            }
+            return;
+        }
         if let Some(grab) = self.grab {
             let canvas = self.to_canvas(location);
             if grab.kind.update(&mut self.wm, canvas) {
@@ -2752,6 +2832,16 @@ impl Veyron {
                     return;
                 }
             }
+        }
+        // The dynamic canvas takes clicks on its small windows and on the
+        // empty space between them; panels above the windows come first.
+        if (state == ButtonState::Released
+            || self
+                .layer_surface_under(self.pointer_location, self.layers_above_windows())
+                .is_none())
+            && self.orbit_button(button, state)
+        {
+            return;
         }
         // A click on a panel, OSD or notification above the windows belongs
         // to that layer surface; it must not focus, raise or drag the window
@@ -3195,6 +3285,23 @@ impl Veyron {
             #[cfg(feature = "orb-shell")]
             if self.orb.scroll(self.pointer_location, notches, pixels) {
                 self.needs_redraw = true;
+                return;
+            }
+        }
+        // The wheel over a small window of the dynamic canvas makes it bigger
+        // (up) or smaller (down); the others make room.
+        if !self.lock.is_locked() {
+            let stack = self.orbit_stack();
+            if let Some((id, true)) = self.orbit_under(&stack, self.pointer_location) {
+                let notches = event
+                    .amount_v120(Axis::Vertical)
+                    .map(|v120| v120 / 120.0)
+                    .or_else(|| event.amount(Axis::Vertical).map(|v| v / AXIS_STEP_PIXELS))
+                    .unwrap_or(0.0);
+                if notches != 0.0 && self.wm.orbit_grow(id, 1.1_f64.powf(-notches)) {
+                    self.sync_layout();
+                    self.needs_redraw = true;
+                }
                 return;
             }
         }
@@ -4793,6 +4900,30 @@ impl Veyron {
             } else {
                 placement.rect
             };
+            // The dynamic canvas keeps the window at `target` and animates
+            // only where it is drawn, scaled (see `scene_elements`).
+            let configured = target;
+            let target = placement.shown.unwrap_or(target);
+            // Windows travel further on the ring (small to the whole screen
+            // and back): a little longer than the usual transition, on a
+            // strong ease-out that leaves fast and settles softly. The ring
+            // always moves (nothing jumps there), unless the user asked for
+            // reduced motion.
+            let ring = placement.shown.is_some();
+            let motion = if ring {
+                veyron_core::motion::MotionConfig {
+                    enabled: true,
+                    duration_ms: (motion.duration_ms.saturating_mul(7) / 5).clamp(120, 5000),
+                    ..motion
+                }
+            } else {
+                motion
+            };
+            let easing = if ring {
+                veyron_core::motion::Easing::EaseOutQuint
+            } else {
+                veyron_core::motion::Easing::EaseOutCubic
+            };
             let animator = self.animations.entry(placement.window).or_insert_with(|| {
                 let drawn = match (
                     self.mapped.get(&placement.window),
@@ -4812,20 +4943,29 @@ impl Veyron {
                     }
                     _ => target,
                 };
-                RectAnimator::new(drawn, target, &motion)
+                RectAnimator::new(drawn, target, &motion).with_easing(easing)
             });
             if animator.target() != target {
                 // Restarting from what is on screen keeps a retile continuous;
-                // a window whose rules disable animation snaps instead.
-                let from = if placement.animate {
+                // a window whose rules disable animation snaps instead. A
+                // turning ring moves a hair per frame: easing every step
+                // would cost a full frame rate for nothing.
+                let turning =
+                    self.orbit_turning && placement.shown.is_some() && !animator.is_running();
+                let from = if placement.animate && !turning {
                     animator.current()
                 } else {
                     target
                 };
-                *animator = RectAnimator::new(from, target, &motion);
+                *animator = RectAnimator::new(from, target, &motion).with_easing(easing);
             }
             let animated = animator.current();
-            let location = (animated.x, animated.y);
+            let location = if placement.shown.is_some() {
+                (configured.x, configured.y)
+            } else {
+                (animated.x, animated.y)
+            };
+            let target = configured;
             if self.mapped.get(&placement.window) != Some(&location) {
                 self.space.map_element(window.clone(), location, false);
                 self.mapped.insert(placement.window, location);
@@ -4916,7 +5056,11 @@ impl Veyron {
         }
 
         if let Some(id) = snapshot.focused {
-            if snapshot.is_floating(id) {
+            // The dynamic canvas draws the focused window over the others.
+            let ring = snapshot
+                .placement_of(id)
+                .is_some_and(|placement| placement.shown.is_some());
+            if snapshot.is_floating(id) || ring {
                 if let Some(window) = self.windows.get(&id) {
                     self.space.raise_element(window, false);
                 }
@@ -5045,7 +5189,20 @@ impl Veyron {
         if let Some(hit) = self.layer_surface_under(location, self.layers_above_windows()) {
             return Some(hit);
         }
-        let Some((window, _)) = self.space.element_under(location) else {
+        // The dynamic canvas lays every window out at one frame and draws
+        // them scaled: only a window drawn at full size takes the pointer,
+        // and empty space is the background, not the windows laid out there.
+        let ring = self.orbit_stack();
+        let window = if ring.is_empty() {
+            self.space.element_under(location).map(|(window, _)| window)
+        } else {
+            match self.orbit_under(&ring, location) {
+                Some((id, false)) => self.windows.get(&id),
+                Some((_, true)) => return None,
+                None => None,
+            }
+        };
+        let Some(window) = window else {
             return self.layer_surface_under(location, self.layers_below_windows());
         };
         // Smithay expects the focused surface's origin in global coordinates and
@@ -5145,6 +5302,112 @@ impl Veyron {
         }
     }
 
+    /// The dynamic canvas windows as drawn this frame, from the top of the
+    /// stack down; empty on any other layout.
+    fn orbit_stack(&self) -> Vec<(WindowId, Rect)> {
+        if self.wm.orbit().is_none() {
+            return Vec::new();
+        }
+        let snapshot = self.wm.snapshot();
+        let stack: Vec<&Window> = self.space.elements().collect();
+        stack
+            .into_iter()
+            .rev()
+            .filter_map(|window| {
+                let id = self.window_id(window)?;
+                snapshot.placement_of(id)?.shown?;
+                Some((id, self.animations.get(&id)?.current()))
+            })
+            .collect()
+    }
+
+    /// The dynamic canvas window drawn under `location`, and whether it is
+    /// drawn scaled (then it does not take the pointer: a click brings it up).
+    fn orbit_under(
+        &self,
+        stack: &[(WindowId, Rect)],
+        location: Point<f64, Logical>,
+    ) -> Option<(WindowId, bool)> {
+        let point = VPoint::new(location.x.floor() as i32, location.y.floor() as i32);
+        let id = veyron_core::orbit::window_at(stack, point)?;
+        let (_, drawn) = stack.iter().find(|(window, _)| *window == id)?;
+        let frame = self.wm.snapshot().placement_of(id)?.rect;
+        Some((id, *drawn != frame))
+    }
+
+    /// A button on the dynamic canvas: a click on a small window brings it
+    /// up to fill the screen, a click beside the window that fills it sends
+    /// it back to the ring, and the right button drags windows around.
+    /// Returns whether the button was taken.
+    fn orbit_button(&mut self, button: u32, state: ButtonState) -> bool {
+        if state == ButtonState::Released {
+            if let Some(drag) = self.orbit_drag.filter(|drag| drag.button == button) {
+                self.orbit_drag = None;
+                let stack = self.orbit_stack();
+                if let Some(target) = veyron_core::orbit::drop_target(&stack, drag.window) {
+                    self.wm.orbit_drop(drag.window, target);
+                    self.sync_layout();
+                }
+                self.needs_redraw = true;
+                return true;
+            }
+            if self.orbit_button == Some(button) {
+                self.orbit_button = None;
+                return true;
+            }
+            return false;
+        }
+        if self.grab.is_some() || self.orbit_drag.is_some() {
+            return false;
+        }
+        let stack = self.orbit_stack();
+        if stack.is_empty() {
+            return false;
+        }
+        let location = self.pointer_location;
+        match self.orbit_under(&stack, location) {
+            // The window at full size works as usual.
+            Some((_, false)) => false,
+            Some((id, true)) if button == BTN_RIGHT => {
+                if let Some(window) = self.windows.get(&id) {
+                    self.space.raise_element(window, false);
+                }
+                let start = self.wm.orbit().map_or((0, 0), |orbit| orbit.offset(id));
+                self.orbit_drag = Some(OrbitDrag {
+                    window: id,
+                    button,
+                    from: location,
+                    start,
+                });
+                self.needs_redraw = true;
+                true
+            }
+            Some((id, true)) => {
+                self.layer_focus = None;
+                self.wm.focus_window(id);
+                self.wm.orbit_set_focus(button == BTN_LEFT);
+                self.sync_layout();
+                self.sync_focus();
+                self.orbit_button = Some(button);
+                true
+            }
+            None => {
+                let focus = self
+                    .wm
+                    .orbit()
+                    .is_some_and(veyron_core::orbit::Orbit::focus);
+                if focus && button == BTN_LEFT {
+                    self.wm.orbit_set_focus(false);
+                    self.sync_layout();
+                    self.needs_redraw = true;
+                }
+                // The windows laid out under empty space never take a click.
+                self.orbit_button = Some(button);
+                true
+            }
+        }
+    }
+
     fn window_id(&self, window: &Window) -> Option<WindowId> {
         self.windows
             .iter()
@@ -5186,6 +5449,16 @@ impl Veyron {
             .iter()
             .filter_map(|id| Some((*id, self.animations.get(id)?.progress() as f32)))
             .collect();
+        self.chrome.orbit = snapshot
+            .placements
+            .iter()
+            .filter_map(|placement| {
+                placement.shown?;
+                let drawn = self.animations.get(&placement.window)?.current_exact();
+                Some((placement.window, (placement.rect, drawn)))
+            })
+            .collect();
+
         #[cfg(feature = "orb-shell")]
         {
             // Titles are kept from frame to frame and copied only when one
@@ -5576,6 +5849,9 @@ struct Chrome {
     solid: HashMap<WindowId, [SolidColorBuffer; 4]>,
     /// Opacity of windows playing their open animation, for this frame.
     fades: HashMap<WindowId, f32>,
+    /// Dynamic canvas windows: the frame each is laid out at, and the
+    /// rectangle it is drawn scaled into this frame.
+    orbit: HashMap<WindowId, RingScale>,
     /// Darkening layers of unfocused square windows (`dim_inactive`).
     dims: HashMap<WindowId, SolidColorBuffer>,
     /// Focused window of the last frame: with `dim_inactive` a focus change
@@ -5698,6 +5974,10 @@ fn lock_elements(renderer: &mut GlesRenderer, surface: Option<&WlSurface>) -> Ve
     .collect()
 }
 
+/// A dynamic canvas window drawn scaled: the frame it is laid out at, and
+/// the unrounded `[x, y, w, h]` it is drawn into.
+type RingScale = (Rect, [f64; 4]);
+
 /// Build the frame's render elements front to back: overlay and top layer
 /// surfaces, then windows from the top of the stack down, each followed by
 /// its decoration, then bottom and background layer surfaces. While a window
@@ -5761,6 +6041,9 @@ fn scene_elements(
         None
     };
 
+    // Where each window's elements start, and for a dynamic canvas window
+    // drawn scaled, its frame and the rectangle it is drawn into.
+    let mut ring: Vec<(usize, Option<RingScale>)> = Vec::new();
     // `Space::elements` yields bottom to top; elements are drawn front first.
     let stacked: Vec<&Window> = space.elements().collect();
     for window in stacked.into_iter().rev() {
@@ -5771,6 +6054,27 @@ fn scene_elements(
             .iter()
             .find(|(_, candidate)| *candidate == window)
             .map(|(id, _)| *id);
+        let scaled =
+            id.and_then(|id| chrome.orbit.get(&id))
+                .copied()
+                .filter(|(frame, [x, y, w, h])| {
+                    [
+                        f64::from(frame.x),
+                        f64::from(frame.y),
+                        f64::from(frame.w),
+                        f64::from(frame.h),
+                    ] != [*x, *y, *w, *h]
+                });
+        if scaled.is_some_and(|(_, [_, _, w, h])| {
+            w < f64::from(veyron_core::orbit::VISIBLE_WIDTH)
+                || h < f64::from(veyron_core::orbit::VISIBLE_WIDTH)
+        }) {
+            continue;
+        }
+        ring.push((elements.len(), scaled));
+        // Shader decorations and rounded clips work in absolute pixels: a
+        // scaled window gets plain borders, as the camera zoom does.
+        let shaders = shaders.as_ref().filter(|_| scaled.is_none());
         let placement = id.and_then(|id| snapshot.placement_of(id));
         let focused = id.is_some() && snapshot.focused == id;
         let fullscreen = placement.is_some_and(|placement| placement.fullscreen);
@@ -5790,7 +6094,7 @@ fn scene_elements(
         let origin = (location - geometry.loc).to_physical_precise_round(1.0);
         let window_rect = Rectangle::new(location, geometry.size);
 
-        match (&shaders, window.toplevel()) {
+        match (shaders, window.toplevel()) {
             (Some(shaders), Some(toplevel)) if design.corner_radius > 0 && !fullscreen => {
                 let surface = toplevel.wl_surface();
                 for (popup, offset) in PopupManager::popups_for_surface(surface) {
@@ -5917,7 +6221,7 @@ fn scene_elements(
         };
         border[3] *= alpha;
 
-        if let Some(shaders) = &shaders {
+        if let Some(shaders) = shaders {
             let mut shadow = if design.glow && focused {
                 style.active
             } else {
@@ -5983,11 +6287,36 @@ fn scene_elements(
     }
     push_layers(&mut elements, Layer::Bottom, renderer);
     push_layers(&mut elements, Layer::Background, renderer);
+    // The dynamic canvas window each element belongs to, scaled from its
+    // frame's corner into the rectangle it is drawn in.
+    let ring_scale = |index: usize| -> Option<RingScale> {
+        if !(windows_start..windows_end).contains(&index) {
+            return None;
+        }
+        let at = ring.partition_point(|(start, _)| *start <= index);
+        ring.get(at.checked_sub(1)?)?.1
+    };
     elements
         .into_iter()
         .enumerate()
-        .map(|(index, element)| match zoom {
-            Some((offset, factor)) if (windows_start..windows_end).contains(&index) => {
+        .map(|(index, element)| match (ring_scale(index), zoom) {
+            (Some((frame, [x, y, w, _])), _) => {
+                use smithay::backend::renderer::element::utils::{
+                    Relocate, RelocateRenderElement, RescaleRenderElement,
+                };
+                // The scale is exact; only the position is whole pixels.
+                let factor = w / f64::from(frame.w.max(1));
+                let origin = Point::<i32, smithay::utils::Physical>::from((frame.x, frame.y));
+                ZoomElement::from(RelocateRenderElement::from_element(
+                    RescaleRenderElement::from_element(element, origin, Scale::from(factor)),
+                    (
+                        (x - f64::from(frame.x)).round() as i32,
+                        (y - f64::from(frame.y)).round() as i32,
+                    ),
+                    Relocate::Relative,
+                ))
+            }
+            (None, Some((offset, factor))) if (windows_start..windows_end).contains(&index) => {
                 use smithay::backend::renderer::element::utils::{
                     Relocate, RelocateRenderElement, RescaleRenderElement,
                 };

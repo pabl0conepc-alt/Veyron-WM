@@ -28,8 +28,9 @@ switched at runtime with `veyronctl theme …`.</sub>
 
 - **Layouts:** pointer-driven tiling like Hyprland (the default), a
   Fibonacci spiral, endless scrolling columns, master-stack, dwindle, grid,
-  center-tile, deck, monocle, an infinite canvas and `auto` (chosen from the
-  window count), per workspace; floating windows, fullscreen, scratchpad, snap
+  center-tile, deck, monocle, an infinite canvas, a dynamic canvas (every
+  window small on a loose ring) and `auto` (chosen from the window count), per
+  workspace; floating windows, fullscreen, scratchpad, snap
   zones, picture-in-picture and window groups.
 - **Looks:** five designs (`material`, `glass`, `flat`, `neon`, `minimal`) drawn
   on the GPU with rounded corners, rounded borders and soft shadows; server-side
@@ -219,8 +220,8 @@ What works:
 - Scrollable tiling engine: columns, stacking, focus, viewport scrolling,
   column resizing, floating layer, fullscreen, on-demand workspaces.
 - Additional tiling layouts: `master-stack`, `dwindle`, `grid`,
-  `center-tile`, `deck`, `monocle`, `floating` and `auto` (dynamic tiling that
-  resolves from the window count), selectable per workspace; see
+  `center-tile`, `deck`, `monocle`, `floating`, `orbit` and `auto` (dynamic
+  tiling that resolves from the window count), selectable per workspace; see
   [Layouts](#layouts).
 - Smart gaps, per-application window rules (float, opacity, blur, animation,
   scratchpad, named workspace, layout), scratchpad layer and per-app floating
@@ -887,12 +888,31 @@ Each workspace is either tiled automatically or an infinite canvas:
 | `super+alt+6` | deck |
 | `super+alt+7` | monocle |
 | `super+alt+8` | scrolling columns (niri) |
+| `super+alt+9` | dynamic canvas: every window small on a loose ring |
 
 On the infinite canvas windows float wherever you put them, beyond the edges
 of the screen; a notification confirms it is on and lists its controls. A new window opens centred on the pointer; if a window is
 already there, it opens right beside it instead of on top. Turning the canvas
 on keeps the current arrangement; turning it off tiles everything again with
 the layout used before and resets the view.
+
+On the dynamic canvas (`layout orbit`) every window of the workspace is drawn
+small, in a slightly irregular ring around the middle of the screen. Windows
+never jump: every change is animated, even with `[motion]` off (only
+`reduce_motion` stops it).
+
+| Do this | To |
+|---|---|
+| click a small window | bring it up to fill the screen; clicks reach it from then on |
+| click the margin around the window that fills the screen | send it back to the ring |
+| `super+a` | bring the focused window up, or send it back |
+| drag a small window with the right button | move it; dropped on another window, the two trade places |
+| the wheel over a small window | make it bigger or smaller; the others shrink and move out to make room |
+| `super+shift+a` | turn the ring slowly around the middle, or stop it |
+
+Every window keeps the size of the screen and is only drawn scaled, so
+bringing one up is smooth and the application never has to redraw at a new
+size. A turning ring steps 30 times a second to stay light on the CPU.
 
 The Fn key cannot be bound: laptops handle it in the keyboard firmware and
 never send it to the system, so no compositor sees it.

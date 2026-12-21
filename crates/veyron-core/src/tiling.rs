@@ -23,6 +23,9 @@
 //! - [`LayoutKind::Floating`] tiles nothing; the window manager draws every
 //!   window of the workspace at its floating geometry.
 //! - [`LayoutKind::Auto`] resolves per window count (dynamic tiling).
+//! - [`LayoutKind::Orbit`] is the dynamic canvas: every window drawn small
+//!   on a loose ring, one brought up to fill the screen (see
+//!   [`crate::orbit`]); the window manager places it.
 //!
 //! Monocle and deck place only some of the windows they are given. A window
 //! without a placement is not drawn, which is how the compositor hides it.
@@ -71,6 +74,9 @@ pub enum LayoutKind {
     /// Pick [`LayoutKind::MasterStack`] or [`LayoutKind::Dwindle`] from the
     /// number of tiled windows (dynamic tiling).
     Auto,
+    /// The dynamic canvas: the windows drawn small on a loose ring around
+    /// the middle, one brought up to fill the screen (see [`crate::orbit`]).
+    Orbit,
 }
 
 impl LayoutKind {
@@ -78,7 +84,7 @@ impl LayoutKind {
     ///
     /// The original four keep their order so existing muscle memory still
     /// works; the newer layouts follow `auto`.
-    pub const SELECTABLE: [LayoutKind; 11] = [
+    pub const SELECTABLE: [LayoutKind; 12] = [
         LayoutKind::Scroll,
         LayoutKind::MasterStack,
         LayoutKind::Dwindle,
@@ -90,6 +96,7 @@ impl LayoutKind {
         LayoutKind::Tree,
         LayoutKind::Spiral,
         LayoutKind::Floating,
+        LayoutKind::Orbit,
     ];
 
     /// Parse the canonical name, accepting the aliases people are used to.
@@ -108,6 +115,9 @@ impl LayoutKind {
             "monocle" | "max" => Some(LayoutKind::Monocle),
             "floating" | "float" | "free" => Some(LayoutKind::Floating),
             "auto" | "dynamic" | "smart" => Some(LayoutKind::Auto),
+            "orbit" | "dynamic-canvas" | "dynamic-infinity-canvas" | "ring" => {
+                Some(LayoutKind::Orbit)
+            }
             _ => None,
         }
     }
@@ -125,6 +135,7 @@ impl LayoutKind {
             LayoutKind::Monocle => "monocle",
             LayoutKind::Floating => "floating",
             LayoutKind::Auto => "auto",
+            LayoutKind::Orbit => "orbit",
         }
     }
 
@@ -169,7 +180,7 @@ impl std::str::FromStr for LayoutKind {
         LayoutKind::parse(value).ok_or_else(|| {
             crate::action::ActionParseError(format!(
                 "unknown layout '{value}' (expected scroll, master-stack, dwindle, auto, \
-                 grid, center-tile, deck, monocle or floating)"
+                 grid, center-tile, deck, monocle, floating or orbit)"
             ))
         })
     }
@@ -219,9 +230,11 @@ pub fn arrange(
         LayoutKind::Deck => deck(windows, shown, viewport, gap, master_ratio),
         LayoutKind::Monocle => monocle(windows, shown, viewport),
         // The tree is per workspace state, placed by the window manager.
-        LayoutKind::Tree | LayoutKind::Scroll | LayoutKind::Floating | LayoutKind::Auto => {
-            Vec::new()
-        }
+        LayoutKind::Tree
+        | LayoutKind::Scroll
+        | LayoutKind::Floating
+        | LayoutKind::Auto
+        | LayoutKind::Orbit => Vec::new(),
     }
 }
 

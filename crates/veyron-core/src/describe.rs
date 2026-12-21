@@ -99,6 +99,11 @@ pub fn describe(action: &str, pt: bool) -> String {
         "toggle-floating" | "floating" => {
             say("Float or tile the window", "Flutuar ou encaixar a janela")
         }
+        "orbit-focus" => say(
+            "Bring the window up or back to the ring",
+            "Trazer a janela para a frente ou de volta ao anel",
+        ),
+        "orbit-mode" => say("Turn the ring or stop it", "Girar ou parar o anel"),
         "center" | "center-column" => say("Centre the column", "Centralizar a coluna"),
         "center-floating" | "centerwindow" => say("Centre the window", "Centralizar a janela"),
         "snap" => with("Snap the window", "Encaixar a janela"),

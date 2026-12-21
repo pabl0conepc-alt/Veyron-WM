@@ -75,7 +75,7 @@ fn group_of(verb: &str) -> usize {
         "workspace" | "move-to-workspace" | "move-workspace" | "output" | "move-output"
         | "workspace-output" | "special" | "scratchpad" | "toggle-scratchpad" => 1,
         "layout" | "set-layout" | "layout-next" | "gaps" | "zoom" | "infinite" | "canvas"
-        | "canvas-pan" | "profile" | "overview" => 2,
+        | "canvas-pan" | "profile" | "overview" | "orbit-focus" | "orbit-mode" => 2,
         "spawn" | "exec" | "terminal" | "volume" | "reload" | "quit" | "notify" | "launch" => 4,
         _ => 3,
     }

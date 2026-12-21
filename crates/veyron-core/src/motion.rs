@@ -165,6 +165,8 @@ pub enum Easing {
     #[default]
     EaseOutCubic,
     EaseInOutCubic,
+    /// A strong ease-out: quick to leave, long and soft to settle.
+    EaseOutQuint,
 }
 
 impl Easing {
@@ -174,6 +176,7 @@ impl Easing {
         match self {
             Easing::Linear => t,
             Easing::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
+            Easing::EaseOutQuint => 1.0 - (1.0 - t).powi(5),
             Easing::EaseInOutCubic => {
                 if t < 0.5 {
                     4.0 * t * t * t
@@ -340,8 +343,37 @@ impl RectAnimator {
         }
     }
 
+    /// The same animation on another curve.
+    pub fn with_easing(mut self, easing: Easing) -> Self {
+        self.easing = easing;
+        self
+    }
+
     pub fn target(&self) -> Rect {
         self.to
+    }
+
+    /// The rectangle at the current progress, unrounded: `[x, y, w, h]`.
+    /// Drawing a scaled window from it keeps its edges from shimmering as
+    /// rounding moves them a pixel apart.
+    pub fn current_exact(&self) -> [f64; 4] {
+        let to = [
+            f64::from(self.to.x),
+            f64::from(self.to.y),
+            f64::from(self.to.w),
+            f64::from(self.to.h),
+        ];
+        if !self.running {
+            return to;
+        }
+        let t = self.easing.sample(self.progress());
+        let from = [
+            f64::from(self.from.x),
+            f64::from(self.from.y),
+            f64::from(self.from.w),
+            f64::from(self.from.h),
+        ];
+        std::array::from_fn(|index| from[index] + (to[index] - from[index]) * t)
     }
 
     pub fn is_running(&self) -> bool {
@@ -400,7 +432,12 @@ mod tests {
 
     #[test]
     fn easing_curves_hit_both_endpoints_and_never_leave_the_unit_interval() {
-        for easing in [Easing::Linear, Easing::EaseOutCubic, Easing::EaseInOutCubic] {
+        for easing in [
+            Easing::Linear,
+            Easing::EaseOutCubic,
+            Easing::EaseInOutCubic,
+            Easing::EaseOutQuint,
+        ] {
             assert_eq!(easing.sample(0.0), 0.0);
             assert_eq!(easing.sample(1.0), 1.0);
             assert_eq!(easing.sample(-5.0), 0.0);

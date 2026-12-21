@@ -2386,3 +2386,82 @@ fn desktop_widgets_leave_the_windows_alone() {
     assert_eq!(state.windows[0].rect[1], 12);
     assert_eq!(state.windows[0].rect[3], 800 - 24);
 }
+
+/// The dynamic canvas takes the clicks on its small windows: the first
+/// brings the window up to fill the screen, only then do clicks reach it; a
+/// click beside it sends it back to the ring, and the right button drags a
+/// window around the ring without the client seeing anything.
+#[test]
+fn the_dynamic_canvas_brings_a_window_up_before_it_takes_clicks() {
+    let mut harness = Harness::start_with_env(
+        "orbit-click",
+        1280,
+        800,
+        "[layout]\nmode = \"orbit\"\n",
+        &[("VEYRON_DEBUG_INPUT", std::ffi::OsStr::new("1"))],
+    );
+    let mut app = Client::connect(&harness.wayland_socket);
+    let _pointer = app.pointer();
+    let _window = app.create_toplevel("ring");
+    app.wait_for_configure();
+    harness.wait_for_state("the window on the ring", |state| {
+        state.layout == "orbit" && state.windows.len() == 1
+    });
+    // The ring takes twice the usual transition time; this is well past it.
+    let settle = || std::thread::sleep(Duration::from_millis(700));
+    let delivered = |app: &mut Client| {
+        app.roundtrip();
+        std::thread::sleep(Duration::from_millis(100));
+        app.roundtrip();
+        app.state.pointer_buttons
+    };
+    settle();
+
+    // A lone window sits small in the middle: the click brings it up.
+    harness.action("debug-pointer move 640 400");
+    harness.action("debug-pointer click");
+    assert_eq!(
+        delivered(&mut app),
+        0,
+        "the click on the small window is taken"
+    );
+    settle();
+    harness.action("debug-pointer click");
+    app.wait_for("the click to reach the window at full size", |state| {
+        state.pointer_buttons >= 2
+    });
+
+    // A click in the margin beside it sends it back to the ring.
+    harness.action("debug-pointer move 3 3");
+    harness.action("debug-pointer click");
+    settle();
+    harness.action("debug-pointer move 640 400");
+    harness.action("debug-pointer click");
+    assert_eq!(delivered(&mut app), 2, "small again: the click is taken");
+    // That click brought it up again; send it back for the drag.
+    settle();
+    harness.action("debug-pointer move 3 3");
+    harness.action("debug-pointer click");
+    settle();
+
+    // The right button drags it 200 pixels right; the client sees nothing.
+    harness.action("debug-pointer move 640 400");
+    harness.action("debug-pointer press 273");
+    harness.action("debug-pointer move 840 400");
+    harness.action("debug-pointer release 273");
+    assert_eq!(delivered(&mut app), 2, "the drag is the compositor's");
+    settle();
+    // It is under the pointer where it was dropped; its old place is empty.
+    harness.action("debug-pointer move 400 400");
+    harness.action("debug-pointer click");
+    settle();
+    harness.action("debug-pointer move 840 400");
+    harness.action("debug-pointer click");
+    assert_eq!(delivered(&mut app), 2);
+    settle();
+    harness.action("debug-pointer click");
+    app.wait_for("the click to reach the window brought up", |state| {
+        state.pointer_buttons >= 4
+    });
+    harness.shutdown();
+}

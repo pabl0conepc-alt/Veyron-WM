@@ -51,6 +51,8 @@ pub struct Workspace {
     tree: crate::bsp::SplitTree,
     /// Tiling layout to return to when the infinite canvas is turned off.
     previous_layout: Option<LayoutKind>,
+    /// State of the dynamic canvas ([`LayoutKind::Orbit`]).
+    orbit: crate::orbit::Orbit,
 }
 
 impl Workspace {
@@ -70,6 +72,7 @@ impl Workspace {
             fullscreen: None,
             tree: crate::bsp::SplitTree::default(),
             previous_layout: None,
+            orbit: crate::orbit::Orbit::default(),
         }
     }
 
@@ -93,6 +96,11 @@ impl Workspace {
     /// Layout actually used for the current window count (`Auto` resolved).
     pub fn effective_layout(&self) -> LayoutKind {
         self.layout_mode.effective(self.layout.window_count())
+    }
+
+    /// The dynamic canvas state, used or not.
+    pub fn orbit(&self) -> &crate::orbit::Orbit {
+        &self.orbit
     }
 
     pub fn floating_windows(&self) -> &[WindowId] {
@@ -288,6 +296,10 @@ pub struct PlacementInfo {
     pub animate: bool,
     /// Whether the window is docked in a picture-in-picture corner.
     pub pip: bool,
+    /// Where the window is drawn when that differs from `rect`: the dynamic
+    /// canvas configures every window at `rect` and draws it scaled into
+    /// this rectangle (with `rect`'s proportions).
+    pub shown: Option<Rect>,
 }
 
 /// Everything the compositor needs to draw one frame.
@@ -1039,6 +1051,7 @@ impl Wm {
                 }
                 workspace.floating.retain(|window| *window != id);
                 workspace.layout.remove_window(id);
+                workspace.orbit.forget(id);
             }
         }
         self.refresh_tiled_rects();
@@ -1421,6 +1434,11 @@ impl Wm {
             }
             Action::ToggleFullscreen => effects.layout_changed = self.toggle_fullscreen(),
             Action::ToggleFloating => effects.layout_changed = self.toggle_floating(),
+            Action::OrbitFocus => {
+                let focus = self.orbit().is_some_and(|orbit| !orbit.focus());
+                effects.layout_changed = self.orbit_set_focus(focus);
+            }
+            Action::OrbitMode => effects.layout_changed = self.orbit_next_mode().is_some(),
             Action::Snap { zone } => {
                 effects.layout_changed = self.snap_focused(zone);
                 effects.focus_changed = effects.layout_changed;
@@ -1707,10 +1725,33 @@ impl Wm {
                     blur,
                     animate,
                     pip: self.pip.contains_key(&id),
+                    shown: None,
                 });
             }
             _ => {
+                // The dynamic canvas configures every window at one frame
+                // and draws each where the ring puts it.
+                let mut shown = Vec::new();
+                if layout == LayoutKind::Orbit {
+                    let order = workspace.layout.order();
+                    shown = crate::orbit::arrange(
+                        &order,
+                        workspace.focused_window(),
+                        viewport,
+                        &workspace.orbit,
+                    );
+                }
                 let tiled = match layout {
+                    LayoutKind::Orbit => {
+                        let frame = crate::orbit::frame(viewport);
+                        shown
+                            .iter()
+                            .map(|(window, _)| Placement {
+                                window: *window,
+                                rect: frame,
+                            })
+                            .collect()
+                    }
                     LayoutKind::Scroll => workspace.layout.placements_with_gap(gap),
                     // The tree is brought in line by `refresh_tiled_rects`;
                     // until then a plain dwindle keeps every window visible.
@@ -1760,6 +1801,10 @@ impl Wm {
                         blur,
                         animate,
                         pip: false,
+                        shown: shown
+                            .iter()
+                            .find(|(id, _)| *id == window)
+                            .map(|(_, rect)| *rect),
                     });
                 }
                 for id in &workspace.floating {
@@ -1773,6 +1818,7 @@ impl Wm {
                             blur: window.blur(),
                             animate: window.animate(),
                             pip: self.pip.contains_key(id),
+                            shown: None,
                         });
                     }
                 }
@@ -2234,6 +2280,67 @@ impl Wm {
         output.workspaces[output.active].layout_mode
     }
 
+    /// The dynamic canvas of the active workspace, when it uses one.
+    pub fn orbit(&self) -> Option<&crate::orbit::Orbit> {
+        let workspace = self.outputs[self.active_output].active_workspace();
+        (workspace.effective_layout() == LayoutKind::Orbit).then_some(&workspace.orbit)
+    }
+
+    fn orbit_mut(&mut self) -> Option<&mut crate::orbit::Orbit> {
+        let workspace = self.active_workspace_mut();
+        (workspace.effective_layout() == LayoutKind::Orbit).then_some(&mut workspace.orbit)
+    }
+
+    /// Bring the focused window up to fill the screen, or send it back to
+    /// the ring. Returns whether anything changed.
+    pub fn orbit_set_focus(&mut self, focus: bool) -> bool {
+        let has_focus = self.focused_window().is_some();
+        let Some(orbit) = self.orbit_mut() else {
+            return false;
+        };
+        let focus = focus && has_focus;
+        if orbit.focus() == focus {
+            return false;
+        }
+        orbit.set_focus(focus);
+        true
+    }
+
+    /// Switch the ring between still and turning. Returns the new mode.
+    pub fn orbit_next_mode(&mut self) -> Option<crate::orbit::OrbitMode> {
+        let orbit = self.orbit_mut()?;
+        let mode = orbit.mode().next();
+        orbit.set_mode(mode);
+        Some(mode)
+    }
+
+    /// Turn the ring by `seconds` of motion. Returns whether it moved.
+    pub fn orbit_advance(&mut self, seconds: f64) -> bool {
+        self.orbit_mut().is_some_and(|orbit| orbit.advance(seconds))
+    }
+
+    /// Make `window` bigger (`factor` > 1) or smaller on the ring.
+    pub fn orbit_grow(&mut self, window: WindowId, factor: f64) -> bool {
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.grow(window, factor))
+    }
+
+    /// Hold `window` `offset` pixels away from its seat on the ring.
+    pub fn orbit_drag(&mut self, window: WindowId, offset: (i32, i32)) -> bool {
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.drag(window, offset))
+    }
+
+    /// `window` was dropped on `target`: the two trade seats.
+    pub fn orbit_drop(&mut self, window: WindowId, target: WindowId) -> bool {
+        let order = self.outputs[self.active_output]
+            .active_workspace()
+            .layout
+            .order();
+        self.orbit_mut()
+            .is_some_and(|orbit| orbit.drop_on(window, target, &order))
+    }
+
     fn active_workspace_mut(&mut self) -> &mut Workspace {
         let output_index = self.active_output;
         let active = self.outputs[output_index].active;
@@ -2434,6 +2541,7 @@ impl Wm {
             for workspace in &mut output.workspaces {
                 workspace.floating.retain(|window| *window != id);
                 workspace.layout.remove_window(id);
+                workspace.orbit.forget(id);
                 if workspace.focused_floating == Some(id) {
                     workspace.focused_floating = None;
                 }
@@ -4460,6 +4568,60 @@ mod tests {
     }
 
     #[test]
+    fn the_dynamic_canvas_draws_every_window_scaled_from_one_frame() {
+        let mut wm = wm();
+        let ids = open(&mut wm, 3);
+        wm.dispatch(Action::Layout {
+            kind: LayoutKind::Orbit,
+        });
+        let snapshot = wm.snapshot();
+        assert_eq!(snapshot.layout, LayoutKind::Orbit);
+        let frame = crate::orbit::frame(snapshot.viewport);
+        assert_eq!(snapshot.placements.len(), 3);
+        for placement in &snapshot.placements {
+            assert_eq!(placement.rect, frame, "configured at the frame");
+            let shown = placement.shown.expect("drawn on the ring");
+            assert!(shown.w < frame.w && crate::orbit::visible(shown));
+        }
+
+        // Focus mode brings the focused window up and sends the rest away.
+        let focused = wm.focused_window().expect("focus");
+        assert!(wm.orbit_set_focus(true));
+        assert!(!wm.orbit_set_focus(true), "already there");
+        for placement in &wm.snapshot().placements {
+            let shown = placement.shown.expect("shown");
+            if placement.window == focused {
+                assert_eq!(shown, frame);
+            } else {
+                assert!(!crate::orbit::visible(shown));
+            }
+        }
+        assert!(wm.orbit_set_focus(false));
+
+        // Dragging and dropping trade seats; growing changes sizes.
+        let before = wm.snapshot();
+        assert!(wm.orbit_grow(ids[0], 1.5));
+        assert!(wm.orbit_drop(ids[0], ids[1]));
+        assert_ne!(wm.snapshot(), before);
+        assert_eq!(wm.orbit_next_mode(), Some(crate::orbit::OrbitMode::Spin));
+        assert!(wm.orbit_advance(0.05));
+
+        // Other layouts have no ring.
+        wm.dispatch(Action::Layout {
+            kind: LayoutKind::Grid,
+        });
+        assert!(wm.orbit().is_none());
+        assert!(!wm.orbit_set_focus(true));
+        assert!(wm.snapshot().placements.iter().all(|p| p.shown.is_none()));
+        // Closing a window forgets it.
+        wm.remove_window(ids[0]);
+        assert_eq!(
+            wm.active_output().active_workspace().orbit().weight(ids[0]),
+            1.0
+        );
+    }
+
+    #[test]
     fn layout_next_visits_every_layout_and_wraps_to_scroll() {
         let mut wm = wm();
         open(&mut wm, 2);
@@ -4469,7 +4631,7 @@ mod tests {
             seen.push(wm.active_output().active_workspace().layout_mode());
         }
         assert_eq!(seen, LayoutKind::SELECTABLE.to_vec());
-        assert_eq!(seen.last(), Some(&LayoutKind::Floating));
+        assert_eq!(seen.last(), Some(&LayoutKind::Orbit));
 
         assert!(wm.dispatch(Action::LayoutNext).layout_changed);
         let snapshot = wm.snapshot();

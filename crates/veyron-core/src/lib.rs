@@ -34,6 +34,7 @@ pub mod launcher;
 pub mod layout;
 pub mod logo;
 pub mod motion;
+pub mod orbit;
 #[cfg(feature = "overview")]
 pub mod overview;
 pub mod profiles;

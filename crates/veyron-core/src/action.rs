@@ -459,6 +459,11 @@ pub enum Action {
     ToggleFullscreen,
     /// Toggle floating for the focused window.
     ToggleFloating,
+    /// Dynamic canvas: bring the focused window up to fill the screen, or
+    /// send it back to the ring.
+    OrbitFocus,
+    /// Dynamic canvas: switch the ring between still and turning.
+    OrbitMode,
     /// Scroll the focused column into the center of the viewport.
     CenterColumn,
     /// Move every floating window of the active workspace together, stopping
@@ -740,6 +745,8 @@ impl Action {
             "minimize" | "minimise" => without_argument(rest, Action::Minimize),
             "toggle-fullscreen" | "fullscreen" => without_argument(rest, Action::ToggleFullscreen),
             "toggle-floating" | "floating" => without_argument(rest, Action::ToggleFloating),
+            "orbit-focus" => without_argument(rest, Action::OrbitFocus),
+            "orbit-mode" => without_argument(rest, Action::OrbitMode),
             "center" | "center-column" => without_argument(rest, Action::CenterColumn),
             "snap" => Ok(Action::Snap {
                 zone: rest.parse::<SnapZone>()?,
@@ -967,6 +974,8 @@ impl fmt::Display for Action {
             Action::Minimize => f.write_str("minimize"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::ToggleFloating => f.write_str("toggle-floating"),
+            Action::OrbitFocus => f.write_str("orbit-focus"),
+            Action::OrbitMode => f.write_str("orbit-mode"),
             Action::CenterColumn => f.write_str("center-column"),
             Action::Snap { zone } => write!(f, "snap {zone}"),
             Action::Pip { corner } => write!(f, "pip {corner}"),
@@ -1161,6 +1170,8 @@ mod tests {
             Action::Minimize,
             Action::ToggleFullscreen,
             Action::ToggleFloating,
+            Action::OrbitFocus,
+            Action::OrbitMode,
             Action::CenterColumn,
             Action::Snap {
                 zone: SnapZone::LeftThird,

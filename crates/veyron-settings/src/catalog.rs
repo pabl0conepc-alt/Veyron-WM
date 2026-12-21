@@ -235,6 +235,7 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
         "Colunas com rolagem (niri)",
     ),
     ("floating", "Infinite canvas", "Desktop infinito"),
+    ("orbit", "Dynamic canvas", "Canvas dinâmico"),
     ("auto", "Automatic", "Automático"),
 ];
 
