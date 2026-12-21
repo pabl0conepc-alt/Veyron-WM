@@ -24,6 +24,13 @@ mod ui {
 }
 use ui::{Greeter, Labels, Person, Theme};
 
+/// Whether a click on power button `which` (0 suspend, 1 restart, 2 power
+/// off) acts now, given the button armed by an earlier click (-1 for none).
+/// Restart and power off act only on the second click of the same button.
+fn power_goes(armed: i32, which: i32) -> bool {
+    which == 0 || armed == which
+}
+
 const HELP: &str = "\
 veyron-greeter — the login screen of VEYRON WM, for greetd
 
@@ -334,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak = app.as_weak();
     app.on_power(move |which| {
         let Some(app) = weak.upgrade() else { return };
-        if which != 0 && app.get_armed() != which {
+        if !power_goes(app.get_armed(), which) {
             app.set_armed(which);
             let weak = app.as_weak();
             disarm.start(
@@ -436,5 +443,25 @@ fn show_step(app: &Greeter, step: greetd::Step, notes: &str) {
             app.set_message_bad(true);
             app.set_clear_token(app.get_clear_token() + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::power_goes;
+
+    #[test]
+    fn restart_and_power_off_need_a_second_click() {
+        // Suspend goes at once.
+        assert!(power_goes(-1, 0));
+        // The first click on restart or power off only arms it.
+        assert!(!power_goes(-1, 1));
+        assert!(!power_goes(-1, 2));
+        // A click on another button arms that one instead.
+        assert!(!power_goes(1, 2));
+        assert!(!power_goes(2, 1));
+        // The second click on the armed button acts.
+        assert!(power_goes(1, 1));
+        assert!(power_goes(2, 2));
     }
 }

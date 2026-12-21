@@ -302,6 +302,28 @@ pub fn portuguese() -> bool {
 mod tests {
     use super::*;
 
+    /// Runs a session's command the way greetd 0.10 does: `exec` plus the
+    /// `cmd` words joined by spaces, inside its own `sh -c` that first reads
+    /// the login profiles. A first version sent `["/bin/sh", "-c", "exec …"]`,
+    /// which this turns into a bare `exec`, so every session ended at once.
+    #[test]
+    fn greetd_runs_the_session_command() {
+        let text = "[Desktop Entry]\nName=Echo\n\
+                    Exec=printf '%s|%s' \"two words\" started %F\n";
+        let session = parse_session("echo", text, false).expect("session");
+        let wrapped = format!(
+            "[ -f /etc/profile ] && . /etc/profile; \
+             [ -f $HOME/.profile ] && . $HOME/.profile; exec {}",
+            session.command().join(" ")
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &wrapped])
+            .output()
+            .expect("sh runs");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "two words|started");
+    }
+
     #[test]
     fn only_people_with_a_shell_can_log_in() {
         let passwd = "root:x:0:0::/root:/usr/bin/bash\n\
