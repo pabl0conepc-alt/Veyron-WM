@@ -73,9 +73,12 @@ pub struct Session {
 }
 
 impl Session {
-    /// What greetd runs: the `Exec` line through a shell, so its quoting holds.
+    /// What greetd runs: the `Exec` line as one string. greetd joins `cmd`
+    /// with spaces after `exec ` in its own `sh -c`, so the shell already
+    /// parses the line; wrapping it in another `sh -c` would leave a bare
+    /// `exec` that ends the session at once.
     pub fn command(&self) -> Vec<String> {
-        vec!["/bin/sh".into(), "-c".into(), format!("exec {}", self.exec)]
+        vec![self.exec.clone()]
     }
 
     pub fn environment(&self) -> Vec<String> {
@@ -323,10 +326,7 @@ mod tests {
         let session = parse_session("veyron", text, true).expect("session");
         assert_eq!(session.name, "Veyron (sessão)");
         assert_eq!(session.exec, "veyron-session --flag");
-        assert_eq!(
-            session.command(),
-            vec!["/bin/sh", "-c", "exec veyron-session --flag"]
-        );
+        assert_eq!(session.command(), vec!["veyron-session --flag"]);
         assert_eq!(
             session.environment(),
             vec![

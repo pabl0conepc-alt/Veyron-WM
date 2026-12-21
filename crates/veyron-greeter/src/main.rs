@@ -172,6 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         suspend: pick("Suspender", "Suspend").into(),
         reboot: pick("Reiniciar", "Restart").into(),
         poweroff: pick("Desligar", "Power off").into(),
+        confirm: pick("Confirmar?", "Confirm?").into(),
     });
     app.set_prompt(pick("Senha", "Password").into());
 
@@ -327,7 +328,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     app.on_session_changed(|_| {});
+    // Restart and power off ask for a second click within a few seconds, so
+    // a stray click does not turn the machine off. Suspend goes at once.
+    let disarm = Rc::new(slint::Timer::default());
+    let weak = app.as_weak();
     app.on_power(move |which| {
+        let Some(app) = weak.upgrade() else { return };
+        if which != 0 && app.get_armed() != which {
+            app.set_armed(which);
+            let weak = app.as_weak();
+            disarm.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_secs(4),
+                move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_armed(-1);
+                    }
+                },
+            );
+            return;
+        }
+        disarm.stop();
+        app.set_armed(-1);
         let verb = match which {
             0 => "suspend",
             1 => "reboot",

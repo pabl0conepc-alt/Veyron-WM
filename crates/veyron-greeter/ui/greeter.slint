@@ -24,6 +24,7 @@ export struct Labels {
     suspend: string,
     reboot: string,
     poweroff: string,
+    confirm: string,
 }
 
 export struct Person {
@@ -92,6 +93,8 @@ export component Greeter inherits Window {
     callback session-changed(int);
     // 0 suspend, 1 reboot, 2 power off.
     callback power(int);
+    // The button waiting for a second click to confirm, or -1.
+    in property <int> armed: -1;
 
     title: "Veyron";
     background: root.theme.background;
@@ -257,12 +260,14 @@ export component Greeter inherits Window {
             clicked => { root.power(0); }
         }
         Pill {
-            text: root.labels.reboot;
+            text: root.armed == 1 ? root.labels.confirm : root.labels.reboot;
+            filled: root.armed == 1;
             theme: root.theme;
             clicked => { root.power(1); }
         }
         Pill {
-            text: root.labels.poweroff;
+            text: root.armed == 2 ? root.labels.confirm : root.labels.poweroff;
+            filled: root.armed == 2;
             theme: root.theme;
             clicked => { root.power(2); }
         }
